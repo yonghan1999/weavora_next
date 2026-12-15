@@ -1,4 +1,5 @@
 import ipaddr from 'ipaddr.js'
+import type { IPFamily } from './contract'
 
 export const MAX_STUN = 6
 export const gatheringMs = 9000
@@ -190,7 +191,7 @@ export function internetEndpoint(input: string) {
 
 // This app uses direct WebRTC over UDP. A TCP active candidate on port 9
 // can't receive connectivity checks from a remote player.
-function publicCandidate(line: string, mappedOnly = false, family?: 'IPv4' | 'IPv6') {
+function publicCandidate(line: string, mappedOnly = false, family?: IPFamily) {
   if (!line.startsWith('a=candidate:')) return false
   const fields = line.trim().split(/\s+/)
   const ip = publicIP(fields[4])
@@ -205,14 +206,21 @@ function publicCandidate(line: string, mappedOnly = false, family?: 'IPv4' | 'IP
   )
 }
 
-export function hasPublicCandidate(sdp: string, mappedOnly = false, family?: 'IPv4' | 'IPv6') {
+export function hasPublicCandidate(sdp: string, mappedOnly = false, family?: IPFamily) {
   return sdp.split(/\r?\n/).some((line) => publicCandidate(line, mappedOnly, family))
+}
+
+// The browser may redact either side of a selected pair. Do not infer
+// the transport family from a probe, a hostname, or the game's virtual IP.
+export function addressFamily(address?: string): IPFamily | undefined {
+  if (!address || !ipaddr.isValid(address)) return
+  return ipaddr.process(address).kind() === 'ipv6' ? 'IPv6' : 'IPv4'
 }
 
 // Only compare mappings from this description. Multiple ports may also be
 // caused by multiple network interfaces, so they cannot prove a NAT type.
 export function candidateSummary(sdp: string) {
-  const families = new Set<string>()
+  const families = new Set<IPFamily>()
   const ports = new Map<string, number>()
   let multiplePorts = false
   for (const line of sdp.split(/\r?\n/)) {
@@ -231,16 +239,20 @@ export function candidateSummary(sdp: string) {
 
 // Only filter the exchanged description. The live ICE agent must retain
 // its own local sockets and credentials to send checks through the NAT.
-export function internetSDP(sdp: string) {
+export function internetSDP(sdp: string, selected?: IPFamily) {
   const lines: string[] = []
   for (let line of sdp.split(/\r?\n/)) {
     if (line.startsWith('a=candidate:')) {
-      if (!publicCandidate(line)) continue
+      if (!publicCandidate(line, false, selected)) continue
       // Related addresses are optional and may disclose the private base.
       line = line.replace(/\s+(?:raddr|rport)\s+\S+/g, '')
     } else if (line.startsWith('c=IN ') || line.startsWith('a=rtcp:') || line.startsWith('o=')) {
       line = line.replace(/IN IP([46]) (\S+)$/, (match, family, ip) =>
-        publicIP(ip) ? match : family === '6' ? 'IN IP6 ::' : 'IN IP4 0.0.0.0',
+        publicIP(ip) && (!selected || selected === 'IPv' + family)
+          ? match
+          : family === '6'
+            ? 'IN IP6 ::'
+            : 'IN IP4 0.0.0.0',
       )
     }
     lines.push(line)

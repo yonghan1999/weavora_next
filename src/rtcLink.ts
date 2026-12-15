@@ -1,39 +1,25 @@
 import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
-import { gatheringMs, rankedServers, hasPublicCandidate, candidateSummary } from './stun'
+import { Transport, withoutCandidates } from './rtcTransport'
+import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP } from './stun'
 
-function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean, family: 'IPv4' | 'IPv6') {
-  if (signal.aborted || pc.iceGatheringState === 'complete') return
-  return new Promise<void>((resolve) => {
-    const limit = window.setTimeout(done, useStun ? gatheringMs : 5500)
-    let grace: number | undefined
-    function check() {
-      if (pc.iceGatheringState === 'complete') return done()
-      // An early IPv6 mapping can precede the IPv4 route needed by the
-      // other player. Only shorten gathering after a compatible mapping.
-      if (grace === undefined && hasPublicCandidate(pc.localDescription?.sdp ?? '', true, family))
-        grace = window.setTimeout(done, 1800)
-    }
-    function done() {
-      clearTimeout(limit)
-      clearTimeout(grace)
-      pc.removeEventListener('icegatheringstatechange', check)
-      pc.removeEventListener('icecandidate', check)
-      signal.removeEventListener('abort', done)
-      resolve()
-    }
-    pc.addEventListener('icegatheringstatechange', check)
-    pc.addEventListener('icecandidate', check)
-    signal.addEventListener('abort', done)
-    check()
-  })
-}
+const ipv6WaitMs = 2500
+// Only the offerer chooses the transport. On the ordered DTLS channel
+// this marker precedes hello, and both sides discard the unused sockets.
+const selected = 'weavora/path/1'
 
 export class Link {
-  readonly pc: RTCPeerConnection
-  readonly control: RTCDataChannel
-  readonly game: RTCDataChannel
-  private audio!: RTCRtpTransceiver
+  private primary: Transport
+  private v6?: Transport
+  private choosing?: 'offerer' | 'answerer'
+  private fallback?: () => void
+  private fallbackTimer?: number
+  ipv6SDP?: string
+  onOpen?: () => void
+  onClose?: () => void
+  onMessage?: (event: MessageEvent) => void
+  onGame?: (event: MessageEvent) => void
+  onState?: () => void
   call = nonce()
   peer = ''
   key = ''
@@ -45,39 +31,116 @@ export class Link {
   remoteCandidates = candidateSummary('')
   iceConnected = false
   channelOpened = false
-  private readonly useStun: boolean
+  answerAccepted = false
   active = false
   closed = false
   private timer?: number
-  private abort = new AbortController()
   private packets = 0
   private lost = 0
   private cap = 48000
 
-  constructor(stun: string[]) {
-    const urls = rankedServers(stun)
-    this.useStun = urls.length > 0
-    if (urls.some((url) => !url.startsWith('stun:'))) throw Error('仅支持 stun: 开头的 STUN 地址')
-    try {
-      this.pc = new RTCPeerConnection({
-        bundlePolicy: 'max-bundle',
-        iceServers: urls.map((url) => ({ urls: url })),
-      })
-    } catch {
-      throw Error('无法初始化 WebRTC，请检查 STUN 设置或更新 WebView2')
-    }
+  constructor(
+    private stun: string[],
+    private internet = false,
+  ) {
+    this.primary = this.transport()
+  }
 
-    this.pc.oniceconnectionstatechange = () => {
-      if (['connected', 'completed'].includes(this.pc.iceConnectionState)) this.iceConnected = true
+  get pc() {
+    return this.primary.pc
+  }
+  get control() {
+    return this.primary.control
+  }
+  get game() {
+    return this.primary.game
+  }
+  private get audio() {
+    return this.primary.audio
+  }
+
+  private transport() {
+    const path = new Transport(this.stun)
+    const { pc, control, game } = path
+    const live = () => !this.closed && (path === this.primary || path === this.v6)
+    const open = () => {
+      if (!live() || this.channelOpened) return
+      this.cancelFallback()
+      if (path === this.v6) {
+        const old = this.primary
+        this.primary = path
+        this.v6 = undefined
+        old.close()
+      } else this.dropIPv6()
+      this.choosing = undefined
+      this.ipv6SDP = undefined
+      this.channelOpened = true
+      this.iceConnected = true
+      this.onOpen?.()
     }
-    this.control = this.pc.createDataChannel('room', { negotiated: true, id: 0 })
-    this.game = this.pc.createDataChannel('ip', {
-      negotiated: true,
-      id: 2,
-      ordered: false,
-      maxRetransmits: 0,
-    })
-    this.game.binaryType = 'arraybuffer'
+    control.onopen = () => {
+      if (!live() || this.choosing === 'answerer') return
+      if (this.choosing === 'offerer') {
+        try {
+          control.send(selected)
+        } catch {
+          return this.onClose?.()
+        }
+      }
+      open()
+    }
+    control.onmessage = (event) => {
+      if (!live()) return
+      if (this.choosing === 'answerer') {
+        if (event.data === selected && control.readyState === 'open') open()
+        return
+      }
+      if (path === this.primary && this.channelOpened) this.onMessage?.(event)
+    }
+    game.onmessage = (event) => {
+      if (live() && path === this.primary && this.channelOpened) this.onGame?.(event)
+    }
+    control.onclose = () => {
+      if (!live()) return
+      if (path === this.v6) this.fallback?.()
+      else if (!this.choosing) this.onClose?.()
+    }
+    pc.oniceconnectionstatechange = () => {
+      if (live() && ['connected', 'completed'].includes(pc.iceConnectionState)) this.iceConnected = true
+    }
+    pc.onconnectionstatechange = () => {
+      if (!live()) return
+      if (path === this.v6) {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.fallback?.()
+        return
+      }
+      // While waiting for the authenticated selection, a failed backup
+      // must not tear down the primary attempt (or vice versa).
+      if (!this.choosing) this.onState?.()
+    }
+    return path
+  }
+
+  private dropIPv6() {
+    const unused = this.v6
+    this.v6 = undefined
+    this.ipv6SDP = undefined
+    unused?.close()
+  }
+  private cancelFallback() {
+    clearTimeout(this.fallbackTimer)
+    this.fallback = undefined
+  }
+  private scheduleIPv4(start: () => Promise<void>) {
+    const run = () => {
+      if (this.closed || this.channelOpened || this.fallback !== run) return
+      this.cancelFallback()
+      void start().catch(() => {
+        if (!this.closed && !this.channelOpened && !this.choosing) this.onClose?.()
+      })
+    }
+    this.fallback = run
+    this.fallbackTimer = window.setTimeout(run, ipv6WaitMs)
   }
 
   get waitingForIce() {
@@ -97,46 +160,85 @@ export class Link {
     if (!this.closed) this.timer = window.setTimeout(expired, ms)
   }
 
-  async describe(offer?: string) {
-    const pc = this.pc
-    if (offer) {
-      this.remoteCandidates = candidateSummary(offer)
-      await pc.setRemoteDescription({ type: 'offer', sdp: offer })
-    }
-    // Reuse the transceiver created by a remote offer. Adding a second
-    // one leaves the answerer's microphone on an unnegotiated media section.
-    this.audio = offer
-      ? pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')!
-      : pc.addTransceiver('audio', { direction: 'sendrecv' })
-    if (!this.audio || pc.getTransceivers().length !== 1) throw Error('语音协商参数无效')
-    this.audio.direction = 'sendrecv'
-    const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(
-      (c) => c.mimeType.toLowerCase() === 'audio/opus',
+  async describe(offer?: string, ipv6?: string) {
+    if (offer) this.remoteCandidates = candidateSummary(offer)
+    const remote = this.remoteCandidates.families
+    const hold = this.internet && offer && remote.length === 2
+    const sdp = await this.primary.describe(
+      hold ? withoutCandidates(offer) : offer,
+      remote.length === 1 ? remote[0] : undefined,
     )
-    if (opus?.length) this.audio.setCodecPreferences(opus)
-    let failed = false
-    const onError = () => {
-      failed = true
-    }
-    pc.addEventListener('icecandidateerror', onError)
-    try {
-      await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
-      const families = this.remoteCandidates.families
-      const ipv6Only = families.length === 1 && families[0] === 'IPv6'
-      await gather(pc, this.abort.signal, this.useStun, ipv6Only ? 'IPv6' : 'IPv4')
-    } finally {
-      pc.removeEventListener('icecandidateerror', onError)
-    }
-    if (this.closed) throw Error('连接已取消')
-    const sdp = pc.localDescription!.sdp
-    if (!sdp.includes('a=candidate:')) throw Error('未检测到可用网络，请检查网卡及网络权限')
     this.localCandidates = candidateSummary(sdp)
-    if (this.localCandidates.families.length) this.inviteStatus = 'public'
-    else if (!this.useStun) this.inviteStatus = 'off'
-    else if (/^a=candidate:.* typ srflx\b/m.test(sdp)) this.inviteStatus = 'private'
-    else if (pc.iceGatheringState !== 'complete') this.inviteStatus = 'timeout'
-    else this.inviteStatus = failed ? 'unreachable' : 'no-mapping'
+    this.inviteStatus = this.primary.status
+    const local = this.localCandidates.families
+    const dual = this.internet && local.length === 2
+
+    // A manual answer can sit in a messenger for many seconds. Isolate
+    // IPv6 on separate ICE credentials so a peer-reflexive IPv4 check
+    // cannot win before the offerer has even pasted the answer.
+    if (dual && (!offer ? remote.length !== 1 : hold && ipv6 && hasPublicCandidate(ipv6, false, 'IPv6'))) {
+      try {
+        const path = (this.v6 = this.transport())
+        const extra = await path.describe(ipv6 && internetSDP(ipv6, 'IPv6'), 'IPv6')
+        if (hasPublicCandidate(extra, false, 'IPv6')) this.ipv6SDP = internetSDP(extra, 'IPv6')
+        else this.dropIPv6()
+      } catch {
+        this.dropIPv6()
+        if (this.closed) throw Error('连接已取消')
+      }
+    }
+    if (hold) {
+      if (this.ipv6SDP) {
+        this.choosing = 'answerer'
+        // The answerer can prepare a NAT mapping while the answer is being
+        // copied. The offerer will not start IPv4 until IPv6 times out.
+        this.scheduleIPv4(() => this.primary.add(offer, 'IPv4'))
+      } else if (dual) {
+        // A legacy peer supplied one SDP. Stage its verified candidates
+        // on that connection, keeping both local sockets available.
+        await this.addByPreference(offer)
+      } else {
+        // With no public mapping, allow one-sided peer-reflexive checks.
+        await this.primary.add(offer, local[0])
+      }
+    }
     return sdp
+  }
+
+  private async addByPreference(sdp: string) {
+    try {
+      await this.primary.add(sdp, 'IPv6')
+    } catch {
+      if (!this.closed) await this.primary.add(sdp, 'IPv4')
+      return
+    }
+    this.scheduleIPv4(() => this.primary.add(sdp, 'IPv4'))
+  }
+
+  async accept(sdp: string, ipv6?: string) {
+    const local = this.localCandidates.families
+    const remote = this.remoteCandidates.families
+    const dual = this.internet && remote.length === 2 && local.length === 2
+    const main = (answer: string) => this.primary.pc.setRemoteDescription({ type: 'answer', sdp: answer })
+    if (dual && this.v6 && ipv6 && hasPublicCandidate(ipv6, false, 'IPv6')) {
+      this.choosing = 'offerer'
+      // A slow IPv6 handshake may be our only working route. Give it
+      // a head start and retire the unused path only after one opens.
+      this.scheduleIPv4(() => main(internetSDP(sdp, 'IPv4')))
+      try {
+        await this.v6.pc.setRemoteDescription({ type: 'answer', sdp: internetSDP(ipv6, 'IPv6') })
+      } catch {
+        this.fallback?.()
+      }
+      return
+    }
+    this.dropIPv6()
+    if (dual) {
+      await main(withoutCandidates(sdp))
+      await this.addByPreference(sdp)
+    } else if (this.internet && remote.length === 2 && local.length === 1) {
+      await main(internetSDP(sdp, local[0]))
+    } else await main(sdp)
   }
 
   enable(track: MediaStreamTrack) {
@@ -159,13 +261,15 @@ export class Link {
   }
   async stats() {
     const report = await this.pc.getStats()
-    let ping: number | undefined, loss: number | undefined, path: Member['path']
+    let ping: number | undefined, loss: number | undefined, path: Member['path'], family: Member['family']
     const transport = [...report.values()].find(
       (row) => row.type === 'transport' && row.selectedCandidatePairId,
     )
     const pair = transport && report.get(transport.selectedCandidatePairId)
     if (pair?.state === 'succeeded') {
-      const types = [pair.localCandidateId, pair.remoteCandidateId].map((id) => report.get(id)?.candidateType)
+      const endpoints = [pair.remoteCandidateId, pair.localCandidateId].map((id) => report.get(id))
+      const types = endpoints.map((row) => row?.candidateType)
+      family = endpoints.map((row) => addressFamily(row?.address ?? row?.ip)).find(Boolean)
       if (types.every((type) => type === 'host')) path = 'direct'
       else if (types.some((type) => type === 'srflx' || type === 'prflx')) path = 'nat'
     }
@@ -194,7 +298,7 @@ export class Link {
         if (target !== this.cap) void this.bitrate(target).catch(() => {})
       }
     })
-    return { ping, loss, path }
+    return { ping, loss, path, family }
   }
 
   send(packet: object) {
@@ -210,7 +314,8 @@ export class Link {
   close() {
     clearTimeout(this.timer)
     this.closed = true
-    this.abort.abort()
-    this.pc.close()
+    this.cancelFallback()
+    this.dropIPv6()
+    this.primary.close()
   }
 }

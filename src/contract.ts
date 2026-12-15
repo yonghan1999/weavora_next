@@ -7,12 +7,14 @@ export interface Flags {
   deaf: boolean
   game: boolean
 }
+export type IPFamily = 'IPv4' | 'IPv6'
 export interface Member extends Profile, Flags {
   id: string
   ip: string
   status: 'connecting' | 'connected' | 'reconnecting'
   ping?: number // ms
   loss?: number // percent
+  family?: IPFamily
   path?: 'direct' | 'nat' // based on the selected ICE pair, never on a probe
 }
 export interface Message extends Profile {
@@ -39,6 +41,7 @@ export interface RoomState {
   code: string // host WSS code, only once published
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
+  inviteFamilies?: IPFamily[]
   inviteStatus?: InviteStatus // ICE result for the current signed offer only
   answerStatus?: InviteStatus
   answerDeadline?: number // ends the initial manual check, separate from the invitation lifetime

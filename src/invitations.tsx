@@ -314,6 +314,13 @@ const inviteHints: Record<InviteStatus, string> = {
   'no-mapping': '本次未获得公网地址。请检测节点或尝试其他网络。',
 }
 
+function inviteHint(status: InviteStatus, families: RoomState['inviteFamilies']) {
+  if (status !== 'public' || !families?.length) return inviteHints[status]
+  if (families.includes('IPv4') && families.includes('IPv6'))
+    return '已准备 IPv4 和 IPv6 公网候选。双方都支持这两种协议时，优先尝试 IPv6，连不上会自动尝试 IPv4。队友只支持 IPv4 时，直接尝试 IPv4。'
+  return `这份邀请仅含 ${families[0]} 公网候选。交换后会尝试直连，能否连通取决于双方网络。`
+}
+
 export function Invite({
   room,
   lan,
@@ -406,7 +413,7 @@ export function Invite({
           {!allowLocal && s.invite && s.inviteStatus && (
             <div aria-live="polite">
               <p className={s.inviteStatus === 'public' ? '' : 'diagnostic-error'}>
-                {inviteHints[s.inviteStatus]}
+                {inviteHint(s.inviteStatus, s.inviteFamilies)}
               </p>
               {s.inviteStatus !== 'public' && (
                 <div className="row">

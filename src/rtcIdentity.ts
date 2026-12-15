@@ -61,6 +61,7 @@ export async function deviceId() {
 export interface Description {
   type: 'offer' | 'answer'
   sdp: string
+  ipv6?: string // optional independent IPv6 transport, covered by the same signature
   call: string
   from: string
   to: string
@@ -110,6 +111,8 @@ export async function verify(input: string): Promise<Verified> {
         : data.confirmBy !== undefined) ||
       typeof data.sdp !== 'string' ||
       !data.sdp.includes('a=fingerprint:sha-256 ') ||
+      (data.ipv6 !== undefined &&
+        (typeof data.ipv6 !== 'string' || !data.ipv6.includes('a=fingerprint:sha-256 '))) ||
       !Number.isSafeInteger(data.expires) ||
       ![data.call, data.from, data.room, ...(data.to === '' ? [] : [data.to])].every(
         (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value),

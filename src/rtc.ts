@@ -190,6 +190,7 @@ export class Room implements RoomEngine {
       this.update({
         invite,
         inviteStatus: link.inviteStatus,
+        inviteFamilies: link.localCandidates.families,
         expires: link.expires,
         error: '',
         issue: undefined,
@@ -213,7 +214,13 @@ export class Room implements RoomEngine {
     await this.acceptFor(link, packet)
     if (link === this.manual) {
       this.manual = undefined
-      this.update({ invite: '', inviteStatus: undefined, expires: 0, progress: '正在与好友直连…' })
+      this.update({
+        invite: '',
+        inviteStatus: undefined,
+        inviteFamilies: undefined,
+        expires: 0,
+        progress: '正在与好友直连…',
+      })
     } else if (link === this.request) {
       this.request = undefined
       this.update({
@@ -237,7 +244,13 @@ export class Room implements RoomEngine {
     link.expires = request.expires
     this.manual = link
     this.discard(invite)
-    this.update({ invite: '', inviteStatus: undefined, hostResponse: '', progress: '正在生成确认码…' })
+    this.update({
+      invite: '',
+      inviteStatus: undefined,
+      inviteFamilies: undefined,
+      hostResponse: '',
+      progress: '正在生成确认码…',
+    })
     link.timeout(deadline - Date.now(), () => this.discard(link))
     try {
       const hostResponse = await this.description(link, request)
@@ -287,7 +300,7 @@ export class Room implements RoomEngine {
   }
   private async description(link: Link, offer?: Verified, salt?: string) {
     const remote = offer && this.exchanged(offer.sdp)
-    const sdp = this.exchanged(await link.describe(remote))
+    const sdp = this.exchanged(await link.describe(remote, offer?.ipv6))
     if (
       remote &&
       !this.options.allowLocal &&
@@ -304,6 +317,7 @@ export class Room implements RoomEngine {
     return sign({
       type: offer ? 'answer' : 'offer',
       sdp,
+      ipv6: link.ipv6SDP,
       room: this.room,
       call: link.call,
       expires: link.expires,
@@ -366,6 +380,7 @@ export class Room implements RoomEngine {
   private checkReply(link: Link, answer: Verified) {
     if (
       link.closed ||
+      link.answerAccepted ||
       link.pc.signalingState !== 'have-local-offer' ||
       answer.to !== this.state.me ||
       answer.call !== link.call ||
@@ -381,6 +396,9 @@ export class Room implements RoomEngine {
   private async acceptFor(link: Link, answer: Verified) {
     if (answer.type !== 'answer') throw Error('应答不属于当前邀请')
     this.checkReply(link, answer)
+    // The IPv4 offer remains pending during the IPv6 attempt. Consume
+    // the signed answer exactly once even if verification races a replay.
+    link.answerAccepted = true
     if (link.manualDeadline && link.manualDeadline <= Date.now()) {
       this.close('等待房主确认码超时，请重新邀请')
       throw Error('确认码已过期，请重新邀请')
@@ -400,7 +418,7 @@ export class Room implements RoomEngine {
     link.peer = answer.from
     link.key = answer.key
     try {
-      await link.pc.setRemoteDescription({ type: 'answer', sdp })
+      await link.accept(sdp, answer.ipv6)
       if (!link.channelOpened) link.timeout(25_000, () => this.failed(link))
     } catch {
       const error = '应答协商失败，请重新邀请'
@@ -412,13 +430,11 @@ export class Room implements RoomEngine {
 
   private link(peer = '') {
     if (this.done) throw Error('房间已关闭')
-    const link = new Link(this.options.stun)
+    const link = new Link(this.options.stun, !this.options.allowLocal)
     link.peer = peer
     this.pending.add(link)
-    const dc = link.control
-    dc.onopen = () => {
+    link.onOpen = () => {
       if (link.closed) return
-      link.channelOpened = true
       link.manualDeadline = undefined
       if (peer === this.state.host) {
         if (link === this.request) this.request = undefined
@@ -438,10 +454,10 @@ export class Room implements RoomEngine {
       } else if (this.state.phase === 'connected' && !this.hosting && peer && this.keys.has(peer))
         this.enable(link)
     }
-    dc.onclose = () => this.failed(link)
+    link.onClose = () => this.failed(link)
     let last = Date.now(),
       budget = 60
-    dc.onmessage = ({ data }) => {
+    link.onMessage = ({ data }) => {
       if (link.closed) return
       const host = link.peer === this.state.host
       try {
@@ -464,7 +480,7 @@ export class Room implements RoomEngine {
         else this.failed(link)
       }
     }
-    link.game.onmessage = ({ data }) => {
+    link.onGame = ({ data }) => {
       if (
         !link.closed &&
         link.active &&
@@ -476,7 +492,7 @@ export class Room implements RoomEngine {
       )
         this.onGame(link.peer, new Uint8Array(data))
     }
-    link.pc.onconnectionstatechange = () => {
+    link.onState = () => {
       if (link.closed) return
       const status = link.pc.connectionState
       // Chromium may stop checking before the other player pastes the
@@ -528,7 +544,7 @@ export class Room implements RoomEngine {
       if (!link.closed) this.update({ error: '语音发送失败，请检查麦克风' })
     })
     this.onAudio(id, link.remoteTrack)
-    this.edit(id, { status: 'connected', path: undefined })
+    this.edit(id, { status: 'connected', path: undefined, family: undefined })
     link.send({ type: 'user', user: this.me })
   }
 
@@ -819,8 +835,12 @@ export class Room implements RoomEngine {
           const link = attempts.get(id)
           if (link && !link.closed && !link.peer) {
             void verify(packet)
-              .then((answer) => this.acceptFor(link, answer))
-              .catch(() => this.discard(link))
+              .then((answer) => {
+                if (!link.answerAccepted) return this.acceptFor(link, answer)
+              })
+              .catch(() => {
+                if (!link.answerAccepted) this.discard(link)
+              })
           }
         },
         drop: (id) => {
@@ -940,6 +960,7 @@ export class Room implements RoomEngine {
     this.update({
       invite: '',
       inviteStatus: undefined,
+      inviteFamilies: undefined,
       hostResponse: undefined,
       answerDeadline: undefined,
       expires: 0,

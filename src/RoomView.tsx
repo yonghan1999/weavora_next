@@ -350,6 +350,7 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
           {m.id !== s.me && m.status === 'connected' && m.path && (
             <p>连接方式　{m.path === 'nat' ? 'P2P 直连（NAT 穿透）' : 'P2P 直连'}</p>
           )}
+          {m.id !== s.me && m.status === 'connected' && m.family && <p>网络协议　{m.family}</p>}
           <p>
             网络延迟　{m.ping !== undefined ? m.ping + ' ms' : '—'}　　丢包　
             {m.loss !== undefined ? m.loss + '%' : '—'}
