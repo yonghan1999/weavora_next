@@ -20,8 +20,9 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { Voice } from './audio'
-import { Room, deviceId, diagnose } from './rtc'
-import { Preferences, servers } from './Preferences'
+import { Room, deviceId } from './rtc'
+import { Preferences } from './Preferences'
+import { servers, diagnose } from './stun'
 import { Invite, Scan, Waiting } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
@@ -261,10 +262,10 @@ function App() {
           <>
             {!inside && (
               <>
-                <span className="network row" title="系统网络状态">
+                <button className="network row" title="网络诊断与公网 IP" onClick={() => setting(2)}>
                   {online ? <Wifi size={16} /> : <WifiOff size={16} />}
                   {online ? '网络在线' : '网络离线'}
-                </span>
+                </button>
                 <i className="divider" />
                 <button className="user" onClick={() => setting(0)}>
                   <Avatar user={p} size={28} />

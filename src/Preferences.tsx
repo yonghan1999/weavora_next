@@ -1,18 +1,16 @@
 import { useEffect, useState } from 'react'
 import { AudioLines, Globe, Headphones, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
 import { Voice } from './audio'
-import { deviceId, diagnose } from './rtc'
+import { deviceId } from './rtc'
+import { validateServers } from './stun'
+import { NetworkSettings } from './NetworkSettings'
 import { endpoint } from './rtcSignal'
 import { native } from './platform'
+import { version } from '../package.json'
 import { type Settings, type Patch, type Notice, Toggle, Range, ProfileField, Modal, err } from './shared'
 
 const sections = ['个人资料', '语音与音频', '网络连接', '通用设置']
 const icons = [UserRound, Headphones, Globe, SlidersHorizontal]
-export const servers = (value: string) =>
-  value
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((u) => u.replace(/^stun:/i, 'stun:'))
 export function Preferences({
   settings: p,
   patch,
@@ -33,8 +31,6 @@ export function Preferences({
   const [tab, set] = useState(initial)
   const [draft, update] = useState(p)
   const [id, identify] = useState('')
-  const [results, report] = useState<string[]>([])
-  const [checking, check] = useState(false)
   const [test, monitor] = useState(false)
   const [level, meter] = useState(0)
   const [devices, list] = useState<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({
@@ -81,10 +77,7 @@ export function Preferences({
     try {
       const name = draft.name.trim()
       if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('请填写有效昵称')
-      const urls = servers(draft.stun)
-      if (urls.length > 6 || urls.some((u) => !/^stun:(\[[\da-f:]+\]|[a-z0-9.-]+)(:\d{1,5})?$/i.test(u)))
-        throw Error('请输入最多 6 个有效的 stun: 地址')
-      urls.forEach((url) => new RTCPeerConnection({ iceServers: [{ urls: url }] }).close())
+      const urls = validateServers(draft.stun)
       const server = draft.server.trim() ? endpoint(draft.server.trim()) : ''
       patch({ name, avatar: draft.avatar, server, stun: urls.join('\n'), discover: draft.discover })
       close()
@@ -178,80 +171,7 @@ export function Preferences({
             </>
           )}
           {tab === 2 && (
-            <>
-              <h4>自动直连 · ICE</h4>
-              <p>默认仅使用本机地址。跨网可配置 STUN 探测公网地址。严格 NAT 可能无法直连，不使用中继。</p>
-              <Toggle
-                label="局域网发现（Windows）"
-                disabled={!native || !!voice}
-                value={native && draft.discover}
-                onChange={(discover) => pref({ discover })}
-              />
-              <p>
-                游戏联机　{ip || '未开启'}
-                {voice ? ' · 离开房间后可修改网络设置' : ''}
-              </p>
-              <details open={!!draft.stun || !!draft.server}>
-                <summary>高级网络设置</summary>
-                <fieldset disabled={!!voice}>
-                  <label className="field">
-                    STUN 节点 · 每行一个
-                    <textarea
-                      rows={3}
-                      placeholder="stun:示例域名:3478"
-                      value={draft.stun}
-                      onChange={(e) => pref({ stun: e.target.value })}
-                    />
-                  </label>
-                  <button
-                    className="link"
-                    onClick={() =>
-                      pref({ stun: 'stun:stun.cloudflare.com:3478\nstun:stun.l.google.com:19302' })
-                    }
-                  >
-                    填入公共节点
-                  </button>
-                  　
-                  <button className="link" onClick={() => pref({ stun: '', server: '' })}>
-                    仅本地直连
-                  </button>
-                  <p>使用前请确认服务商条款与可用性。服务商会看到你的公网 IP。</p>
-                  <label className="field">
-                    可选信令服务器
-                    <input
-                      placeholder="wss://example.org/ws"
-                      value={draft.server}
-                      onChange={(e) => pref({ server: e.target.value })}
-                    />
-                  </label>
-                </fieldset>
-              </details>
-              <button
-                className="btn full"
-                disabled={checking}
-                onClick={async () => {
-                  check(true)
-                  try {
-                    const seen = await diagnose(servers(draft.stun))
-                    report([
-                      navigator.onLine ? '系统网络在线' : '系统网络离线',
-                      'WebRTC ' + (window.RTCPeerConnection ? '可用' : '不可用'),
-                      ...seen.map(
-                        ({ url, ms }) => url + ' · ' + (ms === null ? '未获取公网候选地址' : ms + ' ms'),
-                      ),
-                    ])
-                  } finally {
-                    check(false)
-                  }
-                }}
-              >
-                <Globe />
-                {checking ? '检测中…' : '网络诊断'}
-              </button>
-              {results.map((line) => (
-                <p key={line}>{line}</p>
-              ))}
-            </>
+            <NetworkSettings draft={draft} pref={pref} notice={notice} ip={ip} inRoom={!!voice} />
           )}
           {tab === 3 && (
             <>
@@ -278,7 +198,9 @@ export function Preferences({
               <h4>房间快捷键</h4>
               <p>麦克风　Ctrl + Shift + M</p>
               <p>耳机　　Ctrl + Shift + D</p>
-              <p>织界 Lite　v1.0.0 · {native ? 'Windows x64' : '浏览器'}</p>
+              <p>
+                织界 Lite　v{version} · {native ? 'Windows x64' : '浏览器'}
+              </p>
             </>
           )}
         </section>

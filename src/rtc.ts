@@ -3,7 +3,6 @@ import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
 import { Link } from './rtcLink'
 import { endpoint, Signal } from './rtcSignal'
 export { deviceId } from './rtcIdentity'
-export { diagnose } from './rtcLink'
 
 type Route = 'code' | 'lanCode'
 type Invitation = { url: string; code: string }

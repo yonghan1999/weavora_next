@@ -1,0 +1,163 @@
+import ipaddr from 'ipaddr.js'
+
+export const MAX_STUN = 6
+export const gatheringMs = 5500
+export const domestic = [
+  'stun:stun.miwifi.com:3478',
+  'stun:stun.hitv.com:3478',
+  'stun:stun.chat.bilibili.com:3478',
+]
+export const international = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']
+
+export function servers(value: string): string[] {
+  return [...new Set(value.trim().toLowerCase().split(/\s+/).filter(Boolean))]
+}
+
+export function validateServers(value: string) {
+  const urls = servers(value)
+  if (urls.length > MAX_STUN) throw Error('最多可配置 ' + MAX_STUN + ' 个不同的 STUN 节点')
+  for (const url of urls) {
+    const parts = /^stun:(\[[\da-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(url)
+    if (!parts || (parts[2] && (+parts[2] < 1 || +parts[2] > 65535)))
+      throw Error('请检查 STUN 地址和端口，例如 stun:stun.miwifi.com:3478')
+    if (typeof RTCPeerConnection !== 'undefined') {
+      try {
+        new RTCPeerConnection({ iceServers: [{ urls: url }] }).close()
+      } catch {
+        throw Error('无法使用此 STUN 地址，请检查节点和 WebRTC 权限')
+      }
+    }
+  }
+  return urls
+}
+
+// Never turn a LAN address, CGNAT address, mDNS name or documentation prefix
+// into a reported public IP. This says nothing about inbound reachability.
+export function publicIP(raw: string) {
+  if (!raw || raw.length > 45 || raw.includes('%')) return
+  if (!raw.includes(':') && !ipaddr.IPv4.isValidFourPartDecimal(raw)) return
+  try {
+    const address = ipaddr.process(raw)
+    if (address.range() !== 'unicast') return
+    if (address.kind() === 'ipv6' && address.toByteArray()[0] >> 5 !== 1) return
+    return address.toString()
+  } catch {
+    return
+  }
+}
+
+const measured = new Map<string, number>()
+export function rankedServers(stun: string[]) {
+  return servers(stun.join(' '))
+    .slice(0, MAX_STUN)
+    .sort((a, b) => (measured.get(a) ?? 1e5) - (measured.get(b) ?? 1e5))
+}
+
+export interface Probe {
+  url: string
+  ms: number | null
+  addresses: string[]
+  hosts: string[]
+  status: 'ok' | 'private' | 'unreachable' | 'timeout' | 'no-mapping' | 'unavailable' | 'aborted'
+}
+
+function probe(url: string, signal?: AbortSignal): Promise<Probe> {
+  return new Promise((resolve) => {
+    const start = performance.now()
+    const mapped = new Set<string>(),
+      hosts = new Set<string>()
+    let pc: RTCPeerConnection | undefined,
+      ms: number | null = null,
+      failed = false,
+      done = false
+    function observe(type: string, address: string) {
+      if (type !== 'srflx' && type !== 'host') return
+      const ip = publicIP(address)
+      if (type === 'srflx') ms ??= Math.round(performance.now() - start)
+      if (ip) (type === 'host' ? hosts : mapped).add(ip)
+    }
+    function parse(line: string) {
+      const fields = line.trim().split(/\s+/)
+      if (fields[6] === 'typ') observe(fields[7], fields[4])
+    }
+    function finish(status: Probe['status']) {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      // Older WebViews may only expose the candidate string in the SDP.
+      for (const line of pc?.localDescription?.sdp?.split(/\r?\n/) ?? []) {
+        if (line.startsWith('a=candidate:')) parse(line)
+      }
+      pc?.close()
+      if (status !== 'aborted') {
+        if (mapped.size) status = 'ok'
+        else if (ms !== null) status = 'private'
+        else if (failed) status = 'unreachable'
+        measured.set(url, status === 'ok' && ms !== null ? ms : Infinity)
+      }
+      resolve({ url, ms, addresses: [...mapped], hosts: [...hosts], status })
+    }
+    const abort = () => finish('aborted')
+    const timer = window.setTimeout(() => finish('timeout'), gatheringMs)
+    if (signal?.aborted) return abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      pc = new RTCPeerConnection({ iceServers: [{ urls: url }] })
+      pc.onicecandidateerror = () => {
+        failed = true
+      }
+      pc.onicecandidate = ({ candidate }) => {
+        if (!candidate) return finish('no-mapping')
+        if (candidate.address && candidate.type) observe(candidate.type, candidate.address)
+        else if (candidate.candidate) parse(candidate.candidate)
+      }
+      pc.onicegatheringstatechange = () => {
+        if (pc?.iceGatheringState === 'complete') finish('no-mapping')
+      }
+      pc.createDataChannel('probe')
+      pc.setLocalDescription().catch(() => finish('unavailable'))
+    } catch {
+      finish('unavailable')
+    }
+  })
+}
+export function diagnose(stun: string[], signal?: AbortSignal) {
+  return Promise.all(
+    servers(stun.join(' '))
+      .slice(0, MAX_STUN)
+      .map((url) => probe(url, signal)),
+  )
+}
+
+// Explicit, optional HTTPS check. Never use a proxy's exit address as an ICE
+// candidate or substitute a STUN socket's UDP port for a TCP signaling port.
+export async function webAddresses(signal: AbortSignal) {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) return []
+  signal.addEventListener('abort', abort, { once: true })
+  const timer = window.setTimeout(abort, 5500)
+  try {
+    const results = await Promise.all(
+      ['https://api.ipify.org/', 'https://api6.ipify.org/'].map(async (origin) => {
+        try {
+          const res = await fetch(origin, {
+            signal: controller.signal,
+            cache: 'no-store',
+            redirect: 'error',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+          })
+          if (res.ok) return publicIP((await res.text()).trim())
+        } catch {
+          /* A single-stack network usually reaches just one endpoint. */
+        }
+      }),
+    )
+    return [...new Set(results.filter((ip): ip is string => !!ip))]
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}

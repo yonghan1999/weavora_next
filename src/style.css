@@ -1069,3 +1069,62 @@ footer .myprofile {
     transition: none !important;
   }
 }
+header .network {
+  width: auto;
+  padding: 0 9px;
+}
+.ip-line {
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 4px 7px 4px 12px;
+  background: var(--base);
+  margin: 6px 0;
+}
+.ip-line small {
+  flex: none;
+}
+.ip-line code {
+  flex: 1;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.node-results {
+  margin: 10px 0;
+  line-height: 2;
+  color: #c0c2d5;
+}
+.node-results span {
+  overflow-wrap: anywhere;
+}
+.diagnostic-error {
+  color: #f9c78b;
+  margin: 6px 0;
+}
+.diagnostic-head + p {
+  margin-bottom: 6px;
+}
+.web-check {
+  margin-top: 8px;
+}
+.stun-presets {
+  border-block: 1px solid var(--line);
+  margin: 14px 0 8px;
+}
+.stun-presets h4 {
+  margin: 12px 0 6px;
+}
+.stun-presets small {
+  line-height: 1.6;
+}
+.stun-presets .row {
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.stun-presets details {
+  margin: 8px 0 14px;
+}
+.stun-presets textarea {
+  font: 13px/1.55 monospace;
+}

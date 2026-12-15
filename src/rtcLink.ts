@@ -1,43 +1,6 @@
 import { nonce } from './rtcIdentity'
 
-const measured = new Map<string, number>()
-function endpoints(stun: string[]) {
-  return [...new Set(stun.map((s) => s.trim().replace(/^stun:/i, 'stun:')).filter(Boolean))].slice(0, 6)
-}
-export function diagnose(stun: string[], signal?: AbortSignal) {
-  return Promise.all(
-    endpoints(stun).map(async (url) => {
-      const ms = await new Promise<number | null>((resolve) => {
-        const start = performance.now()
-        let pc: RTCPeerConnection | undefined
-        const abort = () => finish(null)
-        const finish = (time: number | null) => {
-          clearTimeout(timer)
-          signal?.removeEventListener('abort', abort)
-          pc?.close()
-          resolve(time)
-        }
-        const timer = window.setTimeout(() => finish(null), 4500)
-        if (signal?.aborted) return abort()
-        signal?.addEventListener('abort', abort)
-        try {
-          if (!url.startsWith('stun:')) throw Error()
-          pc = new RTCPeerConnection({ iceServers: [{ urls: url }] })
-          pc.onicecandidate = ({ candidate }) => {
-            if (candidate?.type === 'srflx') finish(Math.round(performance.now() - start))
-            else if (!candidate) finish(null)
-          }
-          pc.createDataChannel('probe')
-          pc.setLocalDescription().catch(() => finish(null))
-        } catch {
-          finish(null)
-        }
-      })
-      if (!signal?.aborted) measured.set(url, ms ?? Infinity)
-      return { url, ms }
-    }),
-  )
-}
+import { gatheringMs, rankedServers } from './stun'
 
 export class Link {
   readonly pc: RTCPeerConnection
@@ -57,7 +20,7 @@ export class Link {
   private cap = 48000
 
   constructor(stun: string[]) {
-    const urls = endpoints(stun).sort((a, b) => (measured.get(a) ?? 1e5) - (measured.get(b) ?? 1e5))
+    const urls = rankedServers(stun)
     if (urls.some((url) => !url.startsWith('stun:'))) throw Error('仅支持 stun: 开头的 STUN 地址')
     try {
       this.pc = new RTCPeerConnection({
@@ -103,7 +66,7 @@ export class Link {
     await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
     if (!this.closed && pc.iceGatheringState !== 'complete') {
       await new Promise<void>((resolve) => {
-        const timer = window.setTimeout(done, 4000)
+        const timer = window.setTimeout(done, gatheringMs)
         const check = () => {
           if (pc.iceGatheringState === 'complete') done()
         }
