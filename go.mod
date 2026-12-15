@@ -3,6 +3,7 @@ module weavora
 go 1.26.0
 
 require (
+	github.com/Microsoft/go-winio v0.6.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/wailsapp/go-webview2 v1.0.23
 	golang.org/x/sys v0.51.0

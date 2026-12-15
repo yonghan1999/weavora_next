@@ -203,7 +203,10 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
                 onChange={(e) => pref({ server: e.target.value })}
               />
             </label>
-            <p>选填双方都能访问的 WSS 地址，可自动交换邀请和应答。语音、消息和游戏流量仍由玩家直连。</p>
+            <p>
+              填入双方可访问的 WSS 地址。织界 Rust
+              服务支持一键邀请链接，队友无需配置。语音、消息和游戏数据由成员直连传输。
+            </p>
             {!inRoom &&
               (draft.lanMode ? (
                 <button className="link" onClick={() => edit(defaultStun)}>

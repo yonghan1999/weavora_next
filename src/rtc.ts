@@ -1,5 +1,6 @@
 import type { ConnectionIssue, Flags, Member, Network, Profile, RoomEngine, RoomState } from './contract'
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
+import { parseJoinLink } from './inviteLink'
 import { Link } from './rtcLink'
 import { explainFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
@@ -8,9 +9,19 @@ export { deviceId } from './rtcIdentity'
 
 type Route = 'code' | 'lanCode'
 type Invitation = { url: string; code: string }
+function retryProof({ from, key, call, round, expires }: Verified) {
+  return { from, key, call, round, expires }
+}
+type HostAttempt = { link?: Link; proof?: ReturnType<typeof retryProof>; deadline: number }
 const defaultFlags = { muted: true, deaf: false, game: false }
 const failed = 'WebRTC 协商失败，请双方使用最新版本，重新交换邀请和应答。'
 const manualWaitMs = 90_000
+// Start the overall budget once the host's first signed offer arrives.
+// Candidate gathering and WebSocket reconnects share the same budget.
+const signalWaitMs = 35_000
+const punchBudgetMs = 60_000
+const admissionMs = 15_000
+const iceAttemptMs = 12_000
 const noRoute = '双方都没有可用的公网候选地址。请双方检测 STUN 节点或换用支持 IPv6 的网络，再重新交换邀请。'
 function profile(input: Profile): Profile {
   const name = typeof input?.name === 'string' && input.name.trim()
@@ -42,6 +53,7 @@ function initial(): RoomState {
     members: [],
     messages: [],
     code: '',
+    link: false,
     lanCode: '',
     invite: '',
     answer: '',
@@ -50,7 +62,13 @@ function initial(): RoomState {
     error: '',
   }
 }
-function direct(input: string, server: string): Invitation {
+function direct(input: string, server: string, allowLocal?: boolean): Invitation {
+  if (/^https?:/i.test(input)) {
+    if (allowLocal) throw Error('请先在大厅切回跨网联机，再打开邀请链接')
+    const invite = parseJoinLink(input)
+    if (!invite) throw Error('请使用包含公网服务地址和完整短码的 HTTPS 邀请链接')
+    return invite
+  }
   const parts = input.split('#')
   const code = parts.pop()!
   if (parts.length > 1 || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw Error('请粘贴完整邀请或区分大小写的短码')
@@ -271,7 +289,7 @@ export class Room implements RoomEngine {
       const invite = input.trim()
       if (invite.startsWith('WV1.')) {
         const parsed = await verify(invite)
-        const reply = await this.reply(parsed, undefined, guestFirst)
+        const { packet: reply } = await this.reply(parsed, guestFirst)
         if (!this.done)
           this.update({
             phase: 'waiting',
@@ -282,7 +300,7 @@ export class Room implements RoomEngine {
           })
       } else {
         if (guestFirst) throw Error('请使用房主生成的 WV1. 跨网手动邀请')
-        this.route = direct(invite, this.options.server)
+        this.route = direct(invite, this.options.server, this.options.allowLocal)
         if (!this.options.allowLocal && !internetEndpoint(this.route.url))
           throw Error('此地址无法用于跨网联机，请房主发送 WV1. 邀请或公网信令邀请')
         this.connect()
@@ -293,7 +311,7 @@ export class Room implements RoomEngine {
     }
   }
 
-  // Only signed offers and answers are exchanged, whether through a messenger,
+  // Only signed offers and answers supply RTC parameters, whether through a messenger,
   // the optional rendezvous service or the host's authenticated DataChannel.
   private exchanged(sdp: string) {
     return this.options.allowLocal ? sdp : internetSDP(sdp)
@@ -320,6 +338,8 @@ export class Room implements RoomEngine {
       ipv6: link.ipv6SDP,
       room: this.room,
       call: link.call,
+      round: link.round,
+      previous: link.previous,
       expires: link.expires,
       from: this.state.me,
       to: link.peer,
@@ -342,13 +362,12 @@ export class Room implements RoomEngine {
     })
     return deadline
   }
-  private async reply(offer: Verified, route?: Invitation, guestFirst = false) {
-    if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
+  private async reply(offer: Verified, guestFirst = false) {
+    const route = this.route
+    if (offer.type !== 'offer' || offer.to || offer.from === this.state.me || (!route && offer.round))
       throw Error('请使用房主生成的邀请')
     if (guestFirst && (this.options.allowLocal || route || offer.direction !== 'either'))
       throw Error('请双方升级至 1.0.7 或更高版本，并使用跨网手动邀请。也可以取消「由我发起连接」再加入。')
-    if (route && (!offer.salt || (await codeFor(offer.salt, offer.key)) !== route.code))
-      throw Error('邀请与房主身份不匹配')
     const host = this.state.host
     if (host && (host !== offer.from || this.room !== offer.room || this.keys.get(host) !== offer.key))
       throw Error('房主身份已变更，请重新加入')
@@ -358,6 +377,7 @@ export class Room implements RoomEngine {
     this.update({ host: offer.from, progress: '正在协商加密直连…' })
     const link = this.link(offer.from)
     link.call = offer.call
+    link.round = offer.round
     link.key = offer.key
     link.expires = offer.expires
     link.timeout(route ? 30_000 : offer.expires - Date.now(), () => this.failed(link))
@@ -370,12 +390,12 @@ export class Room implements RoomEngine {
       const request = await this.description(link)
       if (link.closed) throw Error('邀请已取消或过期')
       this.update({ answerDeadline: link.manualDeadline })
-      return request
+      return { link, packet: request }
     }
     const answer = await this.description(link, offer)
     if (!route && !this.options.allowLocal && !link.closed)
       this.update({ answerDeadline: this.waitForCopy(link) })
-    return answer
+    return { link, packet: answer }
   }
   private checkReply(link: Link, answer: Verified) {
     if (
@@ -384,6 +404,8 @@ export class Room implements RoomEngine {
       link.pc.signalingState !== 'have-local-offer' ||
       answer.to !== this.state.me ||
       answer.call !== link.call ||
+      (answer.round !== link.round && !(link.round === 1 && !answer.round)) ||
+      answer.previous !== link.previous ||
       answer.room !== this.room ||
       answer.expires !== link.expires ||
       answer.from === this.state.me ||
@@ -393,9 +415,12 @@ export class Room implements RoomEngine {
       throw Error('应答不属于当前邀请')
     if (this.banned.has(answer.key)) throw Error('对方已被移出房间')
   }
-  private async acceptFor(link: Link, answer: Verified) {
+  private async acceptFor(link: Link, answer: Verified, attempt?: HostAttempt) {
     if (answer.type !== 'answer') throw Error('应答不属于当前邀请')
     this.checkReply(link, answer)
+    // A 1.0.x guest ignores the optional capability. Preserve its deadlines
+    // and the old rule that it may leave WSS as soon as its channel opens.
+    link.round = answer.round
     // The IPv4 offer remains pending during the IPv6 attempt. Consume
     // the signed answer exactly once even if verification races a replay.
     link.answerAccepted = true
@@ -417,9 +442,10 @@ export class Room implements RoomEngine {
     }
     link.peer = answer.from
     link.key = answer.key
+    if (attempt && link.round) attempt.proof = retryProof(answer)
     try {
       await link.accept(sdp, answer.ipv6)
-      if (!link.channelOpened) link.timeout(25_000, () => this.failed(link))
+      if (!link.channelOpened && !link.round) link.timeout(25_000, () => this.failed(link))
     } catch {
       const error = '应答协商失败，请重新邀请'
       if (link === this.request) this.close(error)
@@ -438,19 +464,19 @@ export class Room implements RoomEngine {
       link.manualDeadline = undefined
       if (peer === this.state.host) {
         if (link === this.request) this.request = undefined
-        this.guest?.stop()
+        if (!link.round) this.guest?.stop()
         clearTimeout(this.joinTimer)
         if (!link.send({ type: 'hello', user: this.me, password: this.password })) return this.failed(link)
-        link.timeout(15_000, () => this.failed(link))
+        link.timeout(admissionMs, () => this.failed(link))
         this.update({
           progress: '正在等待房主验证…',
           answer: '',
           guestRequest: undefined,
           answerDeadline: undefined,
         })
-      } else if (this.hosting && link.guestFirst) {
-        link.timeout(15_000, () => this.failed(link))
-        this.update({ answerDeadline: undefined, progress: '正在验证队友…' })
+      } else if (this.hosting && (link.guestFirst || link.round)) {
+        link.timeout(admissionMs, () => this.failed(link))
+        if (link.guestFirst) this.update({ answerDeadline: undefined, progress: '正在验证队友…' })
       } else if (this.state.phase === 'connected' && !this.hosting && peer && this.keys.has(peer))
         this.enable(link)
     }
@@ -558,6 +584,7 @@ export class Room implements RoomEngine {
       if (this.hosting && type === 'hello') this.admit(link, packet)
       else if (host && type === 'welcome') {
         this.roster(packet.list, packet.name, packet.max, packet.locked)
+        this.guest?.stop()
         this.enable(link)
         clearTimeout(this.joinTimer)
         this.update({ phase: 'connected', answer: '', expires: 0, progress: '', error: '' })
@@ -761,6 +788,7 @@ export class Room implements RoomEngine {
     if (
       epoch !== this.meshEpoch ||
       sdp.direction ||
+      sdp.round ||
       this.done ||
       this.keys.get(id) !== sdp.key ||
       sdp.room !== this.room ||
@@ -794,22 +822,104 @@ export class Room implements RoomEngine {
     for (const link of this.pending) this.discard(link)
     for (const signal of this.signals.values()) signal.stop()
     this.signals.clear()
-    this.update({ code: '', lanCode: '', progress: '' })
+    this.update({ code: '', lanCode: '', link: false, progress: '' })
     if (this.options.server) void this.publish('code', this.options.server)
     if (this.options.allowLocal && this.options.lan) void this.publish('lanCode', this.options.lan)
     clearTimeout(this.renewTimer)
     this.renewTimer = window.setTimeout(() => this.revoke(), 6 * 60 * 60_000)
   }
+  // Only the guest advances the chain. Keep its last authenticated step
+  // even if a local transport fails while installing or gathering an SDP.
+  private async signalReply(attempts: Map<string, HostAttempt>, signal: Signal, id: string, packet: string) {
+    const attempt = attempts.get(id)
+    if (!attempt) return
+    const remote = await verify(packet)
+    const { link, proof, deadline } = attempt
+    if (attempts.get(id) !== attempt || link?.channelOpened || deadline <= Date.now()) return
+    const retry = () => {
+      if (
+        this.signals.get('code') !== signal ||
+        attempts.get(id) !== attempt ||
+        attempt.proof?.call !== remote.call ||
+        attempt.link?.channelOpened
+      )
+        return
+      if (attempt.link) this.discard(attempt.link)
+      attempt.link = undefined
+      return signal.send(id, 'retry:' + remote.call)
+    }
+    if (!proof) {
+      if (
+        !link ||
+        link.closed ||
+        remote.type !== 'answer' ||
+        remote.call !== link.call ||
+        link.answerAccepted
+      )
+        return
+      if (link.round && remote.round === 1) {
+        const full = !this.member(remote.from) && this.state.members.length >= this.state.max
+        if (full || this.banned.has(remote.key)) {
+          // The encrypted mailbox permits only the host to reply. This
+          // negative acknowledgement authorizes nothing and is call-specific.
+          this.discard(link)
+          return signal.send(id, (full ? 'full:' : 'denied:') + link.call)
+        }
+      }
+      return this.acceptFor(link, remote, attempt).catch(() => {
+        if (link.closed) return retry()
+      })
+    }
+    if (
+      this.signals.get('code') !== signal ||
+      !proof.round ||
+      remote.round !== proof.round + 1 ||
+      remote.previous !== proof.call ||
+      remote.type !== 'offer' ||
+      remote.room !== this.room ||
+      remote.expires !== proof.expires ||
+      remote.to !== this.state.me ||
+      remote.from !== proof.from ||
+      remote.key !== proof.key ||
+      this.banned.has(remote.key) ||
+      (!link && this.pending.size >= 12)
+    )
+      return
+    if (link) this.discard(link)
+    attempt.proof = retryProof(remote)
+    try {
+      const next = (attempt.link = this.link(remote.from))
+      this.source.set(next, 'code')
+      next.call = remote.call
+      next.key = remote.key
+      next.round = remote.round
+      next.previous = remote.previous
+      next.expires = remote.expires
+      next.timeout(deadline - Date.now(), () => this.discard(next))
+      const answer = await this.description(next, remote)
+      if (!next.closed) await signal.send(id, answer)
+    } catch {
+      return retry()
+    }
+  }
+
   private async publish(route: Route, url: string) {
     const generation = this.generation
     try {
       const salt = nonce()
       const code = await codeFor(salt)
       if (this.done || generation !== this.generation) return
-      const attempts = new Map<string, Link>()
+      const attempts = new Map<string, HostAttempt>()
+      const drop = (id: string) => {
+        const link = attempts.get(id)?.link
+        attempts.delete(id)
+        // Legacy guests stop WSS on opening their own data channel, which
+        // can precede our open event. New guests wait for admission.
+        if (link && !link.channelOpened && (!link.peer || link.round)) this.discard(link)
+      }
       const signal = new Signal(endpoint(url), code, true, {
-        ready: () => {
-          this.update({ [route]: code, error: '' })
+        ready: (link) => {
+          this.update({ [route]: code, ...(route === 'code' && { link }), error: '' })
           // Rotate reconnect credentials only over already admitted DTLS links
           // on the matching route. A LAN user never learns the WAN code.
           for (const link of this.links.values())
@@ -819,12 +929,19 @@ export class Room implements RoomEngine {
         peer: (id) => {
           if (this.pending.size >= 12 || attempts.has(id)) return
           const link = this.link()
+          if (route === 'code' && !this.options.allowLocal) link.round = 1
           this.source.set(link, route)
           link.timeout(40_000, () => this.discard(link))
-          attempts.set(id, link)
+          const attempt: HostAttempt = { link, deadline: Date.now() + 40_000 }
+          attempts.set(id, attempt)
           void this.description(link, undefined, salt)
             .then((text) => {
-              if (!link.closed) return signal.send(id, text)
+              if (link.closed) return
+              if (link.round) {
+                attempt.deadline = Date.now() + punchBudgetMs + 5000
+                link.timeout(punchBudgetMs + 5000, () => this.discard(link))
+              }
+              return signal.send(id, text)
             })
             .catch((e) => {
               if (!link.closed) this.update({ error: reason(e) })
@@ -832,25 +949,18 @@ export class Room implements RoomEngine {
             })
         },
         message: (id, packet) => {
-          const link = attempts.get(id)
-          if (link && !link.closed && !link.peer) {
-            void verify(packet)
-              .then((answer) => {
-                if (!link.answerAccepted) return this.acceptFor(link, answer)
-              })
-              .catch(() => {
-                if (!link.answerAccepted) this.discard(link)
-              })
-          }
+          void this.signalReply(attempts, signal, id, packet).catch(() => {
+            // Ignore invalid or stale replies without aborting a genuine one.
+          })
         },
-        drop: (id) => {
-          const link = attempts.get(id)
-          attempts.delete(id)
-          if (link && !link.peer) this.discard(link)
-        },
+        drop,
         error: (text) => {
-          attempts.clear()
-          this.update({ [route]: '', error: text + '，正在重试。也可使用手动邀请' })
+          for (const id of attempts.keys()) drop(id)
+          this.update({
+            [route]: '',
+            ...(route === 'code' && { link: false }),
+            error: text + '，正在重试。也可使用手动邀请',
+          })
         },
       })
       this.signals.set(route, signal)
@@ -864,49 +974,132 @@ export class Room implements RoomEngine {
     const route = this.route
     this.guest?.stop()
     clearTimeout(this.joinTimer)
-    const waitForOffer = () => {
-      this.joinTimer = window.setTimeout(
-        () => this.close(this.state.error || '未收到房主的邀请，请检查短码和房主在线状态。'),
-        35_000,
-      )
+    let current: Link | undefined
+    let started = false
+    let epoch = 0
+    let deadline = 0
+    let attempts = 0
+    const expire = () => {
+      const issue =
+        current?.inviteStatus && !this.options.allowLocal ? explainFailure(current, false, false) : undefined
+      const timeout = deadline
+        ? '建立直连超时，请检查信令服务和双方网络后重试。'
+        : '未收到房主的邀请，请检查短码和房主在线状态。'
+      this.close(issue?.title ?? (this.state.error || timeout), issue)
     }
-    waitForOffer()
+    this.joinTimer = window.setTimeout(expire, signalWaitMs)
     this.update({ progress: '正在寻找房间…' })
-    let attempt = 0,
-      replying = false
+
+    // Keep the same WSS session for all three attempts. A fresh RTCPeerConnection
+    // on each attempt gives both sides new ICE credentials and NAT mappings.
+    const reverse = async (id: string, prior: Link) => {
+      if (prior.closed || prior.channelOpened || prior !== current) return
+      if (Date.now() >= deadline || attempts >= 3) return expire()
+      this.discard(prior)
+      const next = (current = this.link(prior.peer))
+      next.round = prior.round === 1 ? 2 : 3
+      next.previous = prior.call
+      next.key = prior.key
+      next.expires = prior.expires
+      next.remoteCandidates = prior.remoteCandidates
+      attempts++
+      this.update({
+        progress:
+          next.round === 2
+            ? `直连未通，正在改由你发起连接（${attempts}/3）…`
+            : '正在刷新公网候选并重试（3/3）…',
+      })
+      const offer = await this.description(next)
+      if (next.closed) return
+      arm(id, next)
+      await signal.send(id, offer)
+    }
+    const arm = (id: string, link: Link) => {
+      if (link.closed || link.channelOpened) return
+      if (attempts < 3) {
+        link.retry = () => {
+          void reverse(id, link).catch((e) => {
+            if (current === link || (current?.previous === link.call && !current.closed))
+              this.close(reason(e))
+          })
+        }
+      }
+      // Reversed offers need to allow for gathering on the host first.
+      const waitingForAnswer = link.round !== 1 && !link.answerAccepted
+      link.timeout(waitingForAnswer ? 20_000 : iceAttemptMs, () => this.failed(link))
+    }
     const signal = (this.guest = new Signal(route.url, route.code, false, {
       ready: () => this.update({ progress: '正在等待房主响应…', error: '' }),
       peer: () => {},
       drop: () => {},
       message: (id, text) => {
-        if (replying) return
-        replying = true
-        const current = ++attempt
+        if (started) {
+          const link = current
+          if (!link?.round || link.channelOpened || link.closed) return
+          if (text === 'full:' + link.call) return this.close('房间人数已满')
+          if (text === 'denied:' + link.call) return this.close('你已被房主移出房间')
+          if (text === 'retry:' + link.call && !link.answerAccepted) {
+            if (link.retry) return link.retry()
+            return this.close('房主未能完成连接协商，请双方检查网络后重新邀请')
+          }
+          if (link.round === 1 || link.answerAccepted) return
+          void verify(text)
+            .then(async (answer) => {
+              if (link !== current || link.closed || link.answerAccepted || answer.call !== link.call) return
+              await this.acceptFor(link, answer)
+              arm(id, link)
+            })
+            .catch(() => {
+              if (link === current && link.closed) this.close('应答协商失败，请重新邀请')
+            })
+          return
+        }
+        started = true
+        const token = epoch
         void verify(text)
           .then(async (offer) => {
-            if (current !== attempt || this.guest !== signal) return
-            // From here the peer link owns the ICE and admission deadlines.
-            clearTimeout(this.joinTimer)
-            this.joinTimer = undefined
-            const answer = await this.reply(offer, route)
-            if (current === attempt && this.guest === signal) await signal.send(id, answer)
+            if (!offer.salt || (await codeFor(offer.salt, offer.key)) !== route.code)
+              throw Error('邀请与房主身份不匹配')
+            if (token !== epoch || this.guest !== signal) return
+            if (!deadline) {
+              clearTimeout(this.joinTimer)
+              deadline = Date.now() + punchBudgetMs
+              this.joinTimer = window.setTimeout(expire, punchBudgetMs)
+            }
+            attempts++
+            const { link, packet } = await this.reply(offer)
+            if (token !== epoch || this.guest !== signal || link.closed) return
+            current = link
+            if (link.round) {
+              this.update({ progress: `正在与房主建立加密直连（${attempts}/3）…` })
+              arm(id, link)
+            }
+            await signal.send(id, packet)
           })
           .catch((e) => {
-            if (this.guest === signal && current === attempt) this.close(reason(e))
+            if (this.guest === signal && token === epoch) this.close(reason(e))
           })
       },
-      error: (error) => {
-        attempt++
-        replying = false
+      error: (error, rejected) => {
+        if (current?.channelOpened) return signal.stop()
+        if ((rejected && this.state.phase !== 'reconnecting') || attempts >= 3) return this.close(error)
+        epoch++
+        started = false
+        current = undefined
         for (const link of this.pending) if (link.peer === this.state.host) this.discard(link)
-        if (this.joinTimer === undefined) waitForOffer()
-        this.update({ error, progress: '正在重试…' })
+        this.update({ error, progress: '信令中断，正在重试…' })
       },
     }))
   }
 
   private failed(link: Link) {
     if (link.closed || this.done) return
+    // The guest controls retries. The host keeps the signed attempt until
+    // replacement, guest cancellation or its own bounded cleanup timer.
+    if (link.round && !link.channelOpened) {
+      if (this.hosting) return
+      if (link.retry) return link.retry()
+    }
     const id = link.peer
     const issue =
       !link.active &&
@@ -929,7 +1122,7 @@ export class Room implements RoomEngine {
         this.syncRoster()
         this.lost.set(
           id,
-          window.setTimeout(() => this.remove(id), 40000),
+          window.setTimeout(() => this.remove(id), signalWaitMs + punchBudgetMs + admissionMs),
         )
       } else
         this.update({

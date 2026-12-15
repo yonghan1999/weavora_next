@@ -1,0 +1,231 @@
+import { expect, test, type Page } from '@playwright/test'
+
+const code = 'abcdefghijklmnopqrstuv'
+const url = 'wss://signal.example.org:8675/ws'
+const invitation = 'https://signal.example.org:8675/#' + code
+const key = 'c'.repeat(64)
+const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
+
+async function desktop(page: Page, firstInvite?: string, name = '') {
+  let next = firstInvite
+  let reads = 0
+  await page.addInitScript(
+    ({ name }) => {
+      localStorage.setItem(
+        'weavora',
+        JSON.stringify({ name, server: 'wss://own.example.org/ws', stunDisabled: true }),
+      )
+    },
+    { name },
+  )
+  await page.route('**/desktop/*', (route) => {
+    const req = route.request()
+    expect(req.headers().authorization).toBe('Bearer ' + key)
+    expect(req.method()).toBe('POST')
+    if (req.url().endsWith('/desktop/invite')) {
+      reads++
+      const text = next
+      next = undefined
+      if (text) return route.fulfill({ json: text })
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/#native=' + key)
+  await expect.poll(() => reads).toBe(1)
+  return async (invite: string) => {
+    next = invite
+    const before = reads
+    await page.evaluate(() => window.dispatchEvent(new Event('weavora-invite')))
+    await expect.poll(() => reads).toBe(before + 1)
+  }
+}
+
+test('HTTPS links only allow the public HTTPS authority, a root path and a 128-bit credential', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(
+    async ({ invitation, code, url }) => {
+      const path = '/src/inviteLink.ts'
+      const { parseJoinLink, joinLink }: typeof import('../src/inviteLink') = await import(path)
+      const invalid = [
+        'https://localhost',
+        'https://127.1',
+        'https://0x7f000001',
+        'https://[::1]',
+        'https://[::ffff:10.0.0.1]',
+        'https://192.168.1.1',
+        'https://x.local',
+        'https://a.b:0',
+        'https://a.b:65536',
+        'https://a.b@c.d',
+        'https://a.b?url=evil',
+        'https://a.b/%2e%2e',
+        'https://a.b/ws',
+        'https://a.b/',
+        'https://a.b\\@c.d',
+        'http://a.b',
+        'wss://a.b',
+        'weavora://join',
+        'https://a.b#bad',
+        'https://a..b',
+      ].map((v) => v + '/#' + code)
+      invalid.push(
+        invitation + 'a',
+        invitation.slice(0, -1),
+        invitation + '?a',
+        invitation + '#',
+        invitation + '-',
+        invitation.replace('#', '#%'),
+      )
+      return {
+        invalid: invalid.filter((input) => parseJoinLink(input)),
+        parsed: parseJoinLink(invitation),
+        link: joinLink(url, code),
+        v6: parseJoinLink('https://[2606:4700:4700::1111]#' + code)?.url,
+        badServer: [
+          'ws://a.b/ws',
+          'wss://a.b/not-ws',
+          'wss://user@a.b/ws',
+          'wss://127.0.0.1/ws',
+          'wss://a.b/ws?x',
+        ].some((server) => !!joinLink(server, code)),
+      }
+    },
+    { invitation, code, url },
+  )
+  expect(result).toEqual({
+    invalid: [],
+    parsed: { host: 'signal.example.org:8675', url, code },
+    link: invitation,
+    v6: 'wss://[2606:4700:4700::1111]/ws',
+    badServer: false,
+  })
+})
+
+test('desktop cold activation waits for onboarding, coalesces duplicates and connects only after confirmation', async ({
+  page,
+}) => {
+  const requests: string[] = []
+  await page.routeWebSocket(url, (ws) => {
+    ws.onMessage((text) => requests.push(String(text)))
+  })
+  const activate = await desktop(page, invitation)
+  await expect(page.getByText('欢迎来到织界')).toBeVisible()
+  await expect(page.locator('dialog')).toHaveCount(0)
+  await page.getByPlaceholder('输入你的昵称').fill('邀请体验')
+  await button(page, '进入大厅').click()
+  await expect(page.locator('.invite-origin b')).toHaveText('signal.example.org:8675')
+  expect(requests).toEqual([])
+  const pwd = page.getByPlaceholder('有密码时填写')
+  await pwd.fill('very-private')
+  await activate(invitation)
+  await expect(page.locator('dialog')).toHaveCount(1)
+  await expect(pwd).toHaveValue('very-private')
+  await button(page, '确认加入').click()
+  await expect.poll(() => requests.length).toBe(1)
+  expect(JSON.parse(requests[0]).type).toBe('join')
+  expect(requests[0]).not.toContain(code)
+  expect(requests[0]).not.toContain('very-private')
+  await activate(invitation)
+  await expect(page.getByRole('status')).toContainText('切换房间前')
+  await button(page, '取消加入').click()
+  expect(requests.length).toBe(1)
+  await activate(invitation)
+  await expect(page.locator('.invite-origin b')).toHaveText('signal.example.org:8675')
+  await expect(pwd).toHaveValue('')
+  const stored = await page.evaluate(() => localStorage.getItem('weavora')!)
+  expect(JSON.parse(stored).server).toBe('wss://own.example.org/ws')
+  expect(stored).not.toContain(code)
+})
+
+test('a running host stays in the current room and can revoke a single shared link', async ({ page }) => {
+  await page.routeWebSocket('wss://own.example.org/ws', (socket) => {
+    socket.onMessage((raw) => {
+      const { type, room } = JSON.parse(String(raw))
+      if (type === 'create') socket.send(JSON.stringify({ type: 'created', room, owner: 'x', link: true }))
+    })
+  })
+  const activate = await desktop(page, undefined, '主机')
+  await button(page, '创建房间').click()
+  await button(page, '创建并进入').click()
+  await activate(invitation)
+  await expect(page.getByRole('status')).toContainText('切换房间前')
+  await expect(page.locator('dialog')).toHaveCount(0)
+  await button(page, '邀请队友').click()
+  const field = page.getByLabel('邀请链接', { exact: true })
+  const short = page.getByLabel('短码', { exact: true })
+  const first = await short.inputValue()
+  await expect(field).toHaveValue('https://own.example.org/#' + first)
+  await page.getByText('使用旧版客户端的好友').click()
+  await expect(page.getByLabel('完整邀请', { exact: true })).toHaveValue('wss://own.example.org/ws#' + first)
+  await button(page, '撤销全部邀请').click()
+  await expect(field).toHaveValue(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
+  expect(await short.inputValue()).not.toBe(first)
+  await button(page, '关闭弹窗').click()
+  await expect(button(page, '解散房间')).toBeVisible()
+})
+
+test('portable paste rejects malformed and local HTTPS invitations with no network request', async ({
+  page,
+}) => {
+  const hosts: string[] = []
+  page.on('websocket', (ws) => hosts.push(ws.url()))
+  await page.goto('/')
+  await page.getByPlaceholder('输入你的昵称').fill('测试')
+  await button(page, '进入大厅').click()
+  await button(page, '加入房间').click()
+  const field = page.getByPlaceholder('邀请、短码或 地址:端口#短码')
+  for (const input of [
+    'https://10.0.0.1/#' + code,
+    'https://join.example/#bad',
+    'http://join.example/#' + code,
+  ]) {
+    await field.fill(input)
+    await expect(button(page, '确认加入')).toBeDisabled()
+  }
+  await field.fill(invitation)
+  const password = page.getByPlaceholder('有密码时填写')
+  await password.fill('for-the-first-room-only')
+  await field.fill(invitation.replace('signal.example.org', 'other.example.org'))
+  await expect(password).toHaveValue('')
+  await expect(button(page, '确认加入')).toBeEnabled()
+  await button(page, '关闭弹窗').click()
+  expect(hosts.filter((url) => url.startsWith('wss:'))).toEqual([])
+})
+
+test('an unavailable signaling service offers manual entry and stops retrying after the switch', async ({
+  page,
+}) => {
+  await page.clock.install()
+  let attempts = 0
+  await page.routeWebSocket(url, (socket) => {
+    attempts++
+    void socket.close()
+  })
+  await desktop(page, invitation, '离线测试')
+  await button(page, '确认加入').click()
+  await expect(page.getByText('信令连接中断')).toBeVisible()
+  await button(page, '改用手动邀请').click()
+  const count = attempts
+  await expect(page.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue('')
+  await expect(page.locator('dialog')).toHaveCount(1)
+  await page.clock.fastForward(15000)
+  expect(attempts).toBe(count)
+})
+
+test('service capacity and an expired invitation produce distinct, sanitized errors', async ({ page }) => {
+  const replies = ['房间已满，请稍后再试', 'untrusted ' + invitation]
+  await page.routeWebSocket(url, (socket) => {
+    socket.onMessage(() => socket.send(JSON.stringify({ type: 'error', message: replies.shift() })))
+  })
+  const activate = await desktop(page, undefined, '队友')
+  for (const text of ['信令接入已满', '邀请可能已失效']) {
+    await activate(invitation)
+    await button(page, '确认加入').click()
+    await expect(page.getByRole('status')).toContainText(text)
+    await expect(page.getByRole('status')).not.toContainText(code)
+    await expect(page.locator('dialog')).toHaveCount(0)
+  }
+  expect(replies).toHaveLength(0)
+})

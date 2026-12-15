@@ -10,11 +10,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Shell is mounted at /desktop/ behind the app's loopback, origin and token checks.
 type Shell struct {
 	window
+	inviteMu sync.Mutex
+	invite   string
 }
 
 func New() *Shell { return &Shell{} }
@@ -50,6 +53,15 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return decoder.Decode(v) == nil && decoder.Decode(new(any)) == io.EOF
 	}
 	switch cmd.action {
+	case "invite":
+		link := s.takeInvite()
+		if link == "" {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(link)
+		}
+		return
 	case "minimize", "maximize", "close":
 	case "drag":
 		cmd.hitTest = 2 // HTCAPTION

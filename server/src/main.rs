@@ -1,0 +1,304 @@
+//! In-memory signaling over loopback HTTP. A trusted reverse proxy terminates TLS.
+mod hub;
+
+use axum::{
+    extract::{
+        FromRequestParts,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, Method, Request, StatusCode},
+    response::{Html, IntoResponse, Response},
+};
+use hub::{Hub, Inbound, Outbound, Peer, Session};
+use hyper::{server::conn::http1, service::service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, mpsc, oneshot},
+    time::{Instant, interval, sleep_until, timeout},
+};
+
+const MAX_FRAME: usize = 128 * 1024;
+const WRITE: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(15);
+const READ: Duration = Duration::from_secs(45);
+
+struct Server {
+    hub: Mutex<Hub>,
+    sockets: Arc<Semaphore>,
+    trusted_proxy: Option<IpAddr>,
+}
+
+#[derive(Default)]
+struct Quota {
+    start: Option<Instant>,
+    count: usize,
+    bytes: usize,
+}
+
+impl Quota {
+    fn accept(&mut self, msg: &Inbound<'_>, now: Instant) -> bool {
+        if msg.kind != "signal"
+            || msg.id.len() > 64
+            || !(1..=100_000).contains(&msg.data.len())
+            || !msg
+                .data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return false;
+        }
+        if self
+            .start
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10))
+        {
+            *self = Self {
+                start: Some(now),
+                ..Self::default()
+            };
+        }
+        self.count += 1;
+        self.bytes += msg.data.len();
+        self.count <= 100 && self.bytes <= 512 * 1024
+    }
+}
+
+async fn exchange(
+    ws: &mut WebSocket,
+    server: &Server,
+    session: &Session,
+    mut out: mpsc::Receiver<String>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut quota = Quota::default();
+    let mut tick = interval(HEARTBEAT);
+    tick.tick().await;
+    let mut deadline = session.until.min(Instant::now() + READ);
+    loop {
+        let send = tokio::select! {
+            biased;
+            _ = &mut stop => break,
+            _ = sleep_until(deadline) => break,
+            _ = tick.tick() => Message::Ping(Default::default()),
+            packet = out.recv() => match packet {
+                Some(data) => Message::Text(data.into()),
+                None => break,
+            },
+            frame = ws.recv() => {
+                match frame {
+                    Some(Ok(Message::Text(raw))) => {
+                        let Ok(msg) = serde_json::from_str::<Inbound>(&raw) else { break };
+                        if !quota.accept(&msg, Instant::now()) {
+                            break;
+                        }
+                        server.hub.lock().unwrap().forward(session, msg);
+                    }
+                    Some(Ok(Message::Pong(_))) => deadline = session.until.min(Instant::now() + READ),
+                    Some(Ok(Message::Ping(_))) => {} // tungstenite automatically replies
+                    _ => break,
+                }
+                continue;
+            }
+        };
+        if !matches!(timeout(WRITE, ws.send(send)).await, Ok(Ok(()))) {
+            break;
+        }
+    }
+}
+
+async fn client(mut ws: WebSocket, server: Arc<Server>) {
+    let (tx, rx) = mpsc::channel(24);
+    let (stop, cancel) = oneshot::channel();
+    let peer = Peer {
+        out: tx,
+        stop: Some(stop),
+    };
+    let attached = {
+        let Ok(Some(Ok(Message::Text(frame)))) = timeout(Duration::from_secs(10), ws.recv()).await
+        else {
+            return;
+        };
+        let Ok(first) = serde_json::from_str(&frame) else {
+            return;
+        };
+        server
+            .hub
+            .lock()
+            .unwrap()
+            .attach(peer, first, Instant::now())
+    };
+    match attached {
+        Ok(session) => {
+            exchange(&mut ws, &server, &session, rx, cancel).await;
+            server.hub.lock().unwrap().detach(&session, Instant::now());
+        }
+        Err(message) => {
+            let frame = Message::Text(Outbound::Error { message }.encode().into());
+            let _ = timeout(Duration::from_secs(2), ws.send(frame)).await;
+        }
+    }
+}
+
+// Trust only a configured immediate peer. Its reverse proxy must replace any
+// forwarded address supplied by the Internet client, never append a chain.
+fn client_ip(peer: IpAddr, trusted_proxy: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    if trusted_proxy != Some(peer) {
+        return Some(peer);
+    }
+    let mut values = headers.get_all("x-forwarded-for").iter();
+    let ip = values.next()?.to_str().ok()?.parse().ok()?;
+    values.next().is_none().then_some(ip)
+}
+
+fn landing() -> Response {
+    const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+                       img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+    (
+        [
+            ("cache-control", "no-store"),
+            ("referrer-policy", "no-referrer"),
+            ("content-security-policy", CSP),
+            ("x-content-type-options", "nosniff"),
+        ],
+        Html(include_str!("../public/index.html")),
+    )
+        .into_response()
+}
+
+async fn request(
+    server: Arc<Server>,
+    ip: IpAddr,
+    req: Request<hyper::body::Incoming>,
+) -> Result<Response, Infallible> {
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    match req.uri().path() {
+        "/" => return Ok(landing()),
+        "/healthz" => return Ok(StatusCode::NO_CONTENT.into_response()),
+        "/ws" if req.method() == Method::GET => {}
+        _ => return Ok(StatusCode::NOT_FOUND.into_response()),
+    }
+    let Some(ip) = client_ip(ip, server.trusted_proxy, req.headers()) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let Ok(permit) = Arc::clone(&server.sockets).try_acquire_owned() else {
+        return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
+    };
+    if !server.hub.lock().unwrap().admit(ip, Instant::now()) {
+        return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
+    }
+    let (mut parts, _) = req.into_parts();
+    let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(upgrade) => upgrade,
+        Err(error) => return Ok(error.into_response()),
+    };
+    Ok(upgrade
+        .read_buffer_size(1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(2 * MAX_FRAME)
+        .max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |ws| async move {
+            let _permit = permit;
+            client(ws, server).await;
+        }))
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut addr: SocketAddr = "127.0.0.1:8765".parse()?;
+    let mut trusted_proxy: Option<IpAddr> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.next()) {
+            ("-listen", Some(value)) => addr = value.parse()?,
+            ("-trusted-proxy", Some(value)) => trusted_proxy = Some(value.parse()?),
+            _ => {
+                return Err(
+                    "usage: weavora-signald [-listen 127.0.0.1:8765] [-trusted-proxy 127.0.0.1]"
+                        .into(),
+                );
+            }
+        }
+    }
+    if !addr.ip().is_loopback() || trusted_proxy.is_some_and(|ip| !ip.is_loopback()) {
+        return Err("only loopback listeners and proxies are supported".into());
+    }
+    let listener = TcpListener::bind(addr).await?;
+    eprintln!(
+        "weavora-signald {} / /ws /healthz (loopback)",
+        listener.local_addr()?
+    );
+    let server = Arc::new(Server {
+        hub: Mutex::new(Hub::default()),
+        sockets: Arc::new(Semaphore::new(512)),
+        trusted_proxy,
+    });
+    let handshakes = Arc::new(Semaphore::new(256));
+    let mut sweep = interval(Duration::from_secs(5));
+    loop {
+        tokio::select! {
+            _ = sweep.tick() => server.hub.lock().unwrap().sweep(Instant::now()),
+            _ = tokio::signal::ctrl_c() => break,
+            accepted = listener.accept() => {
+                let (stream, peer) = match accepted {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        // Temporary file descriptor exhaustion should not drop established sockets.
+                        eprintln!("accept: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else { continue };
+                let server = Arc::clone(&server);
+                if stream.set_nodelay(true).is_err() { continue }
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let handler = service_fn(move |req| request(Arc::clone(&server), peer.ip(), req));
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .max_buf_size(8192)
+                        .keep_alive(false)
+                        .header_read_timeout(WRITE)
+                        .serve_connection(TokioIo::new(stream), handler)
+                        .with_upgrades()
+                        .await;
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_one_replaced_address_from_the_configured_proxy_only() {
+        let proxy = "127.0.0.1".parse().unwrap();
+        let other = "127.0.0.2".parse().unwrap();
+        let key = "x-forwarded-for";
+        let mut headers = HeaderMap::new();
+        assert_eq!(client_ip(proxy, Some(proxy), &headers), None);
+        headers.insert(key, "2001:db8::4".parse().unwrap());
+        assert_eq!(
+            client_ip(proxy, Some(proxy), &headers),
+            "2001:db8::4".parse().ok()
+        );
+        assert_eq!(client_ip(other, Some(proxy), &headers), Some(other));
+        assert_eq!(client_ip(proxy, None, &headers), Some(proxy));
+        headers.append(key, "192.0.2.3".parse().unwrap());
+        assert_eq!(client_ip(proxy, Some(proxy), &headers), None);
+        headers.insert(key, "192.0.2.3, 192.0.2.4".parse().unwrap());
+        assert_eq!(client_ip(proxy, Some(proxy), &headers), None);
+    }
+}

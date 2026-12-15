@@ -73,6 +73,7 @@ func TestWindowsAdapter(t *testing.T) {
 		t.Fatalf("UDP response: %d bytes, %v", n, err)
 	}
 	client.Close()
+	checkProbeOverAdapter(t, ctx, tunnel)
 	if err = tunnel.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +86,44 @@ func TestWindowsAdapter(t *testing.T) {
 			t.Fatal("route not cleaned up", err)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Use the same socket and measurement code as the member panel. The other
+// computer is simulated by replying to packets read from the real adapter.
+func checkProbeOverAdapter(t *testing.T, ctx context.Context, tunnel *Tunnel) {
+	t.Helper()
+	stop := serveProbe(me)
+	defer stop()
+	p := activeProbe.Load()
+	if p == nil {
+		t.Fatal("could not bind virtual UDP probe")
+	}
+	done := make(chan probeResult, 1)
+	go func() {
+		got, _ := p.measure(ctx, host, 200*time.Millisecond, 1500*time.Millisecond)
+		done <- got
+	}()
+	for requests := 0; requests < probeSamples; {
+		data, err := tunnel.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data[9] != 17 || address(data[16:20]) != host || len(data) != 28+probeSize ||
+			binary.BigEndian.Uint16(data[20:22]) != probePort || binary.BigEndian.Uint16(data[22:24]) != probePort ||
+			string(data[28:28+len(probeMagic)+1]) != probeMagic+"?" {
+			continue
+		}
+		requests++
+		copy(data[12:16], host[:])
+		copy(data[16:20], me[:])
+		binary.BigEndian.PutUint16(data[26:28], 0)
+		data[28+len(probeMagic)] = '!'
+		if err = tunnel.Write("10.100.22.1", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := <-done; got.Received != probeSamples {
+		t.Fatalf("virtual UDP probe replies: %d/%d", got.Received, got.Sent)
 	}
 }

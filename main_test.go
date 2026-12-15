@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"weavora/internal/desktop"
 )
 
 func TestBridge(t *testing.T) {
@@ -25,8 +27,14 @@ func TestBridge(t *testing.T) {
 		{"GET", "/voice-processor.js", address, "", "", 200},
 		{"GET", "/", "other", "", "", 403},
 		{"POST", "/desktop/close", address, "http://" + address, "", 403},
+		{"POST", "/desktop/invite", address, "http://" + address, "", 403},
+		{"POST", "/desktop/invite", address, "http://other", "Bearer test", 403},
+		{"POST", "/desktop/invite", address, "http://" + address, "Bearer test", 204},
 		{"POST", "/desktop/close", address, "http://other", "Bearer test", 403},
 		{"GET", "/game?ip=10.0.1.1", address, "http://" + address, "Bearer test", 403},
+		{"POST", "/game/test", address, "http://" + address, "", 403},
+		{"POST", "/game/test", address, "http://other", "Bearer test", 403},
+		{"POST", "/game/test", address, "http://" + address, "Bearer test", 409},
 		{"POST", "/desktop/close", address, "http://" + address, "Bearer test", 204},
 	} {
 		r := httptest.NewRequest(tc.method, tc.url, nil)
@@ -59,7 +67,14 @@ func TestEmbeddedClient(t *testing.T) {
 	key := hex.EncodeToString(token[:])
 	lan := &localNetwork{}
 	defer func() { lan.mu.Lock(); defer lan.mu.Unlock(); lan.stop() }()
+	shell := desktop.New()
+	stopInvites := shell.ListenInvites("weavora://join?origin=https%3A%2F%2Fjoin.example%3A8443#abcdefghijklmnopqr_-12")
+	defer stopInvites()
 	desktopSettings := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/desktop/invite" {
+			shell.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/desktop/settings" {
 			t.Errorf("unexpected command %s", r.URL.Path)
 		}

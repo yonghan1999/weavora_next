@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
+import { joinLink } from './inviteLink'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
 import { Modal, type Notice, CopyButton, err } from './shared'
@@ -157,12 +158,14 @@ function AnswerTime({ deadline, label = '应答' }: { deadline: number; label?: 
 
 export function ConnectionProblem({
   issue,
+  notice,
   host,
   close,
   settings,
   retry,
 }: {
   issue: ConnectionIssue
+  notice: Notice
   host: boolean
   close: () => void
   settings: () => void
@@ -173,6 +176,11 @@ export function ConnectionProblem({
       <h4>本次交换的公网候选</h4>
       <p>{issue.candidates}</p>
       <p>{issue.advice}</p>
+      <CopyButton
+        label="复制脱敏诊断"
+        notice={notice}
+        text={[issue.title, issue.candidates, issue.advice].join('\n')}
+      />
       <div className="row actions">
         <button className="link" onClick={settings}>
           网络设置
@@ -240,12 +248,14 @@ export function Waiting({
   room,
   s,
   allowLocal,
+  manual,
   close,
   notice,
 }: {
   room: RoomEngine
   s: RoomState
   allowLocal: boolean
+  manual: () => void
   close: () => void
   notice: Notice
 }) {
@@ -281,6 +291,14 @@ export function Waiting({
         <LoaderCircle className="spin" />
         {s.error || s.progress}
       </p>
+      {!allowLocal && s.phase === 'joining' && s.error && (
+        <>
+          <p>正在重新连接信令服务。也可以请房主切换到「手动交换」，发送以 WV1. 开头的邀请。</p>
+          <button className="btn full" onClick={manual}>
+            改用手动邀请
+          </button>
+        </>
+      )}
       <button className="btn full" onClick={close}>
         取消加入
       </button>
@@ -374,6 +392,7 @@ export function Invite({
   }, [tab])
   const address = allowLocal ? (lan.addresses.includes(target) ? target : lan.addresses[0]) : server
   const credential = allowLocal ? s.lanCode : s.code
+  const link = !allowLocal && s.link && joinLink(server, s.code)
   return (
     <Modal title="邀请队友" close={close}>
       {autoAvailable ? (
@@ -386,7 +405,10 @@ export function Invite({
           </button>
         </div>
       ) : (
-        <h3>{allowLocal ? '本地直连' : '跨网邀请'} · 手动交换</h3>
+        <>
+          <h3>{allowLocal ? '本地直连' : '跨网邀请'} · 手动交换</h3>
+          {!allowLocal && <small>下次建房前可在「高级网络设置」配置织界信令服务，直接发送邀请链接。</small>}
+        </>
       )}
       {tab === 'manual' && s.hostResponse === '' ? (
         <p className="row" aria-live="polite">
@@ -480,8 +502,22 @@ export function Invite({
               </select>
             </label>
           )}
-          <AddressHint value={address} allowLocal={allowLocal} />
-          <Code text={address + '#' + credential} label="邀请" notice={notice} />
+          {link ? (
+            <>
+              <h4>发送一条链接，好友确认后自动直连</h4>
+              <Code text={link} label="邀请链接" notice={notice} />
+              <small>安装版可从浏览器打开。便携版可在大厅粘贴链接。请单独发送房间密码。</small>
+              <details className="legacy-invite">
+                <summary>使用旧版客户端的好友</summary>
+                <Code text={address + '#' + credential} label="完整邀请" notice={notice} />
+              </details>
+            </>
+          ) : (
+            <>
+              <AddressHint value={address} allowLocal={allowLocal} />
+              <Code text={address + '#' + credential} label="邀请" notice={notice} />
+            </>
+          )}
           {!allowLocal && (
             <>
               <h4>已配置相同信令服务的好友也可用短码</h4>

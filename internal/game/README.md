@@ -9,7 +9,14 @@ Windows 10/11 x64 的两名玩家进入同一房间后，各自点击「游戏�
 
 ## 不开游戏测试两台电脑
 
-登录 GitHub，在 [Windows 构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml) 中打开最新的成功构建，在页面底部的 Artifacts 下载 `Weavora-UDP-Check-Windows-x64`。双方解压后运行 `Weavora-UDP-Check.exe`，在 60 秒内各自输入对方游戏虚拟 IP 的末段数字。工具会显示是否收到有效回包和平均往返时间。它单独使用 UDP 45319，与实际游戏端口无关。详见 [使用说明](../../cmd/udpcheck/README.txt)。
+双方都使用 1.1.0 或更新版本时，在 Windows 客户端开启「游戏联机」，等待各自的虚拟 IP 出现。任选一方点击房间成员列表中的队友，在「成员信息」中点「测试联机」。另一方无需操作。
+
+- 客户端向这位队友的虚拟 IP 发送 10 个 UDP 测试包，统计有效回包数、平均往返时间和本轮丢包率。关闭成员信息会取消检测。每次只测一人。
+- 「双向可达」说明本轮至少一次 UDP 往返成功。它验证虚拟网卡和房间数据通道的收发能力，具体游戏仍需使用自己的端口测试。成员信息上方的网络延迟与丢包来自 WebRTC，采样方式不同。
+- 未收到回复时，请确认双方仍在线，游戏联机已开启，防火墙允许织界使用虚拟网卡，并检查 UDP 45320 是否被其他应用占用。释放端口后重新开启「游戏联机」再测。请保留防火墙保护。
+- 仅在游戏联机开启期间，客户端绑定本机虚拟 IP 的 UDP 45320 端口，限速响应同房间虚拟地址的固定格式探测。退出联机后释放端口。
+
+使用旧版客户端时可选择独立工具。登录 GitHub，在 [Windows 构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml) 中打开最新的成功构建，在页面底部的 Artifacts 下载 `Weavora-UDP-Check-Windows-x64`。双方解压后运行 `Weavora-UDP-Check.exe`，在 60 秒内各自输入对方游戏虚拟 IP 的末段数字。独立工具使用 UDP 45319，需要双方同时运行。详见 [使用说明](../../cmd/udpcheck/README.txt)。
 
 ## 数据范围与清理
 
@@ -23,7 +30,7 @@ Windows 10/11 x64 的两名玩家进入同一房间后，各自点击「游戏�
 
 打包时运行 `go run ./internal/game/getdriver <应用目录>`，从 [Wintun 0.14.1](https://www.wintun.net/builds/wintun-0.14.1.zip) 提取 x64 DLL 与许可文件到可执行程序旁。也可在命令最后指定本地原版 ZIP。两份文件的 SHA-256 固定在 `driver/hash.go`。助手使用前还会检查 DLL 的 SHA-256 和 Windows Authenticode 签名。分发时请保留 `Wintun-LICENSE.txt`。
 
-`go test ./internal/game/...` 检查地址冲突、包边界、身份绑定、广播与管道关闭。实机测试使用独立测试程序，需在 Windows x64 上显式执行以下 PowerShell 命令。它会请求 UAC 授权，若同意则使用真实驱动和 `10.100.22.0/24` 做一次本机 UDP 往返并检查路由清理。请先退出正在使用的游戏网络。
+`go test ./internal/game/...` 检查地址冲突、包边界、身份绑定、广播与管道关闭。实机测试使用独立测试程序，需在 Windows x64 上显式执行以下 PowerShell 命令。它会请求 UAC 授权，若同意则使用真实驱动和 `10.100.22.0/24` 验证本机 UDP 往返、内置联机测试的 10 个回包和路由清理。请先退出正在使用的游戏网络。
 
 ```powershell
 go run ./internal/game/getdriver build/check

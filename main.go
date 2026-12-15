@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -88,6 +89,7 @@ func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
 	mux.Handle("/desktop/", shell)
 	mux.Handle("/lan/", lan)
 	mux.HandleFunc("/game", game.Bridge)
+	mux.HandleFunc("/game/test", game.ProbeConnection)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss: https://api.ipify.org https://api6.ipify.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -119,8 +121,20 @@ func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
 func run() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	invite, err := desktop.LaunchInvite(os.Args[1:])
+	if err != nil {
+		return err
+	}
 	l, err := net.Listen("tcp4", address)
 	if err != nil {
+		// An unrelated process may own this port. Only forward via the
+		// private, verified Windows channel, never to the HTTP listener.
+		if invite != "" {
+			if desktop.ForwardInvite(invite) {
+				return nil
+			}
+			return errors.New("无法将邀请交给已打开的织界。请在客户端中粘贴邀请链接。")
+		}
 		return errors.New("无法启动织界，请检查是否已在运行，或本机端口 38261 是否被占用。")
 	}
 	defer l.Close()
@@ -128,6 +142,8 @@ func run() error {
 	rand.Read(nonce[:])
 	key := hex.EncodeToString(nonce[:])
 	shell := desktop.New()
+	stopInvites := shell.ListenInvites(invite)
+	defer stopInvites()
 	lan := &localNetwork{}
 	defer func() { lan.mu.Lock(); defer lan.mu.Unlock(); lan.stop() }()
 	server := &http.Server{Handler: bridge(key, shell, lan), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}

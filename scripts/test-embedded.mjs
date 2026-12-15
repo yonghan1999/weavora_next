@@ -28,6 +28,13 @@ async function connect(name, legacy = false) {
   await p.getByPlaceholder('输入你的昵称').fill(name)
   await p.getByRole('button', { name: '进入大厅' }).click()
   await p.getByRole('heading', { name: '跨网联机', exact: true }).waitFor()
+  // The first WebView receives the queued protocol launch through the real
+  // authenticated Go bridge, after the fresh profile has chosen a nickname.
+  if (!legacy) {
+    await p.getByText('join.example:8443', { exact: true }).waitFor()
+    assert.equal(await p.getByRole('button', { name: '确认加入' }).isEnabled(), true)
+    await p.getByTitle('关闭弹窗').click()
+  }
   const lanHeading = p.getByRole('heading', { name: '局域网房间', exact: true })
   assert.equal(await lanHeading.count(), 0)
   await p.getByTitle('网络诊断与公网 IP').click()

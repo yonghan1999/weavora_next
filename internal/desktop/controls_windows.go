@@ -67,13 +67,17 @@ func (w *window) trayMenu(hwnd, event uintptr) {
 		}
 		fallthrough
 	case 0x202: // WM_LBUTTONUP
-		if iconic, _, _ := user.NewProc("IsIconic").Call(hwnd); iconic != 0 {
-			showWindow.Call(hwnd, 9)
-		} else {
-			showWindow.Call(hwnd, 5)
-		}
-		foreground.Call(hwnd)
+		w.show(hwnd)
 	}
+}
+
+func (w *window) show(hwnd uintptr) {
+	if iconic, _, _ := user.NewProc("IsIconic").Call(hwnd); iconic != 0 {
+		showWindow.Call(hwnd, 9)
+	} else {
+		showWindow.Call(hwnd, 5)
+	}
+	foreground.Call(hwnd)
 }
 
 func setStartup(enable bool) error {

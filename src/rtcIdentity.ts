@@ -68,6 +68,10 @@ export interface Description {
   room: string
   expires: number
   salt?: string
+  // The first WSS offer advertises support. Each new attempt signs the
+  // previous call nonce as well as its fresh nonce and ICE credentials.
+  round?: 1 | 2 | 3
+  previous?: string
   confirmBy?: number // shared copy/paste deadline on the guest's request
   direction?: 'either' | 'guest' // manual invitation capability or a directed guest offer
 }
@@ -102,6 +106,17 @@ export async function verify(input: string): Promise<Verified> {
     data = JSON.parse(decoder.decode(bytes))
     if (
       (data.type !== 'offer' && data.type !== 'answer') ||
+      (data.round !== undefined &&
+        (data.direction !== undefined ||
+          ![1, 2, 3].includes(data.round) ||
+          (data.round === 1 && data.type === 'offer'
+            ? !!data.to || typeof data.salt !== 'string'
+            : !data.to || data.salt !== undefined))) ||
+      (data.round === 2 || data.round === 3
+        ? typeof data.previous !== 'string' ||
+          !/^[A-Za-z0-9_-]{22}$/.test(data.previous) ||
+          data.previous === data.call
+        : data.previous !== undefined) ||
       (data.direction !== undefined &&
         (data.type !== 'offer' ||
           data.salt !== undefined ||

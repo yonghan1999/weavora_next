@@ -21,6 +21,9 @@ export class Link {
   onGame?: (event: MessageEvent) => void
   onState?: () => void
   call = nonce()
+  round?: 1 | 2 | 3
+  previous?: string
+  retry?: () => void
   peer = ''
   key = ''
   expires = Date.now() + 600_000
@@ -75,6 +78,7 @@ export class Link {
       this.choosing = undefined
       this.ipv6SDP = undefined
       this.channelOpened = true
+      this.retry = undefined
       this.iceConnected = true
       this.onOpen?.()
     }
@@ -314,6 +318,7 @@ export class Link {
   close() {
     clearTimeout(this.timer)
     this.closed = true
+    this.retry = undefined
     this.cancelFallback()
     this.dropIPv6()
     this.primary.close()

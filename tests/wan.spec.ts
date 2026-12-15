@@ -1,7 +1,8 @@
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
-import { chromium, expect, test, type Page } from '@playwright/test'
+import { chromium, expect, type Page } from '@playwright/test'
+import { test } from './signald'
 
 async function socket(loopback: string) {
   const udp = createSocket(loopback === '::1' ? 'udp6' : 'udp4')
@@ -12,11 +13,11 @@ async function socket(loopback: string) {
 
 // One external loopback port per native RTC transport. A dual-stack peer
 // uses two such gateways, with distinct addresses in the signed SDP only.
-async function gateway(alias: string, { allowInbound = false, delayFirst = false } = {}) {
+async function gateway(alias: string, { allowInbound = false, delayFirst = false, slots = 2 } = {}) {
   const ipv6 = alias.includes(':')
   const loopback = ipv6 ? '::1' : '127.0.0.1'
   const stun = await socket(loopback)
-  const sockets = await Promise.all([socket(loopback), socket(loopback)])
+  const sockets = await Promise.all(Array.from({ length: slots }, () => socket(loopback)))
   const mappings = sockets.map((external) => ({ external, internal: 0, opened: false, records: 0 }))
   let delayedReply: ReturnType<typeof setTimeout> | undefined
   const endpoint = {
@@ -31,6 +32,7 @@ async function gateway(alias: string, { allowInbound = false, delayFirst = false
     mappings,
     allowInbound,
     blocked: 0,
+    blockMappings: 0,
     firstCheck: 0,
     blockedUntil: 0,
     get opened() {
@@ -121,6 +123,7 @@ function route(from: NAT, to: NAT, dropAll = false) {
       source.opened = true
       if (
         dropAll ||
+        to.mappings.indexOf(target) < to.blockMappings ||
         performance.now() < from.blockedUntil ||
         (!target.opened && !to.allowInbound) ||
         !target.internal
@@ -134,14 +137,23 @@ function route(from: NAT, to: NAT, dropAll = false) {
     })
 }
 
-async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: NAT, remote6?: NAT) {
+async function peer(
+  page: Page,
+  name: string,
+  local: NAT,
+  remote: NAT,
+  local6?: NAT,
+  remote6?: NAT,
+  signal?: string,
+  fault?: string,
+) {
   await page.goto('/mark.svg')
   return page.evaluateHandle(
-    async ({ name, local, remote, local6, remote6 }) => {
+    async ({ name, local, remote, local6, remote6, signal, fault }) => {
       const rtc = '/src/rtc.ts'
       const identity = '/src/rtcIdentity.ts'
       const { Room }: typeof import('../src/rtc') = await import(rtc)
-      const { verify }: typeof import('../src/rtcIdentity') = await import(identity)
+      const { verify, mailbox }: typeof import('../src/rtcIdentity') = await import(identity)
       type Endpoint = typeof local
       const own = [local, ...(local6 ? [local6] : [])].filter((e) => e.alias)
       const other = [remote, ...(remote6 ? [remote6] : [])].filter((e) => e.alias)
@@ -174,6 +186,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
         for (const sdp of [signed.sdp, signed.ipv6]) {
           if (sdp) authorized.set(iceKey(sdp), new Set(candidates(sdp)))
         }
+        return signed
       }
       const violations: string[] = []
       function nativeCandidate(line: string, ufrag: string) {
@@ -200,6 +213,9 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
             .split('\r\n')
             .map((line) => {
               if (!line.startsWith('a=candidate:')) return line
+              // Simulate a failed candidate gathering only on the host's
+              // second connection. Its third connection must still work.
+              if (fault === 'round 2 gathering failure' && this === nativePCs[1]) return ''
               const parts = line.split(/\s+/)
               if (parts[7] === 'host') {
                 sawHost = true
@@ -230,6 +246,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
             })
             .join('\r\n')
           if ([...own, ...other].some((e) => sdp.includes(e.alias))) throw Error('Unsafe remote SDP')
+          if (fault === 'initial answer failure' && this === nativePCs[0]) throw Error('Host ICE failed')
           await super.setRemoteDescription({ type: description.type, sdp })
         }
         async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
@@ -257,9 +274,59 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
       playout.muted = true
       let speaker = ''
       const packets: { id: string; bytes: number[] }[] = []
+      // Redirect just the test origin to the loopback service. Before the
+      // client's own verification, independently audit each incoming packet and
+      // replay its predecessor to exercise stale answer and offer handling.
+      const server = 'wss://join.example/ws'
+      let guestCode = ''
+      const rounds: Array<{
+        round: number
+        type: string
+        call: string
+        previous?: string
+        key: string
+        ice: string
+      }> = []
+      let sessions = 0
+      let disconnect: (() => void) | undefined
+      let noAnswers = false
+      if (signal) {
+        window.WebSocket = class extends WebSocket {
+          constructor(url: string | URL) {
+            if (String(url) !== server) throw Error('Unexpected signaling endpoint')
+            super(signal!)
+            sessions++
+            disconnect = () => this.close()
+          }
+          set onmessage(receive: ((event: MessageEvent) => void) | null) {
+            let previous: MessageEvent | undefined
+            super.onmessage = async (event) => {
+              const msg = JSON.parse(event.data)
+              if (msg.type === 'signal') {
+                const box = await mailbox(host ? room.state.code : guestCode)
+                const packet = await box.open(msg.data)
+                if (packet.startsWith('retry:')) return receive?.(event)
+                const signed = await authorize(packet)
+                rounds.push({
+                  type: signed.type,
+                  round: signed.round!,
+                  previous: signed.previous,
+                  call: signed.call,
+                  key: signed.key,
+                  ice: iceKey(signed.sdp),
+                })
+                if (noAnswers && signed.type === 'answer') return
+                if (previous) await receive?.(previous)
+                previous = event
+              }
+              receive?.(event)
+            }
+          }
+        }
+      }
       const room = new Room(
         { name, avatar: '' },
-        { stun: own.map((e) => e.url), server: '', lan: '', track },
+        { stun: own.map((e) => e.url), server: signal && host ? server : '', lan: '', track },
         () => {},
         (id, remoteTrack) => {
           speaker = remoteTrack ? id : ''
@@ -281,6 +348,14 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
         packets,
         verify,
         violations,
+        rounds,
+        sessions: () => sessions,
+        disconnect: () => disconnect?.(),
+        async joinLink(code: string, password: string, dropAnswers = false) {
+          noAnswers = dropAnswers
+          guestCode = code
+          await room.join('https://join.example/#' + code, password)
+        },
         signedIPv6Port: () => signedIPv6Port,
         openTransports: () => nativePCs.filter((pc) => pc.connectionState !== 'closed').length,
         async join(text: string, password = '', guestFirst = false) {
@@ -358,6 +433,8 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT, local6?: 
       remote: remote.endpoint,
       local6: local6?.endpoint,
       remote6: remote6?.endpoint,
+      signal,
+      fault,
     },
   )
 }
@@ -647,4 +724,157 @@ for (const [scenario, description] of Object.entries(scenarios)) {
       }
     },
   )
+}
+
+for (const scenario of [
+  'dual guest',
+  'dual host',
+  'refresh',
+  'blocked',
+  'cancel',
+  'revoke',
+  'password',
+  'deadline',
+  'WSS interruption',
+  'missing reverse answers',
+  'initial answer failure',
+  'round 2 gathering failure',
+]) {
+  test('automatic WAN signaling with ' + scenario, async ({ page, launchOptions, baseURL, signald }) => {
+    test.setTimeout(65_000)
+    const signal = signald.url
+    const second = await chromium.launch(launchOptions)
+    const a = await gateway('8.8.8.8', { slots: 4 })
+    const b = await gateway('1.1.1.1', { slots: 4 })
+    const a6 = scenario === 'dual host' ? await gateway('2400:3200::1', { slots: 4 }) : undefined
+    const b6 = scenario === 'dual guest' ? await gateway('2400:3200::2', { slots: 4 }) : undefined
+    const blocked =
+      scenario === 'blocked' || scenario === 'missing reverse answers' ? 3 : scenario === 'refresh' ? 2 : 1
+    // A dual-stack host gathers both offers on round one. Drop all checks on
+    // those mappings. The guest must make a new offer with new credentials.
+    a.blockMappings = blocked + (a6 ? 1 : 0)
+    b.blockMappings = blocked
+    route(a, b)
+    route(b, a)
+    try {
+      const other = await second.newPage({ baseURL })
+      await other.clock.install()
+      const host = await peer(page, 'Host', a, b, a6, b6, signal, scenario)
+      const guest = await peer(other, 'Guest', b, a, b6, a6, signal)
+      await host.evaluate(({ room }) => room.create('WAN', 2, 'access'))
+      await expect.poll(() => host.evaluate(({ room }) => !!room.state.code)).toBe(true)
+      const code = await host.evaluate(({ room }) => room.state.code)
+      await guest.evaluate(
+        (p, { code, scenario }) =>
+          p.joinLink(
+            code,
+            scenario === 'password' ? 'wrong' : 'access',
+            scenario === 'missing reverse answers',
+          ),
+        { code, scenario },
+      )
+      if (scenario === 'initial answer failure' || scenario === 'round 2 gathering failure') {
+        if (scenario === 'round 2 gathering failure') {
+          await expect.poll(() => Math.min(a.blocked, b.blocked)).toBeGreaterThan(0)
+          await other.clock.fastForward(12_100)
+        }
+        // The host explicitly requests the next signed attempt. No extra
+        // time acceleration should be needed to get through a failed answer.
+        await expect
+          .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 10000 })
+          .toBe('connected')
+        const rounds = scenario === 'initial answer failure' ? [1, 2] : [1, 2, 3]
+        expect(await host.evaluate((p) => p.rounds.map((r) => r.round))).toEqual(rounds)
+        expect(await guest.evaluate((p) => p.rounds.map((r) => r.round))).toEqual([1, rounds.at(-1)])
+        for (const p of [host, guest]) {
+          expect(await p.evaluate((p) => p.sessions())).toBe(1)
+          expect(await p.evaluate((p) => p.openTransports())).toBe(1)
+          expect(await p.evaluate((p) => p.violations)).toEqual([])
+        }
+        return
+      }
+      await expect.poll(() => Math.min(a.blocked, b.blocked)).toBeGreaterThan(0)
+      if (scenario === 'cancel' || scenario === 'revoke' || scenario === 'deadline') {
+        if (scenario === 'cancel') await guest.evaluate(({ room }) => room.leave())
+        else if (scenario === 'revoke') await host.evaluate(({ room }) => room.revoke())
+        else await other.clock.fastForward(60_100)
+        await expect.poll(() => guest.evaluate(({ room }) => room.state.phase)).toBe('closed')
+        await other.clock.fastForward(65_000)
+        expect(await guest.evaluate((p) => p.rounds.length)).toBe(1)
+        expect(await host.evaluate((p) => p.room.state.members.length)).toBe(1)
+        await expect.poll(() => host.evaluate((p) => p.openTransports())).toBe(0)
+        return
+      }
+      if (scenario === 'WSS interruption') {
+        await guest.evaluate((p) => p.disconnect())
+        await expect
+          .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 10000 })
+          .toBe('connected')
+        expect(await guest.evaluate((p) => p.sessions())).toBe(2)
+        expect(await host.evaluate((p) => p.room.state.members.length)).toBe(2)
+        for (const p of [host, guest]) expect(await p.evaluate((p) => p.openTransports())).toBe(1)
+        return
+      }
+      if (scenario === 'missing reverse answers') {
+        for (let i = 1; i <= 3; i++) {
+          await expect.poll(() => guest.evaluate((p) => p.rounds.length)).toBe(i)
+          await other.clock.fastForward(i === 1 ? 12_100 : 20_100)
+        }
+        await expect.poll(() => guest.evaluate((p) => p.room.state.phase)).toBe('closed')
+        expect(await guest.evaluate((p) => p.room.state.issue?.title)).toBe('未收到房主的换向应答')
+        return
+      }
+      for (let i = 0; i < blocked; i++) {
+        const index = i + (a6 && i > 0 ? 1 : 0)
+        await expect.poll(() => a.mappings[index].opened && b.mappings[i].opened).toBe(true)
+        await other.clock.fastForward(12_100)
+      }
+      const connected = !['blocked', 'password'].includes(scenario)
+      await expect
+        .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 10000 })
+        .toBe(connected ? 'connected' : 'closed')
+      const owner = await host.evaluate((p) => p.room.state.me)
+      if (connected) {
+        await guest.evaluate((p) => p.room.send('joined'))
+        await expect.poll(() => host.evaluate((p) => p.room.state.messages.at(-1)?.text)).toBe('joined')
+        expect(await guest.evaluate((p) => p.room.state.host)).toBe(owner)
+        expect(await host.evaluate((p) => p.room.state.members.length)).toBe(2)
+        expect(a6?.records || b6?.records || 0).toBe(0)
+        expect(Math.min(a.records, b.records)).toBeGreaterThan(0)
+      } else {
+        const state = await guest.evaluate((p) => p.room.state)
+        if (scenario === 'blocked') {
+          expect(state.issue).toMatchObject({
+            title: '未建立双向 UDP 连接',
+            candidates: '房主　IPv4　·　队友　IPv4',
+          })
+          expect(JSON.stringify(state.issue)).not.toMatch(/8\.8\.8\.8|1\.1\.1\.1|应答|确认码/)
+        } else expect(state.error).toContain('密码')
+        expect(await host.evaluate((p) => p.room.state.members.length)).toBe(1)
+      }
+      for (const p of [host, guest]) {
+        const rounds = await p.evaluate((p) => p.rounds)
+        const count = Math.min(3, blocked + 1)
+        expect(rounds.length).toBe(count)
+        expect(new Set(rounds.map((r) => r.ice)).size).toBe(count)
+        expect(new Set(rounds.map((r) => r.key)).size).toBe(1)
+        expect(new Set(rounds.map((r) => r.call)).size).toBe(count)
+        for (const [i, r] of rounds.entries()) {
+          expect(r.round).toBe(i + 1)
+          expect(r.previous).toBe(rounds[i - 1]?.call)
+          expect(r.type).toBe((p === guest) === (i === 0) ? 'offer' : 'answer')
+        }
+        expect(await p.evaluate((p) => p.violations)).toEqual([])
+        expect(await p.evaluate((p) => p.sessions())).toBe(1)
+        await expect.poll(() => p.evaluate((p) => p.openTransports())).toBe(connected ? 1 : 0)
+      }
+      await Promise.all([host.evaluate((p) => p.close()), guest.evaluate((p) => p.close())])
+    } finally {
+      await second.close()
+      a.close()
+      b.close()
+      a6?.close()
+      b6?.close()
+    }
+  })
 }

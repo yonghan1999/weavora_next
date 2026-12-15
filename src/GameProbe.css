@@ -1,0 +1,27 @@
+.game-probe {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: var(--base);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.game-probe .row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.game-probe [role='status'],
+.game-probe small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.game-probe [role='status'] {
+  margin-top: 3px;
+}
+.game-probe .btn {
+  padding: 0 12px;
+  color: var(--tint);
+}

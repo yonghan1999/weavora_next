@@ -94,6 +94,9 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		return
 	}
 	defer t.Close()
+	// Keep the optional diagnostic socket inside this adapter lease.
+	stopProbe := serveProbe(t.ip)
+	defer stopProbe()
 	active.Store(t)
 	if ctx.Err() != nil || write(websocket.TextMessage, []byte("ready")) != nil {
 		return

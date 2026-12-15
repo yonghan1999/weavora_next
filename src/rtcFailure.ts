@@ -7,6 +7,12 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
   const host = hosting ? link.localCandidates : link.remoteCandidates
   const guest = hosting ? link.remoteCandidates : link.localCandidates
   const label = (families: string[]) => families.join(' / ') || '无公网候选'
+  if (!hosting && link.round && link.round > 1 && !link.answerAccepted)
+    return {
+      title: '未收到房主的换向应答',
+      candidates: '房主　等待应答　·　队友　' + label(guest.families),
+      advice: '请确认房主仍在线，双方都能访问信令服务，或请房主改用手动邀请。',
+    }
   const candidates = '房主　' + label(host.families) + '　·　队友　' + label(guest.families)
   if (link.channelOpened)
     return {
@@ -36,7 +42,9 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
       '本次同一公网 IPv4 出现多个映射端口，可能受 NAT 或多网卡影响。请尝试更换一侧网络，或双方使用 IPv6 后重新邀请。'
   } else {
     advice =
-      '双方都有公网候选，但 NAT 或防火墙仍可能限制直连。重新邀请后请尽快确认应答。如果仍然失败，试着让一方换到手机热点，或双方使用 IPv6。'
+      '双方都有公网候选，但 NAT 或防火墙仍可能限制直连。' +
+      (manual ? '重新邀请后请尽快确认应答。' : '') +
+      '试着让一方换到手机热点，或双方使用 IPv6。'
   }
   if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
     advice += '如果换人建房就能连，请让队友粘贴新邀请后勾选「由我发起连接」，房主保持不变。'

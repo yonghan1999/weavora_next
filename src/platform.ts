@@ -3,12 +3,13 @@ import type { RoomEngine } from './contract'
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')
 export const native = Boolean(key)
-export async function post<T = void>(path: string, data?: unknown): Promise<T> {
+export async function post<T = void>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
   if (!native) throw Error('请使用 Windows 客户端')
   const res = await fetch('/' + path, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify(data ?? {}),
+    signal,
   })
   if (!res.ok) throw Error((await res.text()).trim() || '本机操作失败')
   if (res.status !== 204) return res.json()

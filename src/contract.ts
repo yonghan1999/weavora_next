@@ -39,6 +39,7 @@ export interface RoomState {
   members: Member[]
   messages: Message[]
   code: string // host WSS code, only once published
+  link?: boolean // WSS server also serves the HTTPS invitation page
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
   inviteFamilies?: IPFamily[]

@@ -1,4 +1,4 @@
-name: Weavora Lite · Windows x64
+name: Weavora Lite · Windows x64 + Linux signal
 on:
   workflow_dispatch:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -25,9 +25,44 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: go test ./...
+      - name: Test signaling service and benchmark tools
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          rustup default stable
+          cargo fmt --manifest-path server/Cargo.toml --check
+          cargo clippy --locked --manifest-path server/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path server/Cargo.toml
+          go -C server/bench test ./...
+      - name: Package static Linux binaries and check both protocol implementations
+        run: |
+          node scripts/package-server.mjs
+          (cd release/server && sha256sum -c SHA256SUMS.txt)
+          mkdir "$RUNNER_TEMP/signal"
+          tar -xzf release/server/*-Linux-amd64.tar.gz -C "$RUNNER_TEMP/signal" --strip-components=1
+          tar -tzf release/server/*-Linux-arm64.tar.gz
+          WEAVORA_DOMAIN=join.weavora.test docker compose -f server/compose.yaml config -q
+          WEAVORA_DOMAIN=join.weavora.test docker compose -f "$RUNNER_TEMP/signal/compose.yaml" config -q
+          go build -o "$RUNNER_TEMP/go-signald" ./cmd/signald
+          node server/check/check.mjs "$RUNNER_TEMP/go-signald"
+          node server/check/check.mjs "$RUNNER_TEMP/signal/weavora-signald"
+      - name: Exercise 512 concurrent loopback connections
+        run: |
+          go -C server/bench run . -rounds 1 -settle 100ms "$RUNNER_TEMP/go-signald" "$RUNNER_TEMP/signal/weavora-signald" > "$RUNNER_TEMP/bench.csv"
+          python3 server/bench/summary.py "$RUNNER_TEMP/bench.csv"
       - run: npx playwright install --with-deps chromium
-      - run: npm test
+      - name: Three-client WebRTC test with Rust signaling
+        run: node server/check/client.mjs "$RUNNER_TEMP/signal/weavora-signald"
+      - name: Browser suite using the packaged Rust service
+        run: WEAVORA_SIGNAL_BIN="$RUNNER_TEMP/signal/weavora-signald" npm test
       - run: WEAVORA_BROWSER_TEST=1 go test -race -count=1 ./...
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Weavora-signald-Linux
+          path: |
+            release/server/*.tar.gz
+            release/server/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
 
   windows:
     needs: test

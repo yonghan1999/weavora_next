@@ -1,7 +1,5 @@
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdirSync } from 'node:fs'
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { test } from './signald'
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/room-tests', (route) =>
@@ -160,93 +158,75 @@ test('manual SDP admission, password, full mesh, IP datagrams, eviction and clea
 
 test('short invitation, direct address, reconnection and chat after signald exits', async ({
   page,
-}, info) => {
-  // Use a real Vite document here so Chromium can classify the loopback origin.
+  signald,
+}) => {
   await page.goto('/mark.svg')
-  test.setTimeout(90000)
-  mkdirSync(info.outputDir, { recursive: true })
-  const binary = info.outputPath(process.platform === 'win32' ? 'signald.exe' : 'signald')
-  execFileSync('go', ['build', '-o', binary, './cmd/signald'])
-  const server = spawn(binary, ['-listen', '127.0.0.1:0'])
-  try {
-    const [chunk] = await once(server.stderr, 'data')
-    const address = String(chunk).match(/127\.0\.0\.1:\d+/)?.[0]
-    expect(address).toBeTruthy()
-    await page.exposeFunction('stopSignal', async () => {
-      const exited = once(server, 'exit')
-      server.kill()
-      await exited
-    })
-    const result = await page.evaluate(
-      async (server) => {
-        const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
-        const audio = new AudioContext()
-        const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
-        const [host, a, b] = ['Host', 'A', 'B'].map(
-          (name) =>
-            new Room(
-              { name, avatar: '' },
-              { allowLocal: true, stun: [], server, lan: server, track },
-              () => {},
-              () => {},
-              () => {},
-            ),
-        )
-        const wait = async (cond: () => boolean) => {
-          for (let i = 0; i < 200; i++) {
-            if (cond()) return
-            await new Promise((resolve) => setTimeout(resolve, 40))
-          }
-          throw Error(
-            JSON.stringify(
-              [host, a, b].map(({ state: s }) => [
-                s.phase,
-                s.progress,
-                s.error,
-                s.members.map((m) => [m.name, m.status]),
-              ]),
-            ),
-          )
-        }
-        host.create('Signal test', 4, 'test')
-        await wait(() => !!host.state.code && !!host.state.lanCode)
-        const first = host.state.code
-        await Promise.all([a.join(first, 'test'), b.join(server + '#' + host.state.lanCode, 'test')])
-        const complete = () =>
-          [host, a, b].every(
-            (r) => r.state.members.length === 3 && r.state.members.every((m) => m.status === 'connected'),
-          )
-        await wait(complete)
-        const ip = a.state.members.find((m) => m.id === a.state.me)!.ip
-        host.revoke()
-        await wait(() => !!host.state.code && host.state.code !== first)
-        host.send('new code')
-        await wait(() => a.state.messages.some((m) => m.text === 'new code'))
-        // Drop the control channel; require a new encrypted WebRTC connection.
-        const map = (a as unknown as { links: Map<string, { control: RTCDataChannel }> }).links
-        const old = map.get(host.state.me)
-        const previousMesh = map.get(b.state.me)
-        old!.control.close()
-        await wait(() => complete() && map.has(host.state.me) && map.get(host.state.me) !== old)
-        const recovered =
-          a.state.members.find((m) => m.id === a.state.me)!.ip === ip &&
-          previousMesh !== undefined &&
-          map.get(b.state.me) !== previousMesh
-        await (window as unknown as { stopSignal: () => Promise<void> }).stopSignal()
-        await wait(() => !host.state.code && !host.state.lanCode)
-        a.send('peer to peer')
-        await wait(() => [host, b].every((r) => r.state.messages.some((m) => m.text === 'peer to peer')))
-        const connected = complete()
-        host.leave()
-        await audio.close()
-        return { recovered, connected }
-      },
-      'ws://' + address + '/ws',
+  test.setTimeout(90_000)
+  await page.exposeFunction('stopSignal', signald.stop)
+  const result = await page.evaluate(async (server) => {
+    const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const [host, a, b] = ['Host', 'A', 'B'].map(
+      (name) =>
+        new Room(
+          { name, avatar: '' },
+          { allowLocal: true, stun: [], server, lan: server, track },
+          () => {},
+          () => {},
+          () => {},
+        ),
     )
-    expect(result).toEqual({ recovered: true, connected: true })
-  } finally {
-    if (!server.killed) server.kill()
-  }
+    const wait = async (cond: () => boolean) => {
+      for (let i = 0; i < 200; i++) {
+        if (cond()) return
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      throw Error(
+        JSON.stringify(
+          [host, a, b].map(({ state: s }) => [
+            s.phase,
+            s.progress,
+            s.error,
+            s.members.map((m) => [m.name, m.status]),
+          ]),
+        ),
+      )
+    }
+    host.create('Signal test', 4, 'test')
+    await wait(() => !!host.state.code && !!host.state.lanCode)
+    const first = host.state.code
+    await Promise.all([a.join(first, 'test'), b.join(server + '#' + host.state.lanCode, 'test')])
+    const complete = () =>
+      [host, a, b].every(
+        (r) => r.state.members.length === 3 && r.state.members.every((m) => m.status === 'connected'),
+      )
+    await wait(complete)
+    const ip = a.state.members.find((m) => m.id === a.state.me)!.ip
+    host.revoke()
+    await wait(() => !!host.state.code && host.state.code !== first)
+    host.send('new code')
+    await wait(() => a.state.messages.some((m) => m.text === 'new code'))
+    // Drop the control channel; require a new encrypted WebRTC connection.
+    const map = (a as unknown as { links: Map<string, { control: RTCDataChannel }> }).links
+    const old = map.get(host.state.me)
+    const previousMesh = map.get(b.state.me)
+    old!.control.close()
+    await wait(() => complete() && map.has(host.state.me) && map.get(host.state.me) !== old)
+    const recovered =
+      a.state.members.find((m) => m.id === a.state.me)!.ip === ip &&
+      previousMesh !== undefined &&
+      map.get(b.state.me) !== previousMesh
+    await (window as unknown as { stopSignal: () => Promise<void> }).stopSignal()
+    await wait(() => !host.state.code && !host.state.lanCode)
+    a.send('peer to peer')
+    await wait(() => [host, b].every((r) => r.state.messages.some((m) => m.text === 'peer to peer')))
+    const connected = complete()
+    host.leave()
+    await audio.close()
+    return { recovered, connected }
+  }, signald.url)
+  expect(result).toEqual({ recovered: true, connected: true })
 })
 
 test('manual session reports peer loss rather than reconnecting without signaling', async ({ page }) => {

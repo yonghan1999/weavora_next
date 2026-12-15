@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { test } from './signald'
 
 function localNetwork() {
   // Use public aliases in the signed envelopes only. Native WebRTC can
@@ -283,4 +284,62 @@ test('guest-first requests require an opted-in internet invitation', async ({ pa
     legacyBlocked: true,
     lanBlocked: true,
   })
+})
+
+test('automatic invitations stop before ICE retries for full rooms and removed devices', async ({
+  page,
+  signald,
+}) => {
+  await page.goto('/mark.svg')
+  const network = await page.evaluateHandle(localNetwork)
+  const result = await page.evaluate(
+    async ({ signal, network }) => {
+      const rtc = '/src/rtc.ts'
+      const { Room }: typeof import('../src/rtc') = await import(rtc)
+      const server = 'wss://join.example/ws'
+      window.WebSocket = class extends WebSocket {
+        constructor(url: string | URL) {
+          if (String(url) !== server) throw Error('Unexpected signaling endpoint')
+          super(signal)
+        }
+      }
+      const audio = new AudioContext()
+      const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+      const [host, member, full, banned] = ['Host', 'Member', 'Full', 'Banned'].map(
+        (name) =>
+          new Room(
+            { name, avatar: '' },
+            { stun: [], lan: '', server, track },
+            () => {},
+            () => {},
+            () => {},
+          ),
+      )
+      const wait = async (ok: () => boolean) => {
+        for (let i = 0; i < 200; i++) {
+          if (ok()) return
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        throw Error('Admission did not finish promptly')
+      }
+      host.create('Games', 2)
+      await wait(() => !!host.state.code)
+      const first = host.state.code
+      await member.join(first)
+      await wait(() => member.state.phase === 'connected')
+      const before = network.connections.length
+      await full.join(first)
+      await wait(() => full.state.phase === 'closed')
+      host.kick(member.state.me)
+      await wait(() => !!host.state.code && host.state.code !== first)
+      // The next client has the same persisted browser device key as Member.
+      await banned.join(host.state.code)
+      await wait(() => banned.state.phase === 'closed')
+      host.leave()
+      await audio.close()
+      return [full.state.error, banned.state.error, network.connections.length - before]
+    },
+    { signal: signald.url, network },
+  )
+  expect(result).toEqual(['房间人数已满', '你已被房主移出房间', 4])
 })

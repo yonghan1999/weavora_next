@@ -1160,3 +1160,22 @@ header .network {
     flex-wrap: wrap;
   }
 }
+.invite-origin {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  background: var(--soft);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.invite-origin b {
+  display: block;
+  font-size: 15px;
+  color: var(--tint);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.legacy-invite summary {
+  cursor: pointer;
+  color: var(--tint);
+  margin: 16px 0 8px;
+}

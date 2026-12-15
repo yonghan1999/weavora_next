@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>房间邀请 · 织界 Lite</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        color: #f4f5ff;
+        background: radial-gradient(ellipse at 50% 0, #24223f, transparent 65%), #101119;
+        font:
+          15px/1.65 'Segoe UI',
+          'Microsoft YaHei UI',
+          sans-serif;
+      }
+      main {
+        width: min(100%, 440px);
+        padding: clamp(22px, 6vw, 40px);
+        border: 1px solid #36364c;
+        border-radius: 22px;
+        background: #1a1b27;
+        box-shadow: 0 28px 90px #07081166;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      header span {
+        color: #c1b8ff;
+        background: #343053;
+        border-radius: 6px;
+        padding: 0 7px;
+        font:
+          600 13px/22px 'Segoe UI',
+          sans-serif;
+      }
+      h1 {
+        font-size: 26px;
+        margin: 30px 0 5px;
+      }
+      p {
+        margin: 0 0 20px;
+        color: #bec0d4;
+      }
+      strong {
+        color: #dbd6ff;
+        overflow-wrap: anywhere;
+      }
+      a {
+        color: #c1b8ff;
+        text-underline-offset: 3px;
+      }
+      .button {
+        display: block;
+        cursor: pointer;
+        text-align: center;
+        text-decoration: none;
+        width: 100%;
+        font: inherit;
+        font-weight: 600;
+        border-radius: 11px;
+        border: 1px solid #39394e;
+        color: #fff;
+        padding: 11px;
+        margin-top: 12px;
+        background: #272838;
+      }
+      #open {
+        background: #6955db;
+        border-color: #8776ef;
+      }
+      .button:hover {
+        filter: brightness(1.14);
+      }
+      #status {
+        font-size: 14px;
+        margin: 12px 0;
+        color: #c1d7ff;
+      }
+      input {
+        width: 100%;
+        font: inherit;
+        background: #101119;
+        padding: 8px;
+        border: 0;
+      }
+      footer {
+        border-top: 1px solid #343548;
+        padding-top: 18px;
+        font-size: 13px;
+        color: #aaaec7;
+      }
+      summary {
+        cursor: pointer;
+        color: #cecee4;
+      }
+      details p {
+        margin: 8px 0 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="36" height="36" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <g stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 19l12 29c1 2 3 2 4 0l13-32" stroke="#76dcff" />
+            <path d="M32 27l10 21c1 2 3 2 4 0l12-29" stroke="#9b8bff" />
+            <path d="M26 39l10-23" stroke="#76dcff" />
+          </g>
+        </svg>
+        织界 <span>Lite</span>
+      </header>
+      <h1 id="title">房间邀请</h1>
+      <p id="intro">请从好友发来的完整 HTTPS 邀请链接打开此页，并允许浏览器运行脚本。</p>
+      <section hidden>
+        <p>信令服务　<strong dir="ltr"></strong></p>
+        <a class="button" id="open">打开织界并确认加入</a>
+        <button type="button" class="button" id="copy">复制邀请链接</button>
+        <p role="status" id="status">如果浏览器没有打开织界，请复制链接并粘贴到房间大厅。</p>
+        <input aria-label="邀请链接" hidden readonly />
+      </section>
+      <footer>
+        <details>
+          <summary>还没有安装织界？</summary>
+          <p>
+            从<a rel="noreferrer" href="https://github.com/yonghan1999/weavora_next/actions" target="_blank"
+              >项目构建页</a
+            >选择最近成功的 Windows 构建，登录 GitHub 下载附件。 安装 1.1.0
+            或更新版本后重新打开邀请。使用便携版时请粘贴链接。
+          </p>
+        </details>
+      </footer>
+    </main>
+    <script>
+      // A new invitation can replace just the fragment in this tab.
+      addEventListener('hashchange', () => location.reload())
+      const invitation = location.href
+      const code = location.hash.slice(1)
+      const intro = document.querySelector('#intro')
+      const valid =
+        location.protocol === 'https:' &&
+        location.pathname === '/' &&
+        !location.search &&
+        !location.username &&
+        !location.password &&
+        /^[\w-]{22}$/.test(code)
+      if (valid && self === top) {
+        document.querySelector('#title').textContent = '好友邀请你加入房间'
+        intro.textContent =
+          '请在客户端核对服务地址。加入后，队友可能看到你的公网 IP，请只接受可信好友的邀请。'
+        document.querySelector('strong').textContent = location.host
+        document.querySelector('section').hidden = false
+        const openApp = document.querySelector('#open')
+        openApp.href = 'weavora://join?origin=' + encodeURIComponent(location.origin) + '#' + code
+        document.querySelector('#copy').onclick = async () => {
+          const message = document.querySelector('#status')
+          try {
+            await navigator.clipboard.writeText(invitation)
+            message.textContent = '已复制。请在织界大厅粘贴并点击「加入」。'
+          } catch {
+            const fallback = document.querySelector('input')
+            fallback.value = invitation
+            fallback.hidden = false
+            fallback.select()
+            message.textContent = '请手动复制下方的邀请链接。'
+          }
+        }
+        addEventListener('load', () => {
+          if (document.visibilityState === 'visible') setTimeout(() => openApp.click(), 0)
+        })
+      } else {
+        intro.textContent = '邀请链接不完整或无效。请让房主重新复制完整的 HTTPS 邀请链接。'
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+services:
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    environment:
+      WEAVORA_DOMAIN: ${WEAVORA_DOMAIN:?Set WEAVORA_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+  signal:
+    build: .
+    restart: unless-stopped
+    # Share loopback with Caddy. No public port for the plaintext backend.
+    network_mode: service:caddy
+    command: ["-trusted-proxy", "127.0.0.1"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  caddy-data:
+  caddy-config:

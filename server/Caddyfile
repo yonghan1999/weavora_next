@@ -1,0 +1,11 @@
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$WEAVORA_DOMAIN} {
+	# No upstream proxies. Caddy replaces any incoming X-Forwarded-For.
+	reverse_proxy 127.0.0.1:8765
+}

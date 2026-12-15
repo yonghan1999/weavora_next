@@ -21,11 +21,11 @@ export function endpoint(input: string, direct = false) {
 }
 
 interface Events {
-  ready(): void
+  ready(link: boolean): void
   peer(id: string): void
   message(id: string, packet: string): void
   drop(id: string): void
-  error(text: string): void
+  error(text: string, rejected?: boolean): void
 }
 
 // No chat, voice, roster, profile or game payload enters this transport.
@@ -45,13 +45,13 @@ export class Signal {
     this.box = mailbox(code)
     void this.connect()
   }
-  private retry(message: string) {
+  private retry(message: string, rejected = false) {
     if (this.stopped) return
     clearTimeout(this.timer)
     this.socket?.close()
     this.socket = undefined
     this.timer = window.setTimeout(() => void this.connect(), Math.min(++this.attempts, 10) * 1000)
-    this.events.error(message)
+    this.events.error(message, rejected)
   }
   private async connect() {
     let box: Awaited<ReturnType<typeof mailbox>>
@@ -75,14 +75,18 @@ export class Signal {
     ws.onmessage = async ({ data }) => {
       if (ws !== this.socket || typeof data !== 'string' || data.length > 131072) return
       try {
-        const { type, id, room, owner, data: payload } = JSON.parse(data)
+        const { type, id, room, owner, link, message, data: payload } = JSON.parse(data)
         if (type === 'error') {
-          this.retry(this.host ? '信令服务暂不可用' : '找不到房间，邀请可能已失效或房主离线')
+          const error =
+            message === '房间已满，请稍后再试'
+              ? '信令接入已满，请稍后再试'
+              : '找不到房间，邀请可能已失效或房主离线'
+          this.retry(this.host ? '信令服务暂不可用' : error, !this.host)
         } else if (type === (this.host ? 'created' : 'joined') && room === box.room) {
           if (this.host && typeof owner === 'string') this.owner = owner
           clearTimeout(this.timer)
           this.attempts = 0
-          this.events.ready()
+          this.events.ready(link === true)
         } else if (typeof id === 'string' && id.length <= 64) {
           if (type === 'peer' && this.host) this.events.peer(id)
           if (type === 'left' && this.host) this.events.drop(id)

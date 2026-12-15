@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { type RoomEngine, type Member } from './contract'
 import { type Voice } from './audio'
+import { GameProbe } from './GameProbe'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from './shared'
 
 function Person({
@@ -368,6 +369,14 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
           ) : (
             <p>游戏联机　未开启</p>
           )}
+          {m.id !== s.me &&
+            m.game &&
+            m.status === 'connected' &&
+            (me?.game && s.phase === 'connected' ? (
+              <GameProbe key={m.id + m.ip + me.ip} local={me.ip} peer={m.ip} />
+            ) : (
+              <small>双方连接并开启游戏联机后，可在这里测试虚拟网卡。</small>
+            ))}
           {m.id !== s.me && (
             <Range
               label="成员音量"

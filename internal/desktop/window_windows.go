@@ -28,6 +28,7 @@ const (
 	wmExecute       = 0x8001
 	wmTray          = 0x8002
 	wmFailed        = 0x8003
+	wmInvite        = 0x8004
 )
 
 var (
@@ -265,6 +266,12 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		case wmTray:
 			w.trayMenu(hwnd, lp)
+			return 0
+		case wmInvite:
+			w.show(hwnd)
+			// No untrusted data is ever inserted in a script. The page reads
+			// the pending invitation via the authenticated desktop bridge.
+			w.browser.Eval("window.dispatchEvent(new Event('weavora-invite'))")
 			return 0
 		case wmHotkey:
 			if w.shortcuts && wp == 1 {

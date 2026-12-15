@@ -22,6 +22,7 @@ import {
 import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
+import { parseJoinLink } from './inviteLink'
 import { InternetPanel } from './InternetPanel'
 import { defaultStun, servers, diagnose, endpointScope } from './stun'
 import type { ConnectionIssue } from './contract'
@@ -46,6 +47,11 @@ function App() {
   const [joinText, setJoin] = useState(''),
     [guestFirst, setGuestFirst] = useState(false),
     [password, pwd] = useState('')
+  const [incoming, setIncoming] = useState('')
+  const [joinMuted, setJoinMuted] = useState(false)
+  const effective = joinMuted ? { ...p, muted: true } : p
+  const webInvite = /^https?:/i.test(joinText.trim())
+  const target = webInvite ? parseJoinLink(joinText) : undefined
   const manualWAN = !p.lanMode && joinText.trim().startsWith('WV1.')
   const [name, setName] = useState(''),
     [max, setMax] = useState(4),
@@ -72,6 +78,7 @@ function App() {
     timer.current = window.setTimeout(() => setToast(''), 4200)
   }
   function patch(v: Partial<Settings>) {
+    if ('muted' in v) setJoinMuted(false)
     const next = { ...p, ...v }
     if (v.stun !== undefined) {
       const urls = servers(v.stun)
@@ -91,6 +98,7 @@ function App() {
   function leave() {
     const old = current.current
     current.current = null
+    setJoinMuted(false)
     setProblem(undefined)
     game.current?.close()
     game.current = null
@@ -104,7 +112,10 @@ function App() {
     if (current.current) return
     let voice: Voice | undefined
     try {
-      voice = new Voice(p, notice, (muted) => {
+      // Following a link never inherits an open microphone from a previous room.
+      const mute = !host && webInvite
+      if (mute && (!target || p.lanMode)) return
+      voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
         const active = current.current
         if (active?.voice === voice) active?.room.flags({ muted })
       })
@@ -124,6 +135,7 @@ function App() {
         (id, bytes) => game.current?.receive(id, bytes),
       )
       current.current = { room, voice, broadcast: host && broadcast }
+      setJoinMuted(mute)
       room.flags({ muted: true, deaf: p.deaf })
       if (host) room.create(name, max, password)
       else
@@ -138,6 +150,32 @@ function App() {
       notice(err(e))
     }
   }
+  useEffect(() => {
+    if (!native) return
+    // The native event contains no secret. Drain the authenticated queue on
+    // startup too, since protocol activation can precede the WebView loading.
+    const receive = () => {
+      void post<string | undefined>('desktop/invite')
+        .then((text) => {
+          if (text) setIncoming(text)
+        })
+        .catch(() => notice('未能读取邀请，请在大厅粘贴链接'))
+    }
+    window.addEventListener('weavora-invite', receive)
+    receive()
+    return () => window.removeEventListener('weavora-invite', receive)
+  }, [])
+  useEffect(() => {
+    if (!incoming || first) return
+    setIncoming('')
+    if (!parseJoinLink(incoming)) return notice('邀请链接无效，请让房主重新发送')
+    if (current.current) return notice('你已在房间或正在加入。切换房间前请先退出当前会话。')
+    if (panel === 'join' && joinText === incoming) return
+    if (panel && !(panel === 'join' && !joinText)) return notice('请先完成当前操作，再打开邀请链接')
+    setProblem(undefined)
+    pwd('')
+    join(incoming)
+  }, [incoming, first])
   useEffect(() => {
     if (s?.phase === 'closed') {
       if (s.error && !s.issue) notice(s.error)
@@ -214,7 +252,7 @@ function App() {
   useEffect(() => {
     if (!inside) return
     function key(action: string) {
-      if (action === 'mute') patch({ muted: !p.muted })
+      if (action === 'mute') patch({ muted: !effective.muted })
       if (action === 'deafen') patch({ deaf: !p.deaf })
       if (action === 'up' || action === 'down') session?.voice.press(action === 'down')
     }
@@ -247,7 +285,7 @@ function App() {
       window.removeEventListener('keyup', up)
       window.removeEventListener('blur', blur)
     }
-  }, [inside, p])
+  }, [inside, p, joinMuted])
   function toggleGame() {
     if (!session || !me) return
     if (game.current) {
@@ -271,10 +309,14 @@ function App() {
       if (error) notice(error)
     })
   }
-  function join(text: string) {
-    if (text.length > 64000) return notice('邀请过长')
+  function editInvite(text: string) {
+    if (text.trim() !== joinText.trim()) pwd('')
     setGuestFirst(false)
     setJoin(text)
+  }
+  function join(text: string) {
+    if (text.length > 64000) return notice('邀请过长')
+    editInvite(text)
     open('join')
   }
   function create() {
@@ -345,7 +387,7 @@ function App() {
         <RoomView
           room={session.room}
           voice={session.voice}
-          p={p}
+          p={effective}
           patch={patch}
           notice={notice}
           invite={() => open('invite')}
@@ -459,7 +501,7 @@ function App() {
       )}
       {(panel === 'settings' || panel === 'inviteNetwork') && (
         <Preferences
-          settings={p}
+          settings={effective}
           patch={patch}
           notice={notice}
           close={panel === 'inviteNetwork' ? () => open('invite') : close}
@@ -515,13 +557,22 @@ function App() {
                     placeholder="邀请、短码或 地址:端口#短码"
                     maxLength={64000}
                     value={joinText}
-                    onChange={(e) => {
-                      setJoin(e.target.value)
-                      setGuestFirst(false)
-                    }}
+                    onChange={(e) => editInvite(e.target.value)}
                   />
                 </label>
-                {joinText.includes('#') && <AddressHint value={joinText} allowLocal={p.lanMode} />}
+                {webInvite ? (
+                  target ? (
+                    <div className="invite-origin">
+                      <span>本次信令服务</span>
+                      <b dir="ltr">{target.host}</b>
+                      <small>确认后仅本次连接该服务。加入时麦克风和游戏联机均关闭。</small>
+                    </div>
+                  ) : (
+                    <p className="diagnostic-error">请粘贴包含公网服务地址和完整短码的 HTTPS 邀请链接。</p>
+                  )
+                ) : (
+                  joinText.includes('#') && <AddressHint value={joinText} allowLocal={p.lanMode} />
+                )}
                 <button type="button" className="link" onClick={() => open('scan')}>
                   <ScanLine />
                   扫描邀请
@@ -570,7 +621,10 @@ function App() {
             )}
             <button
               className="primary btn full large"
-              disabled={!(panel === 'create' ? name : joinText).trim() || (panel === 'join' && localAddress)}
+              disabled={
+                !(panel === 'create' ? name : joinText).trim() ||
+                (panel === 'join' && (localAddress || (webInvite && (!target || p.lanMode))))
+              }
             >
               {panel === 'create' ? '创建并进入' : '确认加入'}
               <ArrowRight />
@@ -579,11 +633,22 @@ function App() {
         </Modal>
       )}
       {session && s && (s.phase === 'joining' || s.phase === 'waiting') && (
-        <Waiting room={session.room} s={s} allowLocal={p.lanMode} close={leave} notice={notice} />
+        <Waiting
+          room={session.room}
+          s={s}
+          allowLocal={p.lanMode}
+          close={leave}
+          notice={notice}
+          manual={() => {
+            leave()
+            join('')
+          }}
+        />
       )}
       {problem && !panel && (
         <ConnectionProblem
           issue={problem}
+          notice={notice}
           host={!!inside}
           close={() => setProblem(undefined)}
           settings={() => {
@@ -634,6 +699,7 @@ function App() {
           {native ? (
             <>
               <p>需要管理员授权启动 Wintun，仅为本房间创建临时网卡。游戏内可直接输入虚拟 IP 和端口。</p>
+              <p>开启后，客户端仅在虚拟 IP 的 UDP 45320 端口响应队友的联机测试。</p>
               <button className="btn primary full" onClick={toggleGame}>
                 授权并开启联机
               </button>

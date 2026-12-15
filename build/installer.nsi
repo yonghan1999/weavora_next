@@ -19,6 +19,8 @@ VIAddVersionKey "LegalCopyright" "Weavora Lite contributors"
 !include "x64.nsh"
 !define APP "WeavoraLite.exe"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WeavoraLite"
+!define PROTOCOL "Software\Classes\weavora"
+!define OPEN_LINK '"$INSTDIR\${APP}" --invite "%1"'
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_WELCOMEPAGE_TITLE "安装织界 Lite"
@@ -69,6 +71,19 @@ Section
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+
+  ; Keep an existing handler owned by another installation or application.
+  ReadRegStr $0 HKCU "${PROTOCOL}\shell\open\command" ""
+  ReadRegStr $1 HKCU "${PROTOCOL}" ""
+  ${If} $0 == ""
+  ${AndIf} $1 == ""
+  ${OrIf} $0 == '${OPEN_LINK}'
+    WriteRegStr HKCU "${PROTOCOL}" "" "URL:Weavora Lite"
+    WriteRegStr HKCU "${PROTOCOL}" "URL Protocol" ""
+    WriteRegStr HKCU "${PROTOCOL}\DefaultIcon" "" '"$INSTDIR\${APP}",0'
+    WriteRegStr HKCU "${PROTOCOL}\shell\open\command" "" '${OPEN_LINK}'
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
@@ -78,6 +93,11 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeavoraLite"
   ${If} $0 == '"$INSTDIR\${APP}"'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeavoraLite"
+  ${EndIf}
+  ReadRegStr $0 HKCU "${PROTOCOL}\shell\open\command" ""
+  ${If} $0 == '${OPEN_LINK}'
+    DeleteRegKey HKCU "${PROTOCOL}"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${EndIf}
   DeleteRegKey HKCU "${KEY}"
   Delete "$SMPROGRAMS\织界 Lite.lnk"
