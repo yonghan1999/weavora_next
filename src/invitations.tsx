@@ -9,7 +9,7 @@ import {
   ScanLine,
   ShieldCheck,
 } from 'lucide-react'
-import type { RoomEngine, RoomState } from './contract'
+import type { InviteStatus, RoomEngine, RoomState } from './contract'
 import { type LAN } from './platform'
 import { endpointScope } from './stun'
 import { Modal, type Notice, CopyButton, err } from './shared'
@@ -176,11 +176,22 @@ export function AddressHint({ value }: { value: string }) {
   return null
 }
 
+const inviteHints: Record<InviteStatus, string> = {
+  public: '邀请已包含公网候选地址。双方交换后会尝试直连，严格 NAT 仍可能阻止连接。',
+  off: 'STUN 已关闭，邀请中没有公网地址。同一局域网仍可使用。',
+  private: 'STUN 只返回了非公网地址，跨网可能失败。请尝试其他节点或网络。',
+  timeout: '等待公网地址超时，跨网可能失败。请检查 UDP 网络或更换节点。',
+  unreachable: 'STUN 请求出错，未获得公网地址。请检测节点或检查网络权限。',
+  'no-mapping': '本次未获得公网地址，跨网可能失败。请检测节点或尝试其他网络。',
+}
+
 export function Invite({
   room,
   lan,
   server,
   broadcast,
+  enableStun,
+  networkSettings,
   close,
   notice,
 }: {
@@ -188,6 +199,8 @@ export function Invite({
   lan: LAN
   server: string
   broadcast: boolean
+  enableStun: () => void
+  networkSettings: () => void
   close: () => void
   notice: Notice
 }) {
@@ -205,6 +218,7 @@ export function Invite({
   }, [tab, target, route])
   async function generate() {
     setBusy(true)
+    setAnswer('')
     try {
       await room.offer()
     } catch (e) {
@@ -234,14 +248,30 @@ export function Invite({
       </div>
       {tab === 'manual' ? (
         <>
-          {s.invite &&
-            (s.publicCandidate ? (
-              <p>邀请已包含公网候选地址。双方交换后会尝试直连，严格 NAT 仍可能阻止连接。</p>
-            ) : (
-              <p className="diagnostic-error">
-                本次邀请没有公网候选地址，跨网可能失败。请双方在网络设置中添加并保存 STUN 节点，再重新建房。
+          {s.invite && s.inviteStatus && (
+            <div aria-live="polite">
+              <p className={s.inviteStatus === 'public' ? '' : 'diagnostic-error'}>
+                {inviteHints[s.inviteStatus]}
               </p>
-            ))}
+              {s.inviteStatus !== 'public' && (
+                <div className="row">
+                  <button
+                    className="link"
+                    disabled={busy}
+                    onClick={() => {
+                      if (s.inviteStatus === 'off') enableStun()
+                      void generate()
+                    }}
+                  >
+                    {s.inviteStatus === 'off' ? '启用国内节点并重新生成' : '重新收集并生成邀请'}
+                  </button>
+                  <button className="link" disabled={busy} onClick={networkSettings}>
+                    检测或更换节点
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <h4>
             1　将邀请发给一位好友{' '}
             <button className="icon" disabled={busy} title="重新生成邀请" onClick={generate}>

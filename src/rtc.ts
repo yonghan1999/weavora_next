@@ -40,7 +40,6 @@ function initial(): RoomState {
     code: '',
     lanCode: '',
     invite: '',
-    publicCandidate: false,
     answer: '',
     expires: 0,
     progress: '',
@@ -166,6 +165,12 @@ export class Room implements RoomEngine {
     this.start()
     this.revoke()
   }
+  setStun(urls: string[]) {
+    if (this.options.stun.join('\n') === urls.join('\n')) return
+    this.options = { ...this.options, stun: [...urls] }
+    // A signed offer cannot gain new ICE candidates after it was sent.
+    if (this.manual) this.discard(this.manual)
+  }
   async offer() {
     if (!this.hosting || this.done) throw Error('请由房主创建邀请')
     if (this.state.members.length >= this.state.max) throw Error('房间人数已满')
@@ -175,7 +180,7 @@ export class Room implements RoomEngine {
     try {
       const invite = await this.description(link)
       if (link.closed) throw Error('邀请已取消')
-      this.update({ invite, publicCandidate: link.publicCandidate, expires: link.expires, error: '' })
+      this.update({ invite, inviteStatus: link.inviteStatus, expires: link.expires, error: '' })
       return invite
     } catch (e) {
       this.discard(link)
@@ -188,7 +193,7 @@ export class Room implements RoomEngine {
     await this.acceptFor(link, await verify(answer.trim()))
     if (link === this.manual) {
       this.manual = undefined
-      this.update({ invite: '', publicCandidate: false, expires: 0, progress: '正在与好友直连…' })
+      this.update({ invite: '', inviteStatus: undefined, expires: 0, progress: '正在与好友直连…' })
     }
   }
   async join(input: string, password = '') {
@@ -731,7 +736,7 @@ export class Room implements RoomEngine {
     link.close()
     if (link === this.manual) {
       this.manual = undefined
-      this.update({ invite: '', publicCandidate: false, expires: 0 })
+      this.update({ invite: '', inviteStatus: undefined, expires: 0 })
     }
   }
   private remove(id: string) {

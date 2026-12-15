@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+const cn = ['stun:stun.miwifi.com:3478', 'stun:stun.hitv.com:3478', 'stun:stun.chat.bilibili.com:3478']
+
 // External services stay offline in this UI test. The separate stun-local
 // suite exercises actual Chromium ICE and UDP with a loopback STUN endpoint.
 test('the IP panel separates direct, mapped, and web addresses and preserves custom nodes', async ({
@@ -42,11 +44,12 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   await button('进入大厅').click()
   await page.getByTitle('网络诊断与公网 IP').click()
   expect(probed).toEqual([])
+  await expect(page.getByText(/已启用默认 STUN 节点/)).toBeVisible()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe(cn.join('\n'))
   await button('检测公网 IP').click()
   await expect(page.getByText('8.8.4.4', { exact: true })).toHaveCount(1)
   await expect(page.getByText('2400:3200::1')).toBeVisible()
   await expect(page.locator('dialog')).not.toContainText('100.64.0.4')
-  const cn = ['stun:stun.miwifi.com:3478', 'stun:stun.hitv.com:3478', 'stun:stun.chat.bilibili.com:3478']
   expect(probed.sort()).toEqual([...cn].sort())
   expect(web).toBe(0)
   await button('通过 ipify 查询网页出口 IP').click()
@@ -76,6 +79,55 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   await button('仅本地直连').click()
   await button('完成').click()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe('')
+  await page.reload()
+  await page.getByTitle('网络诊断与公网 IP').click()
+  await expect(page.getByText(/STUN 未启用/)).toBeVisible()
+})
+
+test('legacy empty profiles use all default nodes and can change them in the room', async ({ page }) => {
+  // Record the actual offer configuration, but keep the browser on local ICE.
+  // Independent loopback UDP tests cover real public and private mappings.
+  const offers: string[][] = []
+  await page.exposeFunction('recordServers', (urls: string[]) => offers.push(urls))
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: '旧版用户', stun: '' }))
+    const Original = RTCPeerConnection
+    window.RTCPeerConnection = class extends Original {
+      constructor(config: RTCConfiguration = {}) {
+        if (config.bundlePolicy === 'max-bundle')
+          void (window as any).recordServers(config.iceServers?.flatMap((node) => node.urls))
+        super({ ...config, iceServers: [] })
+      }
+    }
+  })
+  await page.goto('/')
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('创建房间')
+  await expect(page.getByText(/默认使用小米/)).toBeVisible()
+  await click('创建并进入')
+  await click('邀请队友')
+  const invite = page.getByLabel('邀请', { exact: true })
+  const original = await invite.inputValue()
+  expect(original).toMatch(/^WV1\./)
+  expect(offers).toEqual([cn])
+  await click('检测或更换节点')
+  await click('关闭 STUN')
+  await click('完成')
+  const local = await invite.inputValue()
+  expect(local).not.toEqual(original)
+  expect(offers.at(-1)).toEqual([])
+  await expect(page.getByText(/STUN 已关闭，邀请中没有/)).toBeVisible()
+  const answer = page.getByPlaceholder('在这里粘贴应答')
+  await answer.fill('上一次的应答')
+  await click('启用国内节点并重新生成')
+  await expect(invite).toHaveValue(/^WV1\./)
+  expect(await invite.inputValue()).not.toEqual(local)
+  expect(offers).toEqual([cn, [], cn])
+  await expect(answer).toHaveValue('')
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
+    stun: cn.join('\n'),
+    stunDisabled: false,
+  })
 })
 
 test('IP classification rejects local, documentation and malformed addresses', async ({ page }) => {

@@ -20,6 +20,7 @@ export interface Message extends Profile {
   time: number
   text: string
 }
+export type InviteStatus = 'off' | 'public' | 'private' | 'timeout' | 'unreachable' | 'no-mapping'
 export interface RoomState {
   phase: 'idle' | 'joining' | 'waiting' | 'connected' | 'reconnecting' | 'closed'
   name: string
@@ -32,7 +33,7 @@ export interface RoomState {
   code: string // host WSS code, only once published
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
-  publicCandidate: boolean // current manual offer, not a reachability guarantee
+  inviteStatus?: InviteStatus // ICE result for the current signed offer only
   answer: string // guest manual reply; phase waiting
   expires: number // manual invite expiry unix ms
   progress: string
@@ -48,6 +49,7 @@ export interface RoomEngine {
   state: RoomState
   create(name: string, max: number, password?: string): void
   join(invite: string, password?: string): Promise<void>
+  setStun(urls: string[]): void // changes future connections without interrupting active peers
   offer(): Promise<string> // host; replaces unused manual invite
   accept(answer: string): Promise<void> // host
   revoke(): void // host; renew all codes and invalidate pending invites

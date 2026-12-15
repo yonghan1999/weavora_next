@@ -4,6 +4,7 @@ import { native } from './platform'
 import { CopyButton, Toggle, err, type Settings, type Patch, type Notice } from './shared'
 import {
   diagnose,
+  defaultStun,
   domestic,
   international,
   MAX_STUN,
@@ -52,7 +53,8 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
   const temporary = !configured.length
   const mapped = [...new Set(results.flatMap((r) => r.addresses))]
   const hosts = [...new Set(results.flatMap((r) => r.hosts))].filter((ip) => !mapped.includes(ip))
-  const [advanced, expand] = useState(!!configured.length || !!draft.server)
+  const usingDefaults = draft.stun === defaultStun
+  const [advanced, expand] = useState((!!configured.length && !usingDefaults) || !!draft.server)
 
   useEffect(() => () => request.current?.abort(), [])
   function edit(stun: string) {
@@ -107,7 +109,9 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
       <p>
         {temporary
           ? 'STUN 未启用。本次检测会临时使用小米、芒果 TV 和哔哩哔哩节点。'
-          : '使用下方配置的 STUN 节点检测。'}
+          : usingDefaults
+            ? '已启用默认 STUN 节点（小米、芒果 TV、哔哩哔哩）。'
+            : '使用下方配置的 STUN 节点检测。'}
         节点可见你的出口 IP。
       </p>
       <div aria-live="polite">
@@ -157,10 +161,10 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
         </h4>
         <small>
           {inRoom
-            ? '离开房间后可修改联机节点。'
-            : '国内候选来自社区记录，使用前请确认服务条款。添加后点「完成」保存。'}
+            ? '更改 STUN 并点「完成」后，旧的手动邀请失效。已连接的队友不受影响。'
+            : '点「完成」保存。选择「仅本地直连」可关闭 STUN 和信令服务。'}
         </small>
-        <fieldset disabled={inRoom}>
+        <fieldset>
           <div className="row">
             <button className="link" onClick={() => add(domestic)}>
               添加国内节点
@@ -172,10 +176,10 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
               className="link"
               onClick={() => {
                 edit('')
-                pref({ server: '' })
+                if (!inRoom) pref({ server: '' })
               }}
             >
-              仅本地直连
+              {inRoom ? '关闭 STUN' : '仅本地直连'}
             </button>
           </div>
           <details open={advanced} onToggle={(e) => expand(e.currentTarget.open)}>
@@ -192,6 +196,7 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
             <label className="field">
               可选信令服务器
               <input
+                disabled={inRoom}
                 placeholder="wss://example.org/ws"
                 value={draft.server}
                 onChange={(e) => pref({ server: e.target.value })}

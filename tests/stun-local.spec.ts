@@ -1,14 +1,15 @@
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 // Return a single RFC 8489 XOR-MAPPED-ADDRESS for loopback Binding requests.
-// The supplied address is fixture data only. No remote description is set,
-// so the browser never sends connectivity checks to that address.
-async function responder(mapped: number) {
+// The supplied address is fixture data only. Offers with synthetic mappings
+// are never applied as remote descriptions, so no checks target those IPs.
+async function responder(mapped: number | null, delayMs = 0) {
   const server = createSocket('udp4')
   const cookie = 0x2112a442
   const ports = new Set<number>()
+  const timers = new Set<ReturnType<typeof setTimeout>>()
   server.on('message', (message, sender) => {
     if (
       sender.address !== '127.0.0.1' ||
@@ -19,6 +20,7 @@ async function responder(mapped: number) {
     )
       return
     ports.add(sender.port)
+    if (mapped === null) return
     const reply = Buffer.alloc(32)
     reply.writeUInt16BE(0x0101, 0)
     reply.writeUInt16BE(12, 2)
@@ -28,14 +30,23 @@ async function responder(mapped: number) {
     reply.writeUInt8(1, 25) // IPv4
     reply.writeUInt16BE(sender.port ^ (cookie >>> 16), 26)
     reply.writeUInt32BE((mapped ^ cookie) >>> 0, 28)
-    server.send(reply, sender.port, sender.address)
+    const send = () => server.send(reply, sender.port, sender.address)
+    if (!delayMs) return send()
+    const timer = setTimeout(() => {
+      timers.delete(timer)
+      send()
+    }, delayMs)
+    timers.add(timer)
   })
   server.bind(0, '127.0.0.1')
   await once(server, 'listening')
   return {
     url: 'stun:127.0.0.1:' + server.address().port,
     ports,
-    close: () => server.close(),
+    close: () => {
+      for (const timer of timers) clearTimeout(timer)
+      server.close()
+    },
   }
 }
 
@@ -65,34 +76,164 @@ for (const mapping of [
   )
 }
 
+async function signedOffer(page: Page, stun: string[]) {
+  await page.goto('/mark.svg')
+  return page.evaluate(async (stun) => {
+    const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
+    const { verify }: typeof import('../src/rtcIdentity') = await import('/src/rtcIdentity.ts')
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const host = new Room(
+      { name: 'Host', avatar: '' },
+      { stun, server: '', lan: '', track },
+      () => {},
+      () => {},
+      () => {},
+    )
+    try {
+      host.create('STUN', 2)
+      const start = performance.now()
+      const { sdp } = await verify(await host.offer())
+      const mapped = sdp.match(/^a=candidate:\S+ \d+ udp \d+ ([\d.]+) (\d+) typ srflx\b/im)
+      return {
+        status: host.state.inviteStatus,
+        address: mapped?.[1],
+        port: Number(mapped?.[2]),
+        elapsed: performance.now() - start,
+      }
+    } finally {
+      host.leave()
+      await audio.close()
+    }
+  }, stun)
+}
+
 test('a signed manual offer carries the ICE socket’s own mapped UDP endpoint', async ({ page }) => {
   const server = await responder(0x08080808)
   try {
+    const offer = await signedOffer(page, [server.url])
+    expect(offer).toMatchObject({ status: 'public', address: '8.8.8.8' })
+    expect(server.ports.has(offer.port)).toBe(true)
+  } finally {
+    server.close()
+  }
+})
+
+test('a silent STUN endpoint does not hide a working mapping in the same offer', async ({ page }) => {
+  const silent = await responder(null)
+  const working = await responder(0x08080808)
+  try {
+    const offer = await signedOffer(page, [silent.url, working.url])
+    expect(silent.ports.size).toBeGreaterThan(0)
+    expect(working.ports.has(offer.port)).toBe(true)
+    expect(offer).toMatchObject({ status: 'public', address: '8.8.8.8' })
+    // A usable mapping should finish the offer well before the full timeout.
+    expect(offer.elapsed).toBeLessThan(5500)
+  } finally {
+    silent.close()
+    working.close()
+  }
+})
+
+test('a mapping arriving after the old 5.5 s cutoff is included before signing', async ({ page }) => {
+  const server = await responder(0x08080808, 6100)
+  try {
+    const offer = await signedOffer(page, [server.url])
+    expect(offer.elapsed).toBeGreaterThan(5500)
+    expect(offer).toMatchObject({ status: 'public', address: '8.8.8.8' })
+    expect(server.ports.has(offer.port)).toBe(true)
+  } finally {
+    server.close()
+  }
+})
+
+test('a CGNAT-only STUN mapping is reported as private in the invitation', async ({ page }) => {
+  const server = await responder(0x64400001)
+  try {
+    const offer = await signedOffer(page, [server.url])
+    expect(offer).toMatchObject({ status: 'private', address: '100.64.0.1' })
+    expect(server.ports.has(offer.port)).toBe(true)
+  } finally {
+    server.close()
+  }
+})
+
+test('changing STUN invalidates pending invitations and allows a new offer in the same room', async ({
+  page,
+}) => {
+  const server = await responder(0x08080808)
+  try {
     await page.goto('/mark.svg')
-    const port = await page.evaluate(async (url) => {
+    const result = await page.evaluate(async (url) => {
       const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
       const { verify }: typeof import('../src/rtcIdentity') = await import('/src/rtcIdentity.ts')
       const audio = new AudioContext()
       const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
-      const host = new Room(
-        { name: 'Host', avatar: '' },
-        { stun: [url], server: '', lan: '', track },
-        () => {},
-        () => {},
-        () => {},
-      )
+      const room = (name: string) =>
+        new Room(
+          { name, avatar: '' },
+          { stun: [], server: '', lan: '', track },
+          () => {},
+          () => {},
+          () => {},
+        )
+      const host = room('Host'),
+        guest = room('Guest'),
+        fresh = room('Fresh')
       try {
         host.create('STUN', 2)
-        const { sdp } = await verify(await host.offer())
-        if (!host.state.publicCandidate) throw Error('Public mapping was not surfaced in the invitation')
+        await guest.join(await host.offer())
+        const oldAnswer = guest.state.answer
+        const initial = host.state.inviteStatus
+        host.setStun([url])
+        const invalidated = !host.state.invite && !host.state.expires
+        guest.leave()
+
+        const replacement = await host.offer()
+        const staleRejected = await host.accept(oldAnswer).then(
+          () => false,
+          () => true,
+        )
+        const updated = host.state.inviteStatus
+        host.setStun([url])
+        const retained = host.state.invite === replacement
+        const { sdp } = await verify(replacement)
         const mapped = sdp.match(/^a=candidate:\S+ \d+ udp \d+ 8\.8\.8\.8 (\d+) typ srflx\b/im)
-        return Number(mapped?.[1])
+
+        // Only exchange local candidates when connecting two actual peers.
+        host.setStun([])
+        const revokedAgain = !host.state.invite && !host.state.expires
+        await fresh.join(await host.offer())
+        await host.accept(fresh.state.answer)
+        for (let i = 0; i < 100 && fresh.state.phase !== 'connected'; i++)
+          await new Promise((resolve) => setTimeout(resolve, 30))
+        return {
+          initial,
+          invalidated,
+          staleRejected,
+          updated,
+          retained,
+          port: Number(mapped?.[1]),
+          revokedAgain,
+          connected: fresh.state.phase === 'connected' && fresh.state.host === host.state.me,
+        }
       } finally {
         host.leave()
+        guest.leave()
+        fresh.leave()
         await audio.close()
       }
     }, server.url)
-    expect(server.ports.has(port)).toBe(true)
+    expect(result).toMatchObject({
+      initial: 'off',
+      invalidated: true,
+      staleRejected: true,
+      updated: 'public',
+      retained: true,
+      revokedAgain: true,
+      connected: true,
+    })
+    expect(server.ports.has(result.port)).toBe(true)
   } finally {
     server.close()
   }

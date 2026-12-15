@@ -3,13 +3,15 @@ import { Camera, Check, Copy, Dices, Minus, Square, X } from 'lucide-react'
 import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
+import { defaultStun } from './stun'
 
 export const defaults = {
   ...audioDefaults,
   muted: true,
   name: '',
   avatar: '',
-  stun: '',
+  stun: defaultStun,
+  stunDisabled: false,
   server: '',
   tray: false,
   startup: false,
@@ -22,7 +24,11 @@ export type Patch = (v: Partial<Settings>) => void
 export type Notice = (v: string) => void
 export function readSettings(): Settings {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem('weavora') || '{}') }
+    const settings = { ...defaults, ...JSON.parse(localStorage.getItem('weavora') || '{}') }
+    // Before 1.0.3 an empty list was the default; there was no opt-out marker.
+    if (settings.stunDisabled) settings.stun = ''
+    else if (!settings.stun?.trim()) settings.stun = defaultStun
+    return settings
   } catch {
     return defaults
   }

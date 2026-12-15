@@ -2,10 +2,20 @@ import { expect, test, type Page } from '@playwright/test'
 
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
 async function start(page: Page, nickname: string) {
+  // Use a local-only profile so the WebRTC tests never start external STUN
+  // diagnostics. Leave the app's saved settings untouched on reload.
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('weavora'))
+      localStorage.setItem('weavora', JSON.stringify({ stun: '', stunDisabled: true }))
+  })
   await page.goto('/')
   await page.getByPlaceholder('输入你的昵称').fill(nickname)
   await click(page, '进入大厅')
   await expect(page.getByText('房间大厅')).toBeVisible()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
+    stun: '',
+    stunDisabled: true,
+  })
 }
 
 test('two separate profiles exchange an invite, chat, toggle audio and disband', async ({ browser }) => {

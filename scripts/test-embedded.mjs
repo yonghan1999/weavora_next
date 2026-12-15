@@ -17,12 +17,20 @@ async function connect(name) {
   p.on('response', (r) => {
     if (!r.ok()) errors.push(r.status() + ' ' + new URL(r.url()).pathname)
   })
+  // Keep the actual LAN listener and ICE stack, without public STUN queries.
+  await p.addInitScript(() => {
+    if (!localStorage.getItem('weavora'))
+      localStorage.setItem('weavora', JSON.stringify({ stun: '', stunDisabled: true }))
+  })
   const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
   await p.goto(url)
   await p.getByPlaceholder('输入你的昵称').fill(name)
   await p.getByRole('button', { name: '进入大厅' }).click()
   const lan = await (await ready).json()
   assert.match(lan.local, /^ws:\/\/127\.0\.0\.1:/)
+  const settings = await p.evaluate(() => JSON.parse(localStorage.getItem('weavora')))
+  assert.equal(settings.stun, '')
+  assert.equal(settings.stunDisabled, true)
   return { p, lan }
 }
 try {

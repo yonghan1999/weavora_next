@@ -1,5 +1,33 @@
+import type { InviteStatus } from './contract'
 import { nonce } from './rtcIdentity'
 import { gatheringMs, rankedServers, hasPublicCandidate } from './stun'
+
+function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean) {
+  if (signal.aborted || pc.iceGatheringState === 'complete') return
+  return new Promise<void>((resolve) => {
+    const limit = window.setTimeout(done, useStun ? gatheringMs : 5500)
+    let grace: number | undefined
+    function check() {
+      if (pc.iceGatheringState === 'complete') return done()
+      // A silent secondary node should not keep a working invitation waiting.
+      // A global host address alone may still be waiting on an IPv4 mapping.
+      if (grace === undefined && hasPublicCandidate(pc.localDescription?.sdp ?? '', true))
+        grace = window.setTimeout(done, 800)
+    }
+    function done() {
+      clearTimeout(limit)
+      clearTimeout(grace)
+      pc.removeEventListener('icegatheringstatechange', check)
+      pc.removeEventListener('icecandidate', check)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    pc.addEventListener('icegatheringstatechange', check)
+    pc.addEventListener('icecandidate', check)
+    signal.addEventListener('abort', done)
+    check()
+  })
+}
 
 export class Link {
   readonly pc: RTCPeerConnection
@@ -10,7 +38,8 @@ export class Link {
   peer = ''
   key = ''
   expires = Date.now() + 600_000
-  publicCandidate = false
+  inviteStatus?: InviteStatus
+  private readonly useStun: boolean
   active = false
   closed = false
   private timer?: number
@@ -21,6 +50,7 @@ export class Link {
 
   constructor(stun: string[]) {
     const urls = rankedServers(stun)
+    this.useStun = urls.length > 0
     if (urls.some((url) => !url.startsWith('stun:'))) throw Error('仅支持 stun: 开头的 STUN 地址')
     try {
       this.pc = new RTCPeerConnection({
@@ -63,28 +93,25 @@ export class Link {
       (c) => c.mimeType.toLowerCase() === 'audio/opus',
     )
     if (opus?.length) this.audio.setCodecPreferences(opus)
-    await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
-    if (!this.closed && pc.iceGatheringState !== 'complete') {
-      await new Promise<void>((resolve) => {
-        const timer = window.setTimeout(done, gatheringMs)
-        const check = () => {
-          if (pc.iceGatheringState === 'complete') done()
-        }
-        const abort = this.abort
-        function done() {
-          clearTimeout(timer)
-          pc.removeEventListener('icegatheringstatechange', check)
-          abort.signal.removeEventListener('abort', done)
-          resolve()
-        }
-        pc.addEventListener('icegatheringstatechange', check)
-        abort.signal.addEventListener('abort', done)
-      })
+    let failed = false
+    const onError = () => {
+      failed = true
+    }
+    pc.addEventListener('icecandidateerror', onError)
+    try {
+      await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
+      await gather(pc, this.abort.signal, this.useStun)
+    } finally {
+      pc.removeEventListener('icecandidateerror', onError)
     }
     if (this.closed) throw Error('连接已取消')
     const sdp = pc.localDescription!.sdp
     if (!sdp.includes('a=candidate:')) throw Error('未检测到可用网络，请检查网卡及网络权限')
-    this.publicCandidate = hasPublicCandidate(sdp)
+    if (hasPublicCandidate(sdp)) this.inviteStatus = 'public'
+    else if (!this.useStun) this.inviteStatus = 'off'
+    else if (/^a=candidate:.* typ srflx\b/m.test(sdp)) this.inviteStatus = 'private'
+    else if (pc.iceGatheringState !== 'complete') this.inviteStatus = 'timeout'
+    else this.inviteStatus = failed ? 'unreachable' : 'no-mapping'
     return sdp
   }
 

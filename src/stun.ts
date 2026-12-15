@@ -1,12 +1,13 @@
 import ipaddr from 'ipaddr.js'
 
 export const MAX_STUN = 6
-export const gatheringMs = 5500
+export const gatheringMs = 9000
 export const domestic = [
   'stun:stun.miwifi.com:3478',
   'stun:stun.hitv.com:3478',
   'stun:stun.chat.bilibili.com:3478',
 ]
+export const defaultStun = domestic.join('\n')
 export const international = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']
 
 export function servers(value: string): string[] {
@@ -181,10 +182,14 @@ export function endpointScope(input: string) {
   }
 }
 
-export function hasPublicCandidate(sdp: string) {
+export function hasPublicCandidate(sdp: string, mappedOnly = false) {
   return sdp.split(/\r?\n/).some((line) => {
     if (!line.startsWith('a=candidate:')) return false
     const fields = line.split(/\s+/)
-    return fields[6] === 'typ' && (fields[7] === 'host' || fields[7] === 'srflx') && !!publicIP(fields[4])
+    return (
+      fields[6] === 'typ' &&
+      (fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
+      !!publicIP(fields[4])
+    )
   })
 }

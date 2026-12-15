@@ -22,14 +22,14 @@ import {
 import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
-import { servers, diagnose } from './stun'
+import { defaultStun, servers, diagnose } from './stun'
 import { Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
 import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
 import './style.css'
 
-type Panel = 'create' | 'join' | 'invite' | 'scan' | 'settings' | 'leave' | 'game' | ''
+type Panel = 'create' | 'join' | 'invite' | 'scan' | 'settings' | 'inviteNetwork' | 'leave' | 'game' | ''
 type Session = { room: Room; voice: Voice; broadcast: boolean }
 function App() {
   const [p, save] = useState(readSettings),
@@ -68,6 +68,11 @@ function App() {
   }
   function patch(v: Partial<Settings>) {
     const next = { ...p, ...v }
+    if (v.stun !== undefined) {
+      const urls = servers(v.stun)
+      next.stunDisabled = !urls.length
+      session?.room.setStun(urls)
+    }
     if ('name' in v || 'avatar' in v) session?.room.profile(next)
     save(next)
     try {
@@ -145,11 +150,12 @@ function App() {
     }
   }, [])
   useEffect(() => {
-    if (!p.stun || !online || first) return
+    // Give players a chance to select LAN-only mode before contacting a node.
+    if (!p.stun || !online || !inside) return
     const probe = new AbortController()
     void diagnose(servers(p.stun), probe.signal)
     return () => probe.abort()
-  }, [p.stun, online, first])
+  }, [p.stun, online, inside])
   const discovery = native && p.discover && !first
   function refresh() {
     return post<LAN>('lan/state')
@@ -422,13 +428,13 @@ function App() {
           </section>
         </div>
       )}
-      {panel === 'settings' && (
+      {(panel === 'settings' || panel === 'inviteNetwork') && (
         <Preferences
           settings={p}
           patch={patch}
           notice={notice}
-          close={close}
-          initial={page}
+          close={panel === 'inviteNetwork' ? () => open('invite') : close}
+          initial={panel === 'inviteNetwork' ? 2 : page}
           voice={session?.voice}
           ip={me?.game ? me.ip : ''}
         />
@@ -503,7 +509,19 @@ function App() {
               <KeyRound />
               P2P 直连可能向其他成员暴露公网 IP。仅与信任的人组队。
             </div>
-            {!p.stun && <small>跨网络组队？建议双方先在「设置 → 网络连接」配置 STUN。</small>}
+            {p.stun ? (
+              <small>
+                {p.stun === defaultStun ? '默认使用小米、芒果 TV 和哔哩哔哩 STUN' : '已启用自选 STUN 节点'}。
+                节点可见出口 IP，可在网络设置中关闭。
+              </small>
+            ) : (
+              <small>
+                STUN 已关闭，跨网可能失败。{' '}
+                <button type="button" className="link" onClick={() => patch({ stun: defaultStun })}>
+                  启用默认国内节点
+                </button>
+              </small>
+            )}
             <button
               className="primary btn full large"
               disabled={!(panel === 'create' ? name : joinText).trim()}
@@ -523,6 +541,8 @@ function App() {
           lan={lan}
           server={p.server}
           broadcast={session.broadcast}
+          enableStun={() => patch({ stun: defaultStun })}
+          networkSettings={() => open('inviteNetwork')}
           notice={notice}
           close={close}
         />
