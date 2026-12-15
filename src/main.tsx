@@ -22,7 +22,8 @@ import {
 import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
-import { defaultStun, servers, diagnose } from './stun'
+import { InternetPanel } from './InternetPanel'
+import { defaultStun, servers, diagnose, endpointScope } from './stun'
 import { Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
@@ -104,7 +105,13 @@ function App() {
       })
       const room: Room = new Room(
         p,
-        { stun: servers(p.stun), server: p.server, lan: lan.local, track: voice.track },
+        {
+          stun: p.lanMode ? [] : servers(p.stun),
+          server: p.lanMode ? '' : p.server,
+          lan: discovery ? lan.local : '',
+          allowLocal: p.lanMode,
+          track: voice.track,
+        },
         () => {
           if (current.current?.room === room) redraw((v) => v + 1)
         },
@@ -151,20 +158,27 @@ function App() {
   }, [])
   useEffect(() => {
     // Give players a chance to select LAN-only mode before contacting a node.
-    if (!p.stun || !online || !inside) return
+    if (p.lanMode || !p.stun || !online || !inside) return
     const probe = new AbortController()
     void diagnose(servers(p.stun), probe.signal)
     return () => probe.abort()
-  }, [p.stun, online, inside])
-  const discovery = native && p.discover && !first
+  }, [p.lanMode, p.stun, online, inside])
+  const discovery = native && p.lanMode && !first
+  const localAddress =
+    !p.lanMode && joinText.includes('#') && ['private', 'local'].includes(endpointScope(joinText) ?? '')
   function refresh() {
     return post<LAN>('lan/state')
       .then(setLan)
       .catch(() => setLan({ ...emptyLAN, warning: '无法启动局域网发现，请检查网络权限' }))
   }
   useEffect(() => {
+    if (discovery)
+      return () => {
+        void post('lan/stop').catch((e) => notice(err(e)))
+      }
+  }, [discovery])
+  useEffect(() => {
     if (!discovery) {
-      if (native && !first) void post('lan/stop').catch((e) => notice(err(e)))
       setLan(emptyLAN)
       return
     }
@@ -372,60 +386,67 @@ function App() {
               加入 <ArrowRight />
             </button>
           </form>
-          <section className="lan">
-            <div className="row">
-              <Cable />
-              <h3>局域网房间</h3>
-              <div className="grow" />
-              {discovery ? (
-                <button
-                  className="icon"
-                  title="刷新"
-                  onClick={async () => {
-                    await refresh()
-                    notice('已刷新局域网房间')
-                  }}
-                >
-                  <RefreshCw size={16} />
+          {!p.lanMode ? (
+            <InternetPanel stun={p.stun} server={p.server} settings={() => setting(2)} />
+          ) : (
+            <section className="lan">
+              <div className="row">
+                <Cable />
+                <h3>局域网房间</h3>
+                <div className="grow" />
+                <button className="link" onClick={() => patch({ lanMode: false, stun: defaultStun })}>
+                  切回跨网联机
                 </button>
-              ) : (
-                <button className="link" onClick={() => setting(2)}>
-                  网络设置
-                  <ChevronRight size={15} />
-                </button>
-              )}
-            </div>
-            {lan.rooms?.length ? (
-              <div className="list">
-                {lan.rooms.map((r) => (
-                  <button className="row" key={r.address} onClick={() => join(r.address + '#' + r.invite)}>
-                    <Gamepad2 />
-                    <b>{r.name}</b>
-                    <div className="grow" />
-                    加入
-                    <ChevronRight />
+                {discovery ? (
+                  <button
+                    className="icon"
+                    title="刷新"
+                    onClick={async () => {
+                      await refresh()
+                      notice('已刷新局域网房间')
+                    }}
+                  >
+                    <RefreshCw size={16} />
                   </button>
-                ))}
+                ) : (
+                  <button className="link" onClick={() => setting(2)}>
+                    网络设置
+                    <ChevronRight size={15} />
+                  </button>
+                )}
               </div>
-            ) : (
-              <div className="empty">
-                <span>
-                  <Radar size={27} />
-                </span>
-                <div>
-                  <strong>
-                    {lan.warning ||
-                      (!native
-                        ? '局域网发现需要 Windows 客户端'
-                        : !discovery
-                          ? '局域网发现已关闭'
-                          : '暂未发现附近的房间')}
-                  </strong>
-                  <p>{discovery ? '同一网络内公开的房间会显示在这里' : '你可以粘贴邀请信息直接加入房间'}</p>
+              {lan.rooms?.length ? (
+                <div className="list">
+                  {lan.rooms.map((r) => (
+                    <button className="row" key={r.address} onClick={() => join(r.address + '#' + r.invite)}>
+                      <Gamepad2 />
+                      <b>{r.name}</b>
+                      <div className="grow" />
+                      加入
+                      <ChevronRight />
+                    </button>
+                  ))}
                 </div>
-              </div>
-            )}
-          </section>
+              ) : (
+                <div className="empty">
+                  <span>
+                    <Radar size={27} />
+                  </span>
+                  <div>
+                    <strong>
+                      {lan.warning ||
+                        (!native
+                          ? '局域网发现需要 Windows 客户端'
+                          : !discovery
+                            ? '局域网发现已关闭'
+                            : '暂未发现附近的房间')}
+                    </strong>
+                    <p>{discovery ? '同一网络内公开的房间会显示在这里' : '你可以粘贴邀请信息直接加入房间'}</p>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
       {(panel === 'settings' || panel === 'inviteNetwork') && (
@@ -470,7 +491,9 @@ function App() {
                     ))}
                   </select>
                 </label>
-                {lan.local && <Toggle label="向局域网公开房间" value={broadcast} onChange={publish} />}
+                {discovery && lan.local && (
+                  <Toggle label="向局域网公开房间" value={broadcast} onChange={publish} />
+                )}
                 {broadcast && <small>会向私有网段广播房间名和邀请，可能包含 VPN。建议设置密码。</small>}
               </>
             ) : (
@@ -487,7 +510,7 @@ function App() {
                     onChange={(e) => setJoin(e.target.value)}
                   />
                 </label>
-                {joinText.includes('#') && <AddressHint value={joinText} />}
+                {joinText.includes('#') && <AddressHint value={joinText} allowLocal={p.lanMode} />}
                 <button type="button" className="link" onClick={() => open('scan')}>
                   <ScanLine />
                   扫描邀请
@@ -509,7 +532,9 @@ function App() {
               <KeyRound />
               P2P 直连可能向其他成员暴露公网 IP。仅与信任的人组队。
             </div>
-            {p.stun ? (
+            {p.lanMode ? (
+              <small>仅本地直连模式。要邀请异地队友，请在大厅切回跨网联机。</small>
+            ) : p.stun ? (
               <small>
                 {p.stun === defaultStun ? '默认使用小米、芒果 TV 和哔哩哔哩 STUN' : '已启用自选 STUN 节点'}。
                 节点可见出口 IP，可在网络设置中关闭。
@@ -524,7 +549,7 @@ function App() {
             )}
             <button
               className="primary btn full large"
-              disabled={!(panel === 'create' ? name : joinText).trim()}
+              disabled={!(panel === 'create' ? name : joinText).trim() || (panel === 'join' && localAddress)}
             >
               {panel === 'create' ? '创建并进入' : '确认加入'}
               <ArrowRight />
@@ -533,13 +558,14 @@ function App() {
         </Modal>
       )}
       {session && s && (s.phase === 'joining' || s.phase === 'waiting') && (
-        <Waiting s={s} close={leave} notice={notice} />
+        <Waiting s={s} allowLocal={p.lanMode} close={leave} notice={notice} />
       )}
       {panel === 'invite' && session && (
         <Invite
           room={session.room}
           lan={lan}
-          server={p.server}
+          server={p.lanMode ? '' : p.server}
+          allowLocal={p.lanMode}
           broadcast={session.broadcast}
           enableStun={() => patch({ stun: defaultStun })}
           networkSettings={() => open('inviteNetwork')}

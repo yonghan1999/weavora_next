@@ -347,18 +347,26 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
             <Avatar user={m} />
             {m.name}
           </h3>
+          {m.id !== s.me && m.status === 'connected' && m.path && (
+            <p>连接方式　{m.path === 'nat' ? 'P2P 直连（NAT 穿透）' : 'P2P 直连'}</p>
+          )}
           <p>
             网络延迟　{m.ping !== undefined ? m.ping + ' ms' : '—'}　　丢包　
             {m.loss !== undefined ? m.loss + '%' : '—'}
           </p>
-          <p>
-            虚拟 IP　
-            <button className="link" onClick={() => copy(m.ip, notice)}>
-              {m.ip}
-              <Copy size={14} />
-            </button>
-            　{m.game ? '已开启' : '未开启'}
-          </p>
+          {m.game ? (
+            <p>
+              游戏虚拟 IP　
+              <button className="link" onClick={() => copy(m.ip, notice)}>
+                {m.ip}
+                <Copy size={14} />
+              </button>
+              <br />
+              <small>仅用于进入房间后的游戏连接。邀请队友请分享房间邀请。</small>
+            </p>
+          ) : (
+            <p>游戏联机　未开启</p>
+          )}
           {m.id !== s.me && (
             <Range
               label="成员音量"

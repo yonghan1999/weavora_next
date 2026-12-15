@@ -1,13 +1,15 @@
 import type { Flags, Member, Network, Profile, RoomEngine, RoomState } from './contract'
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
 import { Link } from './rtcLink'
+import { hasPublicCandidate, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
 export { deviceId } from './rtcIdentity'
 
 type Route = 'code' | 'lanCode'
 type Invitation = { url: string; code: string }
 const defaultFlags = { muted: true, deaf: false, game: false }
-const failed = '无法建立直连。请检查网络权限或尝试 IPv6、同一局域网。严格 NAT 可能阻止 P2P 连接'
+const failed = '无法建立 P2P 直连。请双方检测公网地址，确认网络允许 UDP，或换用支持 IPv6 的网络后重新邀请。'
+const noRoute = '双方都没有可用的公网候选地址。请双方检测 STUN 节点或换用支持 IPv6 的网络，再重新交换邀请。'
 function profile(input: Profile): Profile {
   const name = typeof input?.name === 'string' && input.name.trim()
   if (!name || name.length > 32 || /[\r\n\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('昵称无效')
@@ -152,6 +154,8 @@ export class Room implements RoomEngine {
       password.length > 128
     )
       throw Error('请检查房间名、人数和密码')
+    if (!this.options.allowLocal && this.options.server && !internetEndpoint(this.options.server))
+      throw Error('跨网联机需要双方可达的公网信令地址，请修改或清空信令服务设置')
     this.password = password
     const self: Member = { ...this.me, id: this.state.me, ip: randomPrefix() + '1', status: 'connected' }
     this.update({
@@ -210,6 +214,8 @@ export class Room implements RoomEngine {
           this.update({ phase: 'waiting', answer, expires: parsed.expires, progress: '请将应答发给房主' })
       } else {
         this.route = direct(invite, this.options.server)
+        if (!this.options.allowLocal && !internetEndpoint(this.route.url))
+          throw Error('此地址无法用于跨网联机，请房主发送 WV1. 邀请或公网信令邀请')
         this.connect()
       }
     } catch (e) {
@@ -220,8 +226,16 @@ export class Room implements RoomEngine {
 
   // Only signed offers and answers are exchanged, whether through a messenger,
   // the optional rendezvous service or the host's authenticated DataChannel.
+  private exchanged(sdp: string) {
+    return this.options.allowLocal ? sdp : internetSDP(sdp)
+  }
   private async description(link: Link, offer?: Verified, salt?: string) {
-    const sdp = await link.describe(offer?.sdp)
+    const remote = offer && this.exchanged(offer.sdp)
+    const sdp = this.exchanged(await link.describe(remote))
+    if (remote && !this.options.allowLocal && !hasPublicCandidate(remote) && !hasPublicCandidate(sdp))
+      throw Error(noRoute)
+    if (offer && !offer.to && !this.route)
+      this.update({ answerStatus: link.inviteStatus, hostHasPublicCandidate: hasPublicCandidate(offer.sdp) })
     return sign({
       type: offer ? 'answer' : 'offer',
       sdp,
@@ -267,10 +281,15 @@ export class Room implements RoomEngine {
     )
       throw Error('应答不属于当前邀请')
     if (this.banned.has(answer.key)) throw Error('对方已被移出房间')
+    const sdp = this.exchanged(answer.sdp)
+    if (!this.options.allowLocal && link.inviteStatus !== 'public' && !hasPublicCandidate(sdp)) {
+      this.discard(link)
+      throw Error(noRoute)
+    }
     link.peer = answer.from
     link.key = answer.key
     try {
-      await link.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
+      await link.pc.setRemoteDescription({ type: 'answer', sdp })
       link.timeout(25_000, () => this.failed(link))
     } catch {
       this.discard(link)
@@ -364,7 +383,7 @@ export class Room implements RoomEngine {
       if (!link.closed) this.update({ error: '语音发送失败，请检查麦克风' })
     })
     this.onAudio(id, link.remoteTrack)
-    this.edit(id, { status: 'connected' })
+    this.edit(id, { status: 'connected', path: undefined })
     link.send({ type: 'user', user: this.me })
   }
 
@@ -565,7 +584,10 @@ export class Room implements RoomEngine {
     link.timeout(25_000, () => this.failed(link))
     try {
       const text = await this.description(link)
-      if (!link.closed) this.links.get(this.state.host)?.send({ type: 'mesh', id, text })
+      if (link.closed) return
+      if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text })) return this.failed(link)
+      // Start the remote gathering/response deadline after the offer was sent.
+      link.timeout(25_000, () => this.failed(link))
     } catch {
       this.failed(link)
     }
@@ -593,8 +615,14 @@ export class Room implements RoomEngine {
     link.key = sdp.key
     link.expires = sdp.expires
     link.timeout(25_000, () => this.failed(link))
-    const answer = await this.description(link, sdp)
-    if (!link.closed) this.links.get(this.state.host)?.send({ type: 'mesh', id, text: answer })
+    try {
+      const answer = await this.description(link, sdp)
+      if (link.closed) return
+      if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text: answer })) return this.failed(link)
+      link.timeout(25_000, () => this.failed(link))
+    } catch {
+      this.failed(link)
+    }
   }
 
   revoke() {
@@ -605,7 +633,7 @@ export class Room implements RoomEngine {
     this.signals.clear()
     this.update({ code: '', lanCode: '', progress: '' })
     if (this.options.server) void this.publish('code', this.options.server)
-    if (this.options.lan) void this.publish('lanCode', this.options.lan)
+    if (this.options.allowLocal && this.options.lan) void this.publish('lanCode', this.options.lan)
     clearTimeout(this.renewTimer)
     this.renewTimer = window.setTimeout(() => this.revoke(), 6 * 60 * 60_000)
   }

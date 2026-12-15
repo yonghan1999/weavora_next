@@ -17,7 +17,8 @@ export const defaults = {
   startup: false,
   hotkey: 'KeyV',
   theme: 'iris',
-  discover: true,
+  // Older versions saved discover:true even when the user never opted in.
+  lanMode: false,
 }
 export type Settings = typeof defaults
 export type Patch = (v: Partial<Settings>) => void

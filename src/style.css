@@ -1137,3 +1137,26 @@ header .network {
 .stun-presets textarea {
   font: 13px/1.55 monospace;
 }
+.internet > .row > svg {
+  color: var(--tint);
+}
+.internet-guide {
+  gap: 16px;
+  margin: 14px 0 10px;
+  padding: 18px 20px;
+  background: var(--layer);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.internet-guide p {
+  margin: 5px 0 0;
+}
+.internet > small {
+  display: block;
+  line-height: 1.6;
+}
+@media (max-width: 580px) {
+  .internet-guide {
+    flex-wrap: wrap;
+  }
+}

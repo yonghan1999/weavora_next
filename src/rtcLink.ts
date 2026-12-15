@@ -1,4 +1,4 @@
-import type { InviteStatus } from './contract'
+import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
 import { gatheringMs, rankedServers, hasPublicCandidate } from './stun'
 
@@ -12,7 +12,7 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean) {
       // A silent secondary node should not keep a working invitation waiting.
       // A global host address alone may still be waiting on an IPv4 mapping.
       if (grace === undefined && hasPublicCandidate(pc.localDescription?.sdp ?? '', true))
-        grace = window.setTimeout(done, 800)
+        grace = window.setTimeout(done, 1800)
     }
     function done() {
       clearTimeout(limit)
@@ -135,11 +135,20 @@ export class Link {
   }
   async stats() {
     const report = await this.pc.getStats()
-    let ping: number | undefined, loss: number | undefined
+    let ping: number | undefined, loss: number | undefined, path: Member['path']
+    const transport = [...report.values()].find(
+      (row) => row.type === 'transport' && row.selectedCandidatePairId,
+    )
+    const pair = transport && report.get(transport.selectedCandidatePairId)
+    if (pair?.state === 'succeeded') {
+      const types = [pair.localCandidateId, pair.remoteCandidateId].map((id) => report.get(id)?.candidateType)
+      if (types.every((type) => type === 'host')) path = 'direct'
+      else if (types.some((type) => type === 'srflx' || type === 'prflx')) path = 'nat'
+    }
     report.forEach((row) => {
       if (
         row.type === 'candidate-pair' &&
-        row.nominated &&
+        (pair ? row.id === pair.id : row.nominated) &&
         row.state === 'succeeded' &&
         Number.isFinite(row.currentRoundTripTime)
       )
@@ -161,7 +170,7 @@ export class Link {
         if (target !== this.cap) void this.bitrate(target).catch(() => {})
       }
     })
-    return { ping, loss }
+    return { ping, loss, path }
   }
 
   send(packet: object) {

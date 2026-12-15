@@ -42,6 +42,14 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   await page.getByPlaceholder('输入你的昵称').fill('雨音')
   await button('进入大厅').click()
+  await expect(page.getByRole('heading', { name: '跨网联机' })).toBeVisible()
+  await expect(page.getByText('局域网房间')).toHaveCount(0)
+  expect(probed).toEqual([])
+  await button('检测跨网条件').click()
+  await expect(page.locator('.internet')).toContainText('检测到公网 IPv4 / IPv6')
+  await expect(page.locator('.internet')).not.toContainText('8.8.4.4')
+  expect(probed.sort()).toEqual([...cn].sort())
+  probed.length = 0
   await page.getByTitle('网络诊断与公网 IP').click()
   expect(probed).toEqual([])
   await expect(page.getByText(/已启用默认 STUN 节点/)).toBeVisible()
@@ -80,8 +88,12 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   await button('完成').click()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe('')
   await page.reload()
+  await expect(page.getByText('局域网房间')).toBeVisible()
   await page.getByTitle('网络诊断与公网 IP').click()
   await expect(page.getByText(/STUN 未启用/)).toBeVisible()
+  await page.locator('dialog').getByRole('button', { name: '切回跨网联机' }).click()
+  await button('完成').click()
+  await expect(page.locator('.internet')).toContainText('已配置 3 个 STUN 节点')
 })
 
 test('legacy empty profiles use all default nodes and can change them in the room', async ({ page }) => {
@@ -106,6 +118,8 @@ test('legacy empty profiles use all default nodes and can change them in the roo
   await expect(page.getByText(/默认使用小米/)).toBeVisible()
   await click('创建并进入')
   await click('邀请队友')
+  await expect(page.getByText('跨网邀请 · 手动交换')).toBeVisible()
+  await expect(page.getByText(/局域网直连|一键直连|自动邀请/)).toHaveCount(0)
   const invite = page.getByLabel('邀请', { exact: true })
   const original = await invite.inputValue()
   expect(original).toMatch(/^WV1\./)
@@ -117,6 +131,7 @@ test('legacy empty profiles use all default nodes and can change them in the roo
   expect(local).not.toEqual(original)
   expect(offers.at(-1)).toEqual([])
   await expect(page.getByText(/STUN 已关闭，邀请中没有/)).toBeVisible()
+  await expect(page.getByText(/尝试反向邀请/)).toBeVisible()
   const answer = page.getByPlaceholder('在这里粘贴应答')
   await answer.fill('上一次的应答')
   await click('启用国内节点并重新生成')
@@ -182,8 +197,11 @@ test('private invitation addresses are distinguished from public signaling and m
   await page.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
   await page.getByRole('button', { name: '加入', exact: true }).click()
   await expect(page.getByText(/这是内网地址/)).toBeVisible()
+  const confirm = page.getByRole('button', { name: '确认加入' })
+  await expect(confirm).toBeDisabled()
   const field = page.getByPlaceholder('邀请、短码或 地址:端口#短码')
   await field.fill('wss://signal.example.org/ws#abcdefghijklmnopqrstuv')
+  await expect(confirm).toBeEnabled()
   await expect(page.getByText(/队友需要能访问信令服务/)).toBeVisible()
   await field.fill('WV1.some-opaque-invite')
   await expect(page.getByText(/这是内网地址|队友需要能访问信令服务/)).toHaveCount(0)
@@ -210,4 +228,132 @@ test('private invitation addresses are distinguished from public signaling and m
     privateOnly: false,
     both: true,
   })
+})
+
+test('internet signaling preserves public UDP candidates and ICE credentials only', async ({ page }) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const path = '/src/stun.ts'
+    const { internetSDP, hasPublicCandidate }: typeof import('../src/stun') = await import(path)
+    const local = [
+      'o=- 15 1 IN IP4 127.0.0.1',
+      'c=IN IP6 fe80::123',
+      'a=rtcp:9 IN IP4 192.168.0.1',
+      'a=ice-ufrag:xyz',
+      'a=ice-pwd:preserve',
+      'a=fingerprint:sha-256 2A:3B',
+      'a=candidate:1 1 udp 123 device.local 9111 typ host',
+      'a=candidate:2 1 udp 456 192.168.1.7 9999 typ host',
+      'a=candidate:3 1 tcp 321 8.8.8.8 9 typ host tcptype active',
+      'a=candidate:4 1 udp 321 100.65.0.2 5555 typ srflx raddr 172.20.0.1 rport 8765',
+    ].join('\r\n')
+    const mixed =
+      local +
+      '\r\na=candidate:5 1 udp 321 1.1.1.1 8111 typ srflx raddr 10.0.2.1 rport 9999 generation 0\r\na=candidate:6 1 udp 321 2400:3200::1 9113 typ host\r\n'
+    return {
+      local: hasPublicCandidate(local),
+      sdp: internetSDP(mixed),
+      mapped: hasPublicCandidate(internetSDP(mixed), true),
+    }
+  })
+  expect(result.local).toBe(false)
+  expect(result.mapped).toBe(true)
+  expect(result.sdp).toEqual(
+    [
+      'o=- 15 1 IN IP4 0.0.0.0',
+      'c=IN IP6 ::',
+      'a=rtcp:9 IN IP4 0.0.0.0',
+      'a=ice-ufrag:xyz',
+      'a=ice-pwd:preserve',
+      'a=fingerprint:sha-256 2A:3B',
+      'a=candidate:5 1 udp 321 1.1.1.1 8111 typ srflx generation 0',
+      'a=candidate:6 1 udp 321 2400:3200::1 9113 typ host',
+      '',
+    ].join('\r\n'),
+  )
+})
+
+test('internet mode refuses private listener invites and fails promptly without public candidates', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const path = '/src/rtc.ts'
+    const { Room }: typeof import('../src/rtc') = await import(path)
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const room = (name: string) =>
+      new Room(
+        { name, avatar: '' },
+        { stun: [], server: '', lan: 'ws://127.0.0.1:1111/ws', track },
+        () => {},
+        () => {},
+        () => {},
+      )
+    const host = room('Host'),
+      guest = room('Guest'),
+      legacy = room('Legacy')
+    try {
+      host.create('test', 2)
+      await legacy.join('ws://192.168.2.1:1234/ws#abcdefghijklmnopqrstuv').catch(() => {})
+      await guest.join(await host.offer()).catch(() => {})
+      return {
+        privateError: legacy.state.error,
+        phase: guest.state.phase,
+        answer: guest.state.answer,
+        error: guest.state.error,
+        lanCode: host.state.lanCode,
+      }
+    } finally {
+      for (const peer of [host, guest, legacy]) peer.leave()
+      await audio.close()
+    }
+  })
+  expect(result.privateError).toContain('此地址无法用于跨网联机')
+  expect(result.phase).toEqual('closed')
+  expect(result.error).toContain('双方都没有可用的公网候选地址')
+  expect(result.answer).toBe('')
+  expect(result.lanCode).toBe('')
+})
+
+test('automatic internet invitations use the configured WSS address and never fall back to LAN', async ({
+  page,
+}) => {
+  const url = 'wss://signal.example.org/ws'
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: '甲', discover: true, stunDisabled: true }))
+  })
+  let disconnect: (() => Promise<void>) | undefined
+  await page.routeWebSocket(url, (ws) => {
+    ws.onMessage((message) => {
+      const { type, room } = JSON.parse(String(message))
+      if (type === 'create' && !disconnect) {
+        ws.send(JSON.stringify({ type: 'created', room, owner: 'owner' }))
+        disconnect = () => ws.close()
+      }
+    })
+  })
+  await page.goto('/')
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('网络设置')
+  await page.getByText('高级网络设置').click()
+  const server = page.getByLabel('可选信令服务器')
+  await server.fill('wss://10.1.0.2/ws')
+  await click('完成')
+  await expect(page.getByRole('status')).toContainText('公网信令地址')
+  await server.fill(url)
+  await click('完成')
+  await click('创建房间')
+  await expect(page.getByText('向局域网公开房间')).toHaveCount(0)
+  await click('创建并进入')
+  await click('邀请队友')
+  const invite = page.getByLabel('邀请', { exact: true })
+  const code = await page.getByLabel('短码', { exact: true }).inputValue()
+  expect(code).toHaveLength(22)
+  await expect(invite).toHaveValue(url + '#' + code)
+  await disconnect!()
+  await expect(invite).toHaveCount(0)
+  await expect(page.getByText('局域网直连')).toHaveCount(0)
+  await click('手动交换')
+  await expect(invite).toHaveValue(/^WV1\./)
 })

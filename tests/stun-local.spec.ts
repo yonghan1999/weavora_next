@@ -97,6 +97,7 @@ async function signedOffer(page: Page, stun: string[]) {
       const mapped = sdp.match(/^a=candidate:\S+ \d+ udp \d+ ([\d.]+) (\d+) typ srflx\b/im)
       return {
         status: host.state.inviteStatus,
+        sdp,
         address: mapped?.[1],
         port: Number(mapped?.[2]),
         elapsed: performance.now() - start,
@@ -147,12 +148,16 @@ test('a mapping arriving after the old 5.5 s cutoff is included before signing',
   }
 })
 
-test('a CGNAT-only STUN mapping is reported as private in the invitation', async ({ page }) => {
+test('a CGNAT-only STUN mapping is diagnosed locally and excluded from the signed invitation', async ({
+  page,
+}) => {
   const server = await responder(0x64400001)
   try {
     const offer = await signedOffer(page, [server.url])
-    expect(offer).toMatchObject({ status: 'private', address: '100.64.0.1' })
-    expect(server.ports.has(offer.port)).toBe(true)
+    expect(server.ports.size).toBeGreaterThan(0)
+    expect(offer.status).toBe('private')
+    expect(offer.address).toBeUndefined()
+    expect(offer.sdp).not.toMatch(/a=candidate:|100\.64\.0\.1|\.local\b/)
   } finally {
     server.close()
   }
@@ -172,7 +177,7 @@ test('changing STUN invalidates pending invitations and allows a new offer in th
       const room = (name: string) =>
         new Room(
           { name, avatar: '' },
-          { stun: [], server: '', lan: '', track },
+          { allowLocal: true, stun: [], server: '', lan: '', track },
           () => {},
           () => {},
           () => {},

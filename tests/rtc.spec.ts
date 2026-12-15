@@ -16,6 +16,7 @@ test('signed invitation rejects tamper, replay and expiry, and persists device I
       await import('/src/rtcIdentity.ts')
     const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
     const options = {
+      allowLocal: true,
       stun: [],
       server: '',
       lan: '',
@@ -80,7 +81,7 @@ test('manual SDP admission, password, full mesh, IP datagrams, eviction and clea
     const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
     const audio = new AudioContext()
     const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
-    const options = { stun: [], server: '', lan: '', track }
+    const options = { allowLocal: true, stun: [], server: '', lan: '', track }
     const roster = new Set<string>()
     const packets: string[] = []
     const [host, a, b, c] = ['房主', '甲', '乙', '丙'].map(
@@ -185,7 +186,7 @@ test('short invitation, direct address, reconnection and chat after signald exit
           (name) =>
             new Room(
               { name, avatar: '' },
-              { stun: [], server, lan: server, track },
+              { allowLocal: true, stun: [], server, lan: server, track },
               () => {},
               () => {},
               () => {},
@@ -257,7 +258,7 @@ test('manual session reports peer loss rather than reconnecting without signalin
       (name) =>
         new Room(
           { name, avatar: '' },
-          { stun: [], server: '', lan: '', track },
+          { allowLocal: true, stun: [], server: '', lan: '', track },
           () => {},
           () => {},
           () => {},
@@ -292,7 +293,7 @@ test('authoritative control frames survive a chat burst and reject stale IP reas
       (name) =>
         new Room(
           { name, avatar: '' },
-          { stun: [], server: '', lan: '', track },
+          { allowLocal: true, stun: [], server: '', lan: '', track },
           () => {},
           () => {},
           () => {},

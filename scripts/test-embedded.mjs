@@ -7,7 +7,7 @@ const browser = await chromium.launch({
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
 })
 const errors = []
-async function connect(name) {
+async function connect(name, legacy = false) {
   const p = await browser.newPage({ viewport: { width: 960, height: 640 } })
   p.setDefaultTimeout(6000)
   p.on('pageerror', (e) => errors.push(e.message))
@@ -17,25 +17,39 @@ async function connect(name) {
   p.on('response', (r) => {
     if (!r.ok()) errors.push(r.status() + ' ' + new URL(r.url()).pathname)
   })
-  // Keep the actual LAN listener and ICE stack, without public STUN queries.
-  await p.addInitScript(() => {
-    if (!localStorage.getItem('weavora'))
-      localStorage.setItem('weavora', JSON.stringify({ stun: '', stunDisabled: true }))
+  // A fresh profile and the old discover:true default both start in WAN mode.
+  const lanRequests = []
+  p.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/lan/')) lanRequests.push(path)
   })
-  const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
+  if (legacy) await p.addInitScript(() => localStorage.setItem('weavora', JSON.stringify({ discover: true })))
   await p.goto(url)
   await p.getByPlaceholder('输入你的昵称').fill(name)
   await p.getByRole('button', { name: '进入大厅' }).click()
+  await p.getByRole('heading', { name: '跨网联机', exact: true }).waitFor()
+  const lanHeading = p.getByRole('heading', { name: '局域网房间', exact: true })
+  assert.equal(await lanHeading.count(), 0)
+  await p.getByTitle('网络诊断与公网 IP').click()
+  await p.getByText('高级网络设置', { exact: true }).click()
+  await p.getByRole('button', { name: '仅本地直连', exact: true }).click()
+  assert.deepEqual(lanRequests, [])
+  // Keep the real LAN listener and ICE stack, without public STUN queries.
+  const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
+  await p.getByRole('button', { name: '完成', exact: true }).click()
+  await lanHeading.waitFor()
   const lan = await (await ready).json()
   assert.match(lan.local, /^ws:\/\/127\.0\.0\.1:/)
   const settings = await p.evaluate(() => JSON.parse(localStorage.getItem('weavora')))
+  assert.equal(settings.lanMode, true)
+  assert.equal(settings.server, '')
   assert.equal(settings.stun, '')
   assert.equal(settings.stunDisabled, true)
   return { p, lan }
 }
 try {
   const { p: host, lan } = await connect('主机')
-  const { p: guest } = await connect('来宾')
+  const { p: guest } = await connect('来宾', true)
   await host.getByRole('button', { name: '创建房间' }).click()
   await host.getByRole('button', { name: '创建并进入' }).click()
   await host.getByRole('button', { name: '邀请队友' }).click()
@@ -43,7 +57,7 @@ try {
   // address must not become the default invitation for unknown networks.
   const manual = await host.getByLabel('邀请', { exact: true }).inputValue()
   assert.ok(manual.startsWith('WV1.'))
-  await host.getByRole('button', { name: '一键直连' }).click()
+  await host.getByRole('button', { name: '局域网直连' }).click()
   // Never contact a non-loopback address during the test.
   if (lan.addresses.length) {
     const invite = await host.getByLabel('邀请', { exact: true }).inputValue()

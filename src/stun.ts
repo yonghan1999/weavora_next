@@ -79,7 +79,7 @@ function probe(url: string, signal?: AbortSignal): Promise<Probe> {
     }
     function parse(line: string) {
       const fields = line.trim().split(/\s+/)
-      if (fields[6] === 'typ') observe(fields[7], fields[4])
+      if (fields[2]?.toLowerCase() === 'udp' && fields[6] === 'typ') observe(fields[7], fields[4])
     }
     function finish(status: Probe['status']) {
       if (done) return
@@ -110,6 +110,7 @@ function probe(url: string, signal?: AbortSignal): Promise<Probe> {
       }
       pc.onicecandidate = ({ candidate }) => {
         if (!candidate) return finish('no-mapping')
+        if (candidate.protocol === 'tcp') return
         if (candidate.address && candidate.type) observe(candidate.type, candidate.address)
         else if (candidate.candidate) parse(candidate.candidate)
       }
@@ -171,10 +172,10 @@ export function endpointScope(input: string) {
     if (!raw.includes('://') && !raw.includes(':')) return
     const url = new URL(raw.includes('://') ? raw : 'ws://' + raw)
     if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return
-    const host = url.hostname.replace(/^\[|\]$/g, '')
+    const host = url.hostname.replace(/^\[|\]$|\.$/g, '')
     if (host === 'localhost' || host.endsWith('.localhost')) return 'local'
-    if (host.endsWith('.local')) return 'private'
-    if (!ipaddr.isValid(host)) return 'domain'
+    if (host.endsWith('.local') || host.endsWith('.lan') || host.endsWith('.home.arpa')) return 'private'
+    if (!ipaddr.isValid(host)) return host.includes('.') ? 'domain' : 'private'
     if (ipaddr.process(host).range() === 'loopback') return 'local'
     return publicIP(host) ? 'public' : 'private'
   } catch {
@@ -182,14 +183,45 @@ export function endpointScope(input: string) {
   }
 }
 
+export function internetEndpoint(input: string) {
+  const scope = endpointScope(input)
+  return scope === 'public' || scope === 'domain'
+}
+
+// This app uses direct WebRTC over UDP. A TCP active candidate on port 9
+// can't receive connectivity checks from a remote player.
+function publicCandidate(line: string, mappedOnly = false) {
+  if (!line.startsWith('a=candidate:')) return false
+  const fields = line.trim().split(/\s+/)
+  return (
+    fields[2]?.toLowerCase() === 'udp' &&
+    Number(fields[5]) > 0 &&
+    Number(fields[5]) <= 65535 &&
+    fields[6] === 'typ' &&
+    (fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
+    !!publicIP(fields[4])
+  )
+}
+
 export function hasPublicCandidate(sdp: string, mappedOnly = false) {
-  return sdp.split(/\r?\n/).some((line) => {
-    if (!line.startsWith('a=candidate:')) return false
-    const fields = line.split(/\s+/)
-    return (
-      fields[6] === 'typ' &&
-      (fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
-      !!publicIP(fields[4])
-    )
-  })
+  return sdp.split(/\r?\n/).some((line) => publicCandidate(line, mappedOnly))
+}
+
+// Only filter the exchanged description. The live ICE agent must retain
+// its own local sockets and credentials to send checks through the NAT.
+export function internetSDP(sdp: string) {
+  const lines: string[] = []
+  for (let line of sdp.split(/\r?\n/)) {
+    if (line.startsWith('a=candidate:')) {
+      if (!publicCandidate(line)) continue
+      // Related addresses are optional and may disclose the private base.
+      line = line.replace(/\s+(?:raddr|rport)\s+\S+/g, '')
+    } else if (line.startsWith('c=IN ') || line.startsWith('a=rtcp:') || line.startsWith('o=')) {
+      line = line.replace(/IN IP([46]) (\S+)$/, (match, family, ip) =>
+        publicIP(ip) ? match : family === '6' ? 'IN IP6 ::' : 'IN IP4 0.0.0.0',
+      )
+    }
+    lines.push(line)
+  }
+  return lines.join('\r\n')
 }

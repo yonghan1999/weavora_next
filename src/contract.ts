@@ -13,6 +13,7 @@ export interface Member extends Profile, Flags {
   status: 'connecting' | 'connected' | 'reconnecting'
   ping?: number // ms
   loss?: number // percent
+  path?: 'direct' | 'nat' // based on the selected ICE pair, never on a probe
 }
 export interface Message extends Profile {
   id: string
@@ -34,12 +35,15 @@ export interface RoomState {
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
   inviteStatus?: InviteStatus // ICE result for the current signed offer only
+  answerStatus?: InviteStatus
+  hostHasPublicCandidate?: boolean
   answer: string // guest manual reply; phase waiting
   expires: number // manual invite expiry unix ms
   progress: string
   error: string
 }
 export interface Network {
+  allowLocal?: boolean // explicit local mode, never inferred from STUN failures
   stun: string[]
   server: string // optional wss://…/ws
   lan: string // optional ws://127.0.0.1:port/ws on hosts

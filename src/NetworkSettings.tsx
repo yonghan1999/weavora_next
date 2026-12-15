@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Globe, LoaderCircle } from 'lucide-react'
-import { native } from './platform'
-import { CopyButton, Toggle, err, type Settings, type Patch, type Notice } from './shared'
+import { CopyButton, err, type Settings, type Patch, type Notice } from './shared'
 import {
   diagnose,
   defaultStun,
@@ -54,14 +53,16 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
   const mapped = [...new Set(results.flatMap((r) => r.addresses))]
   const hosts = [...new Set(results.flatMap((r) => r.hosts))].filter((ip) => !mapped.includes(ip))
   const usingDefaults = draft.stun === defaultStun
-  const [advanced, expand] = useState((!!configured.length && !usingDefaults) || !!draft.server)
+  const [advanced, expand] = useState(
+    (!!configured.length && !usingDefaults) || !!draft.server || draft.lanMode,
+  )
 
   useEffect(() => () => request.current?.abort(), [])
   function edit(stun: string) {
     request.current?.abort()
     check(undefined)
     report([])
-    pref({ stun })
+    pref({ stun, ...(stun.trim() && { lanMode: false }) })
   }
   function add(preset: string[]) {
     const combined = [...new Set([...configured, ...preset])]
@@ -160,11 +161,15 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
           </small>
         </h4>
         <small>
-          {inRoom
-            ? '更改 STUN 并点「完成」后，旧的手动邀请失效。已连接的队友不受影响。'
-            : '点「完成」保存。选择「仅本地直连」可关闭 STUN 和信令服务。'}
+          {inRoom && draft.lanMode
+            ? '当前为仅本地直连。请先离开房间，再切回跨网联机。'
+            : inRoom
+              ? '更改 STUN 并点「完成」后，旧的手动邀请失效。已连接的队友不受影响。'
+              : draft.lanMode
+                ? '当前为仅本地直连。切回跨网联机后，点「完成」保存。'
+                : '默认跨网联机。添加节点或配置公网信令服务后，点「完成」保存。'}
         </small>
-        <fieldset>
+        <fieldset disabled={inRoom && draft.lanMode}>
           <div className="row">
             <button className="link" onClick={() => add(domestic)}>
               添加国内节点
@@ -172,15 +177,11 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
             <button className="link" onClick={() => add(international)}>
               添加国际节点
             </button>
-            <button
-              className="link"
-              onClick={() => {
-                edit('')
-                if (!inRoom) pref({ server: '' })
-              }}
-            >
-              {inRoom ? '关闭 STUN' : '仅本地直连'}
-            </button>
+            {!draft.lanMode && (
+              <button className="link" onClick={() => edit('')}>
+                关闭 STUN
+              </button>
+            )}
           </div>
           <details open={advanced} onToggle={(e) => expand(e.currentTarget.open)}>
             <summary>高级网络设置</summary>
@@ -196,21 +197,32 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
             <label className="field">
               可选信令服务器
               <input
-                disabled={inRoom}
+                disabled={inRoom || draft.lanMode}
                 placeholder="wss://example.org/ws"
                 value={draft.server}
                 onChange={(e) => pref({ server: e.target.value })}
               />
             </label>
+            <p>选填双方都能访问的 WSS 地址，可自动交换邀请和应答。语音、消息和游戏流量仍由玩家直连。</p>
+            {!inRoom &&
+              (draft.lanMode ? (
+                <button className="link" onClick={() => edit(defaultStun)}>
+                  切回跨网联机
+                </button>
+              ) : (
+                <button
+                  className="link"
+                  onClick={() => {
+                    edit('')
+                    pref({ server: '', lanMode: true })
+                  }}
+                >
+                  仅本地直连
+                </button>
+              ))}
           </details>
         </fieldset>
       </div>
-      <Toggle
-        label="局域网发现（Windows）"
-        disabled={!native || inRoom}
-        value={native && draft.discover}
-        onChange={(discover) => pref({ discover })}
-      />
       <p>游戏联机　{ip || '未开启'}</p>
     </>
   )

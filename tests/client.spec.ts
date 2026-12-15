@@ -6,7 +6,7 @@ async function start(page: Page, nickname: string) {
   // diagnostics. Leave the app's saved settings untouched on reload.
   await page.addInitScript(() => {
     if (!localStorage.getItem('weavora'))
-      localStorage.setItem('weavora', JSON.stringify({ stun: '', stunDisabled: true }))
+      localStorage.setItem('weavora', JSON.stringify({ lanMode: true, stun: '', stunDisabled: true }))
   })
   await page.goto('/')
   await page.getByPlaceholder('输入你的昵称').fill(nickname)
