@@ -1,9 +1,12 @@
+import modelUrl from '@micdrop/rnnoise/rnnoise.wasm?url'
+
 export interface AudioPrefs {
   input: string
   output: string
   gain: number
   volume: number
   noise: boolean
+  strongNoise: boolean
   echo: boolean
   agc: boolean
   ptt: boolean
@@ -17,6 +20,7 @@ export const audioDefaults: AudioPrefs = {
   gain: 100,
   volume: 80,
   noise: true,
+  strongNoise: false,
   echo: true,
   agc: true,
   ptt: false,
@@ -25,6 +29,21 @@ export const audioDefaults: AudioPrefs = {
 }
 
 const ratio = (percent: number) => Math.max(0, Math.min(1, percent / 100))
+
+// Only the bundled RNNoise binary is needed. Share compiled code across
+// contexts, never microphone samples or the model's per-stream state.
+let model: Promise<WebAssembly.Module> | undefined
+function loadModel() {
+  return (model ??= fetch(modelUrl)
+    .then(async (res) => {
+      if (!res.ok) throw Error()
+      return WebAssembly.compile(await res.arrayBuffer())
+    })
+    .catch((error) => {
+      model = undefined
+      throw error
+    }))
+}
 
 class Meter {
   readonly node: AnalyserNode
@@ -67,6 +86,7 @@ export class Voice {
   private readonly local = new Meter(this.ctx)
   private readonly master = this.ctx.createGain()
   private readonly monitor = this.ctx.createGain()
+  private readonly uplink = this.ctx.createGain()
   private readonly peers = new Map<string, Peer>()
   private readonly volumes = new Map<string, number>()
   private gate?: AudioWorkletNode
@@ -94,7 +114,8 @@ export class Voice {
     this.onError = onError
     this.send.channelCount = 1
     this.track.contentHint = 'speech'
-    this.preamp.connect(this.local.node).connect(this.monitor).connect(this.master)
+    this.local.node.connect(this.monitor).connect(this.master)
+    this.local.node.connect(this.uplink).connect(this.send)
 
     // Keep overlapping voices from clipping. Never feed the mix back to send.
     const limiter = this.ctx.createDynamicsCompressor()
@@ -120,15 +141,35 @@ export class Voice {
   }
 
   private async prepareGate() {
+    const fallback = () => {
+      if (!this.closed && this.prefs.noise) this.onError('增强降噪不可用，已切换到系统降噪。')
+    }
     try {
-      await this.ctx.audioWorklet.addModule('/voice-processor.js')
+      const [module] = await Promise.all([
+        loadModel().catch(fallback),
+        this.ctx.audioWorklet.addModule('/voice-processor.js'),
+      ])
       if (this.closed) return
-      this.gate = new AudioWorkletNode(this.ctx, 'voice-gate', { outputChannelCount: [1] })
-      this.local.node.connect(this.gate).connect(this.send)
+      this.gate = new AudioWorkletNode(this.ctx, 'voice-gate', {
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        outputChannelCount: [1],
+        processorOptions: { module },
+      })
+      this.gate.port.onmessage = fallback
+      this.gate.onprocessorerror = () => {
+        if (this.closed || !this.gate) return
+        this.preamp.disconnect(this.gate)
+        this.gate.disconnect()
+        this.gate = undefined
+        this.preamp.connect(this.local.node)
+        this.onError('语音处理已中断，已恢复基础麦克风输入。')
+      }
+      this.preamp.connect(this.gate).connect(this.local.node)
     } catch {
       if (this.closed) return
       this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
-      this.local.node.connect(this.send)
+      this.preamp.connect(this.local.node)
     }
   }
 
@@ -143,11 +184,16 @@ export class Voice {
   private controls() {
     this.publishMute()
     const p = this.prefs
-    this.track.enabled = !!this.input && this.room && !p.muted && !this.testing && (!p.ptt || this.held)
+    const live = this.available && this.room && !p.muted && !this.testing && (!p.ptt || this.held)
+    const now = this.ctx.currentTime
+    this.gate?.parameters.get('mode')?.setValueAtTime(!p.noise ? 0 : p.strongNoise ? 2 : 1, now)
+    this.gate?.parameters.get('route')?.setValueAtTime(live ? 1 : this.testing && this.available ? 2 : 0, now)
+    this.gate?.parameters.get('bypass')?.setValueAtTime(Number(p.ptt), now)
+    this.uplink.gain.setValueAtTime(Number(live), now)
+    this.track.enabled = live
     this.master.gain.value = p.deaf || this.sink !== p.output ? 0 : ratio(p.volume)
     this.preamp.gain.value = ratio(p.gain)
     this.monitor.gain.value = this.testing ? 0.35 : 0
-    this.gate?.parameters.get('bypass')?.setValueAtTime(Number(p.ptt), this.ctx.currentTime)
   }
 
   private release() {
@@ -155,6 +201,8 @@ export class Voice {
     this.request = undefined
     this.missingDevice = false
     this.track.enabled = false
+    this.uplink.gain.value = 0
+    this.gate?.port.postMessage('reset')
     if (!this.input) return
     this.input.disconnect()
     for (const t of this.input.mediaStream.getTracks()) t.stop()
@@ -186,7 +234,7 @@ export class Voice {
       this.input = this.ctx.createMediaStreamSource(stream)
       this.input.connect(this.preamp)
       track.onmute = track.onunmute = () => {
-        if (revision === this.revision) this.publishMute()
+        if (revision === this.revision) this.controls()
       }
       track.onended = () => {
         if (revision !== this.revision) return

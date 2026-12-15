@@ -110,23 +110,38 @@ export function Preferences({
           )}
           {tab === 1 && (
             <>
-              {(['input', 'output'] as const).map((key) => (
-                <label className="field" key={key}>
-                  {key === 'input' ? '麦克风' : '扬声器'}
-                  <select value={p[key]} onChange={(e) => sound({ [key]: e.target.value })}>
-                    <option value="">系统默认设备</option>
-                    {devices[key === 'input' ? 'inputs' : 'outputs']
-                      .filter((d) => d.deviceId && d.deviceId !== 'default')
-                      .map((d, i) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || '设备 ' + (i + 1)}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              ))}
+              <div className="audio-devices">
+                {(['input', 'output'] as const).map((key) => (
+                  <label className="field" key={key}>
+                    {key === 'input' ? '麦克风' : '扬声器'}
+                    <select value={p[key]} onChange={(e) => sound({ [key]: e.target.value })}>
+                      <option value="">系统默认设备</option>
+                      {devices[key === 'input' ? 'inputs' : 'outputs']
+                        .filter((d) => d.deviceId && d.deviceId !== 'default')
+                        .map((d, i) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || '设备 ' + (i + 1)}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
               <Range label="麦克风音量" value={p.gain} onChange={(gain) => sound({ gain })} />
               <Range label="扬声器音量" value={p.volume} onChange={(volume) => sound({ volume })} />
+              <label className="field">
+                麦克风降噪
+                <select
+                  value={!p.noise ? 'off' : p.strongNoise ? 'strong' : 'balanced'}
+                  onChange={({ target }) =>
+                    sound({ noise: target.value !== 'off', strongNoise: target.value === 'strong' })
+                  }
+                >
+                  <option value="balanced">均衡 · 键盘、鼠标和风扇</option>
+                  <option value="strong">强力 · 网吧等嘈杂环境</option>
+                  <option value="off">关闭降噪</option>
+                </select>
+              </label>
               <div className="row">
                 <button className="btn" onClick={async () => monitor(await audio.test(!test))}>
                   {test ? (
@@ -141,9 +156,12 @@ export function Preferences({
                     </>
                   )}
                 </button>
-                <meter value={test ? level : 0} max={1} />
+                <meter aria-label="处理后的麦克风音量" value={test ? level : 0} max={1} />
               </div>
-              <p>首次使用可先测试以获取设备权限。测试时会回放你的声音，并暂停对外发送。建议佩戴耳机。</p>
+              <p>建议戴耳机试听。测试期间队友听不到你。</p>
+              {p.noise && p.strongNoise && (
+                <p>轻声说话被压低时可切回均衡。旁人说话很响时，建议使用近嘴耳麦并开启按键说话。</p>
+              )}
               <Toggle label="按键说话" value={p.ptt} onChange={(ptt) => sound({ ptt })} />
               {p.ptt && (
                 <label className="field">
@@ -165,7 +183,6 @@ export function Preferences({
                   </select>
                 </label>
               )}
-              <Toggle label="自动降噪" value={p.noise} onChange={(noise) => sound({ noise })} />
               <Toggle label="回声消除" value={p.echo} onChange={(echo) => sound({ echo })} />
               <Toggle label="自动增益" value={p.agc} onChange={(agc) => sound({ agc })} />
             </>

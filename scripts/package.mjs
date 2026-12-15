@@ -55,6 +55,8 @@ function notices() {
   for (const [directory, pkg] of Object.entries(packages)) {
     if (directory && !pkg.dev) add(`${directory.slice('node_modules/'.length)}@${pkg.version}`, directory)
   }
+  // Only the RNNoise binary is shipped from this build dependency.
+  add('RNNoise 0.2 (BSD-3-Clause)', 'node_modules/@micdrop/rnnoise/wasm')
   writeFileSync(`${app}/ThirdPartyNotices.txt`, parts.join('\n\n'))
 }
 

@@ -101,3 +101,28 @@ test('the scan dialog decodes a real invite QR image and lets the user confirm',
   })
   await expect(page.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue(invite)
 })
+
+test('noise profiles switch during microphone monitoring and persist', async ({ page }) => {
+  await start(page, '小鱼')
+  await click(page, '设置')
+  await click(page, '语音与音频')
+  const mode = page.getByLabel('麦克风降噪')
+  await expect(mode).toHaveValue('balanced')
+  await click(page, '麦克风测试')
+  await expect(page.getByRole('button', { name: '停止测试' })).toBeVisible()
+  await mode.selectOption('strong')
+  // The fake microphone pulses every 500 ms. Sample faster than the meter's 75 ms refresh.
+  await page.waitForFunction(() => (document.querySelector('meter')?.value ?? 0) > 0.1, undefined, {
+    polling: 25,
+    timeout: 5000,
+  })
+  await click(page, '停止测试')
+  await click(page, '完成')
+  await page.reload()
+  await click(page, '设置')
+  await click(page, '语音与音频')
+  await expect(mode).toHaveValue('strong')
+  await mode.selectOption('off')
+  await click(page, '完成')
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).noise)).toBe(false)
+})

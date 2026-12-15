@@ -205,3 +205,62 @@ test('four-person local WebRTC mesh carries Opus in all twelve directions', asyn
   expect(result.audibleLinks).toBe(12)
   expect(result.totalAudioPayloadKbps).toBeGreaterThan(0)
 })
+
+test('private monitor and pre-PTT samples do not cross the send boundary', async ({ page }) => {
+  const samples = await page.evaluate(async () => {
+    const url = '/node_modules/@micdrop/rnnoise/wasm/rnnoise.wasm?url'
+    const { default: wasm } = await import(url)
+    const module = await WebAssembly.compile(await (await fetch(wasm)).arrayBuffer())
+    // All route changes are on exact render quantum boundaries. Exercise a
+    // live filter with buffered audio as well as a closed PTT microphone.
+    const rate = 48000
+    const span = 128 * 64
+    const ctx = new OfflineAudioContext(1, 5 * span, rate)
+    await ctx.audioWorklet.addModule('/voice-processor.js')
+    const gate = new AudioWorkletNode(ctx, 'voice-gate', {
+      outputChannelCount: [1],
+      processorOptions: { module },
+      parameterData: { mode: 1, bypass: 1, route: 2 },
+    })
+    const route = gate.parameters.get('route')!
+    route.setValueAtTime(1, span / rate)
+    route.setValueAtTime(0, (2 * span) / rate)
+    route.setValueAtTime(1, (3 * span) / rate)
+    const buffer = ctx.createBuffer(1, ctx.length, rate)
+    const data = buffer.getChannelData(0)
+    for (let i = 0; i < data.length; i++)
+      if (i < span || (i >= 2 * span && i < 3 * span) || i >= 4 * span)
+        data[i] = Math.sin((i * Math.PI * 2 * 440) / rate) * 0.25
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.connect(gate).connect(ctx.destination)
+    source.start()
+    const result = (await ctx.startRendering()).getChannelData(0)
+    return Array.from({ length: 5 }, (_, i) =>
+      result.subarray(i * span, (i + 1) * span).reduce((peak, x) => Math.max(peak, Math.abs(x)), 0),
+    )
+  })
+  expect(samples[0]).toBeGreaterThan(0.1)
+  expect(samples.slice(1, 4)).toEqual([0, 0, 0])
+  expect(samples[4]).toBeGreaterThan(0.1)
+})
+
+test('a missing model falls back to the basic voice path and retains mute controls', async ({ page }) => {
+  await page.route(/\.wasm$/, (route) => route.fulfill({ status: 503, body: '' }))
+  const result = await page.evaluate(async () => {
+    const path = '/src/audio.ts'
+    const { Voice, audioDefaults }: typeof import('../src/audio') = await import(path)
+    const warnings: string[] = []
+    const voice = new Voice(audioDefaults, (message) => warnings.push(message))
+    try {
+      await voice.open()
+      for (let i = 0; i < 100 && !voice.speaking(); i++) await new Promise((r) => setTimeout(r, 20))
+      const audible = voice.track.enabled && voice.speaking()
+      await voice.configure({ muted: true })
+      return { warnings, audible, muted: !voice.track.enabled && !voice.available }
+    } finally {
+      voice.close()
+    }
+  })
+  expect(result).toEqual({ warnings: [expect.stringContaining('系统降噪')], audible: true, muted: true })
+})
