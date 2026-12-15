@@ -3,7 +3,7 @@ import type { Link } from './rtcLink'
 
 // Only describe the signed candidates of this attempt. No addresses, SDP,
 // credentials or device identifiers are needed for troubleshooting.
-export function explainFailure(link: Link, hosting: boolean, manualGuest: boolean): ConnectionIssue {
+export function explainFailure(link: Link, hosting: boolean, manual: boolean): ConnectionIssue {
   const host = hosting ? link.localCandidates : link.remoteCandidates
   const guest = hosting ? link.remoteCandidates : link.localCandidates
   const label = (families: string[]) => families.join(' / ') || '无公网候选'
@@ -20,6 +20,7 @@ export function explainFailure(link: Link, hosting: boolean, manualGuest: boolea
       candidates,
       advice: '请双方更新客户端和 WebView2，重新生成邀请。无需更换 STUN 节点。',
     }
+  const manualGuest = manual && !hosting && !link.guestFirst
   const title = manualGuest ? '等待房主直连超时' : '未建立双向 UDP 连接'
   let advice: string
   if (!host.families.length || !guest.families.length) {
@@ -37,6 +38,9 @@ export function explainFailure(link: Link, hosting: boolean, manualGuest: boolea
     advice =
       '双方都有公网候选，但 NAT 或防火墙仍可能限制直连。重新邀请后请尽快确认应答。如果仍然失败，试着让一方换到手机热点，或双方使用 IPv6。'
   }
+  if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
+    advice += '如果换人建房就能连，请让队友粘贴新邀请后勾选「由我发起连接」，房主保持不变。'
+  if (hosting && link.guestFirst) advice = '请确认队友已粘贴本次确认码并点击「确认连接」。' + advice
   if (manualGuest) advice = '请确认房主已粘贴本次应答并点击「确认连接」。' + advice
   return { title, candidates, advice }
 }

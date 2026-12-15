@@ -66,7 +66,8 @@ export class Room implements RoomEngine {
   state = initial()
   private room = nonce()
   private password = ''
-  private manual?: Link
+  private manual?: Link // host's outstanding invitation or confirmation
+  private request?: Link // guest's outstanding offer
   private pending = new Set<Link>()
   private links = new Map<string, Link>()
   private keys = new Map<string, string>()
@@ -199,16 +200,56 @@ export class Room implements RoomEngine {
       throw Error(reason(e))
     }
   }
-  async accept(answer: string) {
-    const link = this.manual
-    if (!link) throw Error('没有生效的邀请，请先生成并分享邀请')
-    await this.acceptFor(link, await verify(answer.trim()))
+  async accept(input: string) {
+    const link = this.manual ?? this.request
+    if (!link || (this.hosting && !this.state.invite)) throw Error('没有生效的邀请，请先生成并分享邀请')
+    const packet = await verify(input.trim())
+    if (packet.direction === 'guest') {
+      if (!this.hosting || this.options.allowLocal || link !== this.manual || link.peer)
+        throw Error('连接请求不属于当前邀请')
+      this.checkReply(link, packet)
+      return this.confirmRequest(link, packet)
+    }
+    await this.acceptFor(link, packet)
     if (link === this.manual) {
       this.manual = undefined
       this.update({ invite: '', inviteStatus: undefined, expires: 0, progress: '正在与好友直连…' })
+    } else if (link === this.request) {
+      this.request = undefined
+      this.update({
+        guestRequest: undefined,
+        answerDeadline: undefined,
+        phase: 'joining',
+        progress: '正在与房主直连…',
+      })
     }
   }
-  async join(input: string, password = '') {
+
+  // The original invitation authenticates the room and its owner. Consume
+  // it once, then answer the guest's offer on a fresh ICE transport.
+  private async confirmRequest(invite: Link, request: Verified) {
+    const deadline = request.confirmBy
+    if (!deadline || deadline <= Date.now()) throw Error('连接请求已过期，请队友重新发起连接')
+    const link = this.link(request.from)
+    link.guestFirst = true
+    link.call = request.call
+    link.key = request.key
+    link.expires = request.expires
+    this.manual = link
+    this.discard(invite)
+    this.update({ invite: '', inviteStatus: undefined, hostResponse: '', progress: '正在生成确认码…' })
+    link.timeout(deadline - Date.now(), () => this.discard(link))
+    try {
+      const hostResponse = await this.description(link, request)
+      if (link.closed || deadline <= Date.now()) throw Error('连接请求已取消或过期')
+      const answerDeadline = this.waitForCopy(link, deadline)
+      this.update({ hostResponse, answerDeadline, progress: '等待队友确认连接…' })
+    } catch (e) {
+      this.discard(link)
+      throw Error(reason(e))
+    }
+  }
+  async join(input: string, password = '', guestFirst = false) {
     if (this.state.phase !== 'idle') throw Error('请先取消当前连接')
     this.password = password
     this.update({ phase: 'joining', progress: '正在验证邀请…' })
@@ -217,10 +258,17 @@ export class Room implements RoomEngine {
       const invite = input.trim()
       if (invite.startsWith('WV1.')) {
         const parsed = await verify(invite)
-        const answer = await this.reply(parsed)
+        const reply = await this.reply(parsed, undefined, guestFirst)
         if (!this.done)
-          this.update({ phase: 'waiting', answer, expires: parsed.expires, progress: '等待房主确认…' })
+          this.update({
+            phase: 'waiting',
+            expires: parsed.expires,
+            ...(guestFirst
+              ? { guestRequest: reply, progress: '请把连接请求发给房主，等待确认码…' }
+              : { answer: reply, progress: '等待房主确认…' }),
+          })
       } else {
+        if (guestFirst) throw Error('请使用房主生成的 WV1. 跨网手动邀请')
         this.route = direct(invite, this.options.server)
         if (!this.options.allowLocal && !internetEndpoint(this.route.url))
           throw Error('此地址无法用于跨网联机，请房主发送 WV1. 邀请或公网信令邀请')
@@ -252,6 +300,7 @@ export class Room implements RoomEngine {
         answerStatus: link.inviteStatus,
         hostHasPublicCandidate: !!link.remoteCandidates.families.length,
       })
+    const request = !offer && link.guestFirst
     return sign({
       type: offer ? 'answer' : 'offer',
       sdp,
@@ -261,11 +310,29 @@ export class Room implements RoomEngine {
       from: this.state.me,
       to: link.peer,
       salt,
+      direction: request
+        ? 'guest'
+        : !offer && link === this.manual && !this.options.allowLocal
+          ? 'either'
+          : undefined,
+      confirmBy: request ? this.waitForCopy(link) : undefined,
     })
   }
-  private async reply(offer: Verified, route?: Invitation) {
+  private waitForCopy(link: Link, limit = link.expires) {
+    // Both players share the guest's deadline, even if a request was copied late.
+    const deadline = Math.min(limit, Date.now() + manualWaitMs)
+    link.manualDeadline = deadline
+    link.timeout(deadline - Date.now(), () => {
+      if (link === this.request) this.close('等待房主确认码超时，请重新邀请')
+      else this.failed(link)
+    })
+    return deadline
+  }
+  private async reply(offer: Verified, route?: Invitation, guestFirst = false) {
     if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
       throw Error('请使用房主生成的邀请')
+    if (guestFirst && (this.options.allowLocal || route || offer.direction !== 'either'))
+      throw Error('请双方升级至 1.0.7 或更高版本，并使用跨网手动邀请。也可以取消「由我发起连接」再加入。')
     if (route && (!offer.salt || (await codeFor(offer.salt, offer.key)) !== route.code))
       throw Error('邀请与房主身份不匹配')
     const host = this.state.host
@@ -280,20 +347,26 @@ export class Room implements RoomEngine {
     link.key = offer.key
     link.expires = offer.expires
     link.timeout(route ? 30_000 : offer.expires - Date.now(), () => this.failed(link))
-    const answer = await this.description(link, offer)
-    if (!route && !this.options.allowLocal && !link.closed) {
-      // Start the manual copy/paste budget after gathering STUN candidates.
-      const answerDeadline = Math.min(offer.expires, Date.now() + manualWaitMs)
-      link.timeout(answerDeadline - Date.now(), () => this.failed(link))
-      this.update({ answerDeadline })
+    if (guestFirst) {
+      link.guestFirst = true
+      this.request = link
+      // Use the host's initial families as a gathering hint only. Never
+      // install that offer on the guest's newly created offer transport.
+      link.remoteCandidates = candidateSummary(this.exchanged(offer.sdp))
+      const request = await this.description(link)
+      if (link.closed) throw Error('邀请已取消或过期')
+      this.update({ answerDeadline: link.manualDeadline })
+      return request
     }
+    const answer = await this.description(link, offer)
+    if (!route && !this.options.allowLocal && !link.closed)
+      this.update({ answerDeadline: this.waitForCopy(link) })
     return answer
   }
-  private async acceptFor(link: Link, answer: Verified) {
+  private checkReply(link: Link, answer: Verified) {
     if (
       link.closed ||
       link.pc.signalingState !== 'have-local-offer' ||
-      answer.type !== 'answer' ||
       answer.to !== this.state.me ||
       answer.call !== link.call ||
       answer.room !== this.room ||
@@ -304,6 +377,15 @@ export class Room implements RoomEngine {
     )
       throw Error('应答不属于当前邀请')
     if (this.banned.has(answer.key)) throw Error('对方已被移出房间')
+  }
+  private async acceptFor(link: Link, answer: Verified) {
+    if (answer.type !== 'answer') throw Error('应答不属于当前邀请')
+    this.checkReply(link, answer)
+    if (link.manualDeadline && link.manualDeadline <= Date.now()) {
+      this.close('等待房主确认码超时，请重新邀请')
+      throw Error('确认码已过期，请重新邀请')
+    }
+    link.manualDeadline = undefined
     const sdp = this.exchanged(answer.sdp)
     link.remoteCandidates = candidateSummary(sdp)
     if (
@@ -311,17 +393,20 @@ export class Room implements RoomEngine {
       link.inviteStatus !== 'public' &&
       !link.remoteCandidates.families.length
     ) {
-      this.discard(link)
+      if (link === this.request) this.close(noRoute)
+      else this.discard(link)
       throw Error(noRoute)
     }
     link.peer = answer.from
     link.key = answer.key
     try {
       await link.pc.setRemoteDescription({ type: 'answer', sdp })
-      link.timeout(25_000, () => this.failed(link))
+      if (!link.channelOpened) link.timeout(25_000, () => this.failed(link))
     } catch {
-      this.discard(link)
-      throw Error('应答协商失败，请重新邀请')
+      const error = '应答协商失败，请重新邀请'
+      if (link === this.request) this.close(error)
+      else this.discard(link)
+      throw Error(error)
     }
   }
 
@@ -334,12 +419,22 @@ export class Room implements RoomEngine {
     dc.onopen = () => {
       if (link.closed) return
       link.channelOpened = true
+      link.manualDeadline = undefined
       if (peer === this.state.host) {
+        if (link === this.request) this.request = undefined
         this.guest?.stop()
         clearTimeout(this.joinTimer)
         if (!link.send({ type: 'hello', user: this.me, password: this.password })) return this.failed(link)
         link.timeout(15_000, () => this.failed(link))
-        this.update({ progress: '正在等待房主验证…', answer: '', answerDeadline: undefined })
+        this.update({
+          progress: '正在等待房主验证…',
+          answer: '',
+          guestRequest: undefined,
+          answerDeadline: undefined,
+        })
+      } else if (this.hosting && link.guestFirst) {
+        link.timeout(15_000, () => this.failed(link))
+        this.update({ answerDeadline: undefined, progress: '正在验证队友…' })
       } else if (this.state.phase === 'connected' && !this.hosting && peer && this.keys.has(peer))
         this.enable(link)
     }
@@ -384,19 +479,20 @@ export class Room implements RoomEngine {
     link.pc.onconnectionstatechange = () => {
       if (link.closed) return
       const status = link.pc.connectionState
-      // Chromium may stop outbound checks after ~15 s, before the host has
-      // pasted the answer. A late authenticated inbound check can still revive
-      // this exact ICE transport. Do not destroy its socket or credentials.
+      // Chromium may stop checking before the other player pastes the
+      // answer. An authenticated inbound check can revive this transport.
       if (
         status === 'failed' &&
-        this.state.phase === 'waiting' &&
-        this.state.answerDeadline &&
-        Date.now() < this.state.answerDeadline &&
-        peer === this.state.host &&
+        link.manualDeadline &&
+        Date.now() < link.manualDeadline &&
         link.localCandidates.families.length &&
         link.waitingForIce
       ) {
-        this.update({ progress: '仍在等待房主确认。如果房主已提示连接失败，请重新交换邀请。' })
+        this.update({
+          progress: this.hosting
+            ? '仍在等待队友粘贴确认码…'
+            : '仍在等待房主确认。如果房主已提示连接失败，请重新交换邀请。',
+        })
         return
       }
       if (status === 'failed' || status === 'closed') this.failed(link)
@@ -424,6 +520,7 @@ export class Room implements RoomEngine {
     const prior = this.links.get(id)
     if (prior && prior !== link) this.discard(prior)
     this.pending.delete(link)
+    if (link === this.manual) this.clearManual()
     this.links.set(id, link)
     clearTimeout(this.lost.get(id))
     this.lost.delete(id)
@@ -647,6 +744,7 @@ export class Room implements RoomEngine {
     const sdp = await verify(text)
     if (
       epoch !== this.meshEpoch ||
+      sdp.direction ||
       this.done ||
       this.keys.get(id) !== sdp.key ||
       sdp.room !== this.room ||
@@ -795,7 +893,7 @@ export class Room implements RoomEngine {
       link.inviteStatus &&
       !this.options.allowLocal &&
       (id === this.state.host || (this.hosting && !!id))
-        ? explainFailure(link, this.hosting, !this.route && !this.hosting)
+        ? explainFailure(link, this.hosting, !this.route && !this.source.has(link))
         : undefined
     this.discard(link)
     if (id === this.state.host) {
@@ -834,10 +932,19 @@ export class Room implements RoomEngine {
     if (this.links.get(link.peer) === link) this.links.delete(link.peer)
     if (link.active) this.onAudio(link.peer, null)
     link.close()
-    if (link === this.manual) {
-      this.manual = undefined
-      this.update({ invite: '', inviteStatus: undefined, expires: 0 })
-    }
+    if (link === this.manual) this.clearManual()
+    if (link === this.request) this.request = undefined
+  }
+  private clearManual() {
+    this.manual = undefined
+    this.update({
+      invite: '',
+      inviteStatus: undefined,
+      hostResponse: undefined,
+      answerDeadline: undefined,
+      expires: 0,
+      progress: '',
+    })
   }
   private remove(id: string) {
     const member = this.member(id)
@@ -925,6 +1032,14 @@ export class Room implements RoomEngine {
     this.lost.clear()
     this.banned.clear()
     this.password = ''
-    this.update({ ...initial(), phase: 'closed', error, issue, answerDeadline: undefined })
+    this.update({
+      ...initial(),
+      phase: 'closed',
+      error,
+      issue,
+      guestRequest: undefined,
+      hostResponse: undefined,
+      answerDeadline: undefined,
+    })
   }
 }

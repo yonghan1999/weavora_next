@@ -45,6 +45,8 @@ export interface RoomState {
   issue?: ConnectionIssue
   hostHasPublicCandidate?: boolean
   answer: string // guest manual reply; phase waiting
+  guestRequest?: string // guest's offer to the original host
+  hostResponse?: string // host's answer to the guest's offer, empty while gathering
   expires: number // manual invite expiry unix ms
   progress: string
   error: string
@@ -59,10 +61,10 @@ export interface Network {
 export interface RoomEngine {
   state: RoomState
   create(name: string, max: number, password?: string): void
-  join(invite: string, password?: string): Promise<void>
+  join(invite: string, password?: string, guestFirst?: boolean): Promise<void>
   setStun(urls: string[]): void // changes future connections without interrupting active peers
   offer(): Promise<string> // host; replaces unused manual invite
-  accept(answer: string): Promise<void> // host
+  accept(input: string): Promise<void> // consume a manual reply, request or confirmation
   revoke(): void // host; renew all codes and invalidate pending invites
   kick(id: string): void
   send(text: string): void

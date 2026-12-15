@@ -2,16 +2,16 @@ import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
 import { gatheringMs, rankedServers, hasPublicCandidate, candidateSummary } from './stun'
 
-function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean) {
+function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean, family: 'IPv4' | 'IPv6') {
   if (signal.aborted || pc.iceGatheringState === 'complete') return
   return new Promise<void>((resolve) => {
     const limit = window.setTimeout(done, useStun ? gatheringMs : 5500)
     let grace: number | undefined
     function check() {
       if (pc.iceGatheringState === 'complete') return done()
-      // A silent secondary node should not keep a working invitation waiting.
-      // A global host address alone may still be waiting on an IPv4 mapping.
-      if (grace === undefined && hasPublicCandidate(pc.localDescription?.sdp ?? '', true))
+      // An early IPv6 mapping can precede the IPv4 route needed by the
+      // other player. Only shorten gathering after a compatible mapping.
+      if (grace === undefined && hasPublicCandidate(pc.localDescription?.sdp ?? '', true, family))
         grace = window.setTimeout(done, 1800)
     }
     function done() {
@@ -39,6 +39,8 @@ export class Link {
   key = ''
   expires = Date.now() + 600_000
   inviteStatus?: InviteStatus
+  guestFirst = false
+  manualDeadline?: number
   localCandidates = candidateSummary('')
   remoteCandidates = candidateSummary('')
   iceConnected = false
@@ -119,7 +121,9 @@ export class Link {
     pc.addEventListener('icecandidateerror', onError)
     try {
       await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
-      await gather(pc, this.abort.signal, this.useStun)
+      const families = this.remoteCandidates.families
+      const ipv6Only = families.length === 1 && families[0] === 'IPv6'
+      await gather(pc, this.abort.signal, this.useStun, ipv6Only ? 'IPv6' : 'IPv4')
     } finally {
       pc.removeEventListener('icecandidateerror', onError)
     }

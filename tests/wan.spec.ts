@@ -14,13 +14,15 @@ async function socket() {
 
 // One translated UDP port per client. The STUN responder learns the actual
 // ICE socket and returns an XOR-MAPPED-ADDRESS pointing to the external port.
-async function gateway(alias: string, allowInbound = false) {
+async function gateway(alias: string, { allowInbound = false, dualStack = false } = {}) {
   const stun = await socket()
   const external = await socket()
+  let delayedReply: ReturnType<typeof setTimeout> | undefined
   const endpoint = {
     url: 'stun:' + loopback + ':' + stun.address().port,
     port: external.address().port,
     alias,
+    dualStack,
   }
   const nat = {
     endpoint,
@@ -31,6 +33,7 @@ async function gateway(alias: string, allowInbound = false) {
     blocked: 0,
     records: 0,
     close() {
+      clearTimeout(delayedReply)
       stun.close()
       external.close()
     },
@@ -57,7 +60,14 @@ async function gateway(alias: string, allowInbound = false) {
     reply.writeUInt8(1, 25)
     reply.writeUInt16BE(endpoint.port ^ (cookie >>> 16), 26)
     reply.writeUInt32BE(0x7f000001 ^ cookie, 28)
-    stun.send(reply, nat.internal, loopback)
+    const send = () => stun.send(reply, nat.internal, loopback)
+    if (!dualStack) return send()
+    // The IPv4 STUN reply arrives after the previous 1.8 s early cutoff.
+    // Ignore retransmissions while the first reply is pending.
+    delayedReply ??= setTimeout(() => {
+      delayedReply = undefined
+      send()
+    }, 2600)
   })
   return nat
 }
@@ -114,6 +124,11 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
       const { Room }: typeof import('../src/rtc') = await import(rtc)
       const { verify }: typeof import('../src/rtcIdentity') = await import(identity)
       type Endpoint = typeof local
+      // Simulate an early IPv6 mapping only in the SDP returned to the app.
+      // The actual WebRTC and UDP paths on both sides remain IPv4 loopback.
+      const ipv6 = '2400:3200::1'
+      const ipv6Candidate = 'a=candidate:600 1 udp 1677734911 ' + ipv6 + ' 20000 typ srflx'
+      let sawIPv6First = false
       function checkCandidate(line: string, expected: Endpoint) {
         const parts = line.split(/\s+/)
         if (
@@ -140,6 +155,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
         get localDescription() {
           const native = super.localDescription
           if (!native) return null
+          let inserted = false
           const sdp = native.sdp
             .split('\r\n')
             .map((line) => {
@@ -148,6 +164,11 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
               if (parts[7] === 'host') {
                 sawHost = true
                 parts[4] = '192.168.1.7' // overlapping private LANs
+                if (local.dualStack && !inserted) {
+                  inserted = true
+                  if (!native.sdp.includes(' typ srflx')) sawIPv6First = true
+                  return parts.join(' ') + '\r\n' + ipv6Candidate
+                }
               } else if (parts[7] === 'srflx' && parts[4] === '127.0.0.1' && +parts[5] === local.port) {
                 parts[4] = local.alias
               } else throw Error('Unexpected test topology')
@@ -160,6 +181,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
           let mapped = false
           const sdp = (description.sdp || '')
             .split(/\r?\n/)
+            .filter((line) => !remote.dualStack || line !== ipv6Candidate)
             .map((line) => {
               if (/^a=candidate:/i.test(line)) {
                 checkCandidate(line, remote)
@@ -176,6 +198,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
             .join('\r\n')
           if (
             mapped !== !!remote.alias ||
+            sdp.includes(ipv6) ||
             (remote.alias && sdp.includes(remote.alias)) ||
             (local.alias && sdp.includes(local.alias))
           )
@@ -225,6 +248,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
       return {
         room,
         packets,
+        verify,
         connectionState: () => pc.connectionState,
         async received() {
           const stats = await pc.getStats()
@@ -248,8 +272,11 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
             throw Error('Missing host candidates or signed envelope')
           const { sdp } = await verify(packet)
           const candidates = sdp.split(/\r?\n/).filter((line) => line.startsWith('a=candidate:'))
-          if (!!candidates.length !== !!local.alias) throw Error('Unexpected advertised mappings')
-          candidates.forEach((line) => checkCandidate(line, local))
+          if (local.dualStack && (!sawIPv6First || !candidates.includes(ipv6Candidate)))
+            throw Error('Missing early IPv6 mapping in the signed SDP')
+          const v4 = candidates.filter((line) => !local.dualStack || line !== ipv6Candidate)
+          if (!!v4.length !== !!local.alias) throw Error('Missing or unexpected signed IPv4 mapping')
+          v4.forEach((line) => checkCandidate(line, local))
           return packet
         },
         async selected() {
@@ -319,7 +346,7 @@ test('blocked WAN reports both timeouts without exposing addresses and permits a
     expect(await host.evaluate((p) => p.room.state)).toMatchObject({
       phase: 'connected',
       invite: '',
-      issue: { title: '未建立双向 UDP 连接', candidates },
+      issue: { title: '未建立双向 UDP 连接', candidates, advice: expect.stringContaining('由我发起连接') },
     })
     expect(await host.evaluate((p) => p.room.state.members.length)).toBe(1)
     expect(await host.evaluate((p) => p.connectionState())).toBe('closed')
@@ -345,18 +372,25 @@ test('blocked WAN reports both timeouts without exposing addresses and permits a
   }
 })
 
-for (const scenario of ['immediate', 'delayed', 'reverse']) {
-  const bothMapped = scenario !== 'reverse'
+const scenarios = {
+  immediate: 'through two loopback NAT mappings',
+  delayed: 'after a delayed manual answer',
+  peerReflexive: 'with a peer-reflexive host and an inbound guest mapping',
+  dualGuest: 'with an IPv4 host and late IPv4 mapping on a dual-stack guest',
+  dualHost: 'with an IPv4 guest and late IPv4 mapping on a dual-stack host',
+  guestOffer: 'with a dual-stack guest offer and delayed confirmation from the IPv4 host',
+}
+for (const [scenario, description] of Object.entries(scenarios)) {
+  const bothMapped = scenario !== 'peerReflexive'
   test(
-    scenario === 'delayed'
-      ? 'signed WAN chat, Opus and game packets after a delayed manual answer'
-      : bothMapped
-        ? 'signed WAN chat, Opus and game packets through two loopback NAT mappings'
-        : 'signed WAN chat, Opus and game packets with a peer-reflexive host and an inbound guest mapping',
+    'signed WAN invitation, two-way chat, Opus and game packets ' + description,
     async ({ page, launchOptions, baseURL }) => {
       const second = await chromium.launch(launchOptions)
-      const a = await gateway(bothMapped ? '8.8.8.8' : '')
-      const b = await gateway('1.1.1.1', !bothMapped)
+      const a = await gateway(bothMapped ? '8.8.8.8' : '', { dualStack: scenario === 'dualHost' })
+      const b = await gateway('1.1.1.1', {
+        allowInbound: !bothMapped,
+        dualStack: scenario === 'dualGuest' || scenario === 'guestOffer',
+      })
       route(a, b)
       route(b, a)
       try {
@@ -366,24 +400,54 @@ for (const scenario of ['immediate', 'delayed', 'reverse']) {
           p.room.create('WAN', 2, 'access')
           return p.signed(await p.room.offer())
         })
-        const answer = await guest.evaluate(async (p, invite) => {
-          await p.room.join(invite, 'access')
-          return p.signed(p.room.state.answer)
-        }, invite)
+        const hostId = await host.evaluate((p) => p.room.state.me)
         expect(await host.evaluate((p) => p.room.state.inviteStatus)).toBe(bothMapped ? 'public' : 'off')
-        expect(await guest.evaluate((p) => p.room.state.answerStatus)).toBe('public')
-        expect(await guest.evaluate((p) => p.room.state.hostHasPublicCandidate)).toBe(bothMapped)
-        if (bothMapped) await expect.poll(() => a.blocked).toBeGreaterThan(0)
-        else expect(a.internal).toBe(0)
-        if (scenario === 'delayed') {
-          // A real copy/paste delay outlasts Chromium's initial ~15 s of ICE checks.
-          // Page timers cannot fast-forward the browser's native UDP stack.
+        if (scenario === 'guestOffer') {
+          const request = await guest.evaluate(async (p, invite) => {
+            await p.room.join(invite, 'access', true)
+            return p.signed(p.room.state.guestRequest!)
+          }, invite)
+          // The host replaces its original offer socket when answering the guest.
+          a.internal = 0
+          const response = await host.evaluate(async (p, request) => {
+            await p.room.accept(request)
+            return p.signed(p.room.state.hostResponse!)
+          }, request)
+          // Reversing negotiation should reverse who sends the first check.
+          await expect.poll(() => b.blocked).toBeGreaterThan(0)
+          expect(b.opened).toBe(false)
+          // The host now has to survive a manual copy delay as the ICE answerer.
           await wait(17_000)
-          expect(await guest.evaluate((p) => p.room.state.phase)).toBe('waiting')
-          expect(await guest.evaluate((p, original) => p.room.state.answer === original, answer)).toBe(true)
-          expect(a.opened).toBe(false)
+          expect(await host.evaluate((p, code) => p.room.state.hostResponse === code, response)).toBe(true)
+          await guest.evaluate(
+            async (p, { invite, response }) => {
+              const original = await p.verify(invite)
+              const reply = await p.verify(response)
+              if (reply.key !== original.key || reply.from !== original.from || reply.room !== original.room)
+                throw Error('The response must come from the original host and room')
+              await p.room.accept(response)
+            },
+            { invite, response },
+          )
+        } else {
+          const answer = await guest.evaluate(async (p, invite) => {
+            await p.room.join(invite, 'access')
+            return p.signed(p.room.state.answer)
+          }, invite)
+          expect(await guest.evaluate((p) => p.room.state.answerStatus)).toBe('public')
+          expect(await guest.evaluate((p) => p.room.state.hostHasPublicCandidate)).toBe(bothMapped)
+          if (bothMapped) await expect.poll(() => a.blocked).toBeGreaterThan(0)
+          else expect(a.internal).toBe(0)
+          if (scenario === 'delayed') {
+            // A real copy/paste delay outlasts Chromium's initial ~15 s of ICE checks.
+            // Page timers cannot fast-forward the browser's native UDP stack.
+            await wait(17_000)
+            expect(await guest.evaluate((p) => p.room.state.phase)).toBe('waiting')
+            expect(await guest.evaluate((p, original) => p.room.state.answer === original, answer)).toBe(true)
+            expect(a.opened).toBe(false)
+          }
+          await host.evaluate((p, answer) => p.room.accept(answer), answer)
         }
-        await host.evaluate((p, answer) => p.room.accept(answer), answer)
         for (const [peer, local, remote] of [
           [host, a, b],
           [guest, b, a],
@@ -394,6 +458,7 @@ for (const scenario of ['immediate', 'delayed', 'reverse']) {
               { timeout: 10000 },
             )
             .toBe(2)
+          expect(await peer.evaluate((p) => p.room.state.host)).toBe(hostId)
           // Chromium may redact the address of an unsignaled peer-reflexive
           // candidate. The translated port still identifies our exact socket.
           const expected = (nat: NAT) => ({
@@ -409,6 +474,10 @@ for (const scenario of ['immediate', 'delayed', 'reverse']) {
               local: expected(local),
               remote: expected(remote),
             })
+        }
+        if (scenario === 'guestOffer') {
+          expect(await host.evaluate((p) => p.room.state.hostResponse)).toBeFalsy()
+          expect(await guest.evaluate((p) => p.room.state.guestRequest)).toBeFalsy()
         }
         const before = [a.records, b.records]
         await host.evaluate((p) => p.room.send('准备出发'))

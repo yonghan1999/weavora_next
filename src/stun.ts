@@ -190,21 +190,23 @@ export function internetEndpoint(input: string) {
 
 // This app uses direct WebRTC over UDP. A TCP active candidate on port 9
 // can't receive connectivity checks from a remote player.
-function publicCandidate(line: string, mappedOnly = false) {
+function publicCandidate(line: string, mappedOnly = false, family?: 'IPv4' | 'IPv6') {
   if (!line.startsWith('a=candidate:')) return false
   const fields = line.trim().split(/\s+/)
+  const ip = publicIP(fields[4])
   return (
     fields[2]?.toLowerCase() === 'udp' &&
     Number(fields[5]) > 0 &&
     Number(fields[5]) <= 65535 &&
     fields[6] === 'typ' &&
     (fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
-    !!publicIP(fields[4])
+    !!ip &&
+    (!family || family === (ip.includes(':') ? 'IPv6' : 'IPv4'))
   )
 }
 
-export function hasPublicCandidate(sdp: string, mappedOnly = false) {
-  return sdp.split(/\r?\n/).some((line) => publicCandidate(line, mappedOnly))
+export function hasPublicCandidate(sdp: string, mappedOnly = false, family?: 'IPv4' | 'IPv6') {
+  return sdp.split(/\r?\n/).some((line) => publicCandidate(line, mappedOnly, family))
 }
 
 // Only compare mappings from this description. Multiple ports may also be

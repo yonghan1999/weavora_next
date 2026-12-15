@@ -67,6 +67,8 @@ export interface Description {
   room: string
   expires: number
   salt?: string
+  confirmBy?: number // shared copy/paste deadline on the guest's request
+  direction?: 'either' | 'guest' // manual invitation capability or a directed guest offer
 }
 export interface Verified extends Description {
   key: string
@@ -99,6 +101,13 @@ export async function verify(input: string): Promise<Verified> {
     data = JSON.parse(decoder.decode(bytes))
     if (
       (data.type !== 'offer' && data.type !== 'answer') ||
+      (data.direction !== undefined &&
+        (data.type !== 'offer' ||
+          data.salt !== undefined ||
+          data.direction !== (data.to ? 'guest' : 'either'))) ||
+      (data.direction === 'guest'
+        ? !Number.isSafeInteger(data.confirmBy) || data.confirmBy! > data.expires
+        : data.confirmBy !== undefined) ||
       typeof data.sdp !== 'string' ||
       !data.sdp.includes('a=fingerprint:sha-256 ') ||
       !Number.isSafeInteger(data.expires) ||

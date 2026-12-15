@@ -141,14 +141,18 @@ export function Code({ text, label, notice }: { text: string; label: string; not
     </>
   )
 }
-function AnswerTime({ deadline }: { deadline: number }) {
+function AnswerTime({ deadline, label = '应答' }: { deadline: number; label?: string }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
-  return <small>应答窗口剩余 {seconds} 秒。网络映射可能提前失效，请尽快发送。</small>
+  return (
+    <small>
+      {label}窗口剩余 {seconds} 秒。网络映射可能提前失效，请尽快发送。
+    </small>
+  )
 }
 
 export function ConnectionProblem({
@@ -181,31 +185,97 @@ export function ConnectionProblem({
   )
 }
 
+function ConfirmConnection({
+  room,
+  notice,
+  busy,
+  setBusy,
+  close,
+}: {
+  room: RoomEngine
+  notice: Notice
+  busy: boolean
+  setBusy: (value: boolean) => void
+  close?: () => void
+}) {
+  const [code, setCode] = useState('')
+  const guest = !!room.state.guestRequest
+  const disabled = busy || (!guest && !room.state.invite)
+  return (
+    <form
+      className="code row"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (disabled || !code.trim()) return
+        try {
+          setBusy(true)
+          await room.accept(code.trim())
+          if (!room.state.hostResponse) close?.()
+        } catch (e) {
+          notice(err(e))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <Clipboard />
+      <input
+        aria-label={guest ? '房主确认码' : '应答或连接请求'}
+        placeholder={guest ? '在这里粘贴房主确认码' : '在这里粘贴应答'}
+        autoComplete="off"
+        disabled={disabled}
+        maxLength={64000}
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+      />
+      <button className="btn primary" disabled={disabled || !code.trim()}>
+        确认连接
+        {busy && code ? <LoaderCircle className="spin" /> : <ArrowRight />}
+      </button>
+    </form>
+  )
+}
+
 export function Waiting({
+  room,
   s,
   allowLocal,
   close,
   notice,
 }: {
+  room: RoomEngine
   s: RoomState
   allowLocal: boolean
   close: () => void
   notice: Notice
 }) {
+  const [busy, setBusy] = useState(false)
+  const title = s.guestRequest ? '由我发起连接' : s.answer ? '把应答发回给房主' : '正在加入房间'
   return (
-    <Modal title={s.answer ? '把应答发回给房主' : '正在加入房间'} close={close}>
-      {s.answer && (
+    <Modal title={title} close={close}>
+      {s.guestRequest ? (
         <>
-          <p>把应答发给房主，让对方粘贴并点击「确认连接」。请保持此窗口打开。</p>
-          {!allowLocal && !s.hostHasPublicCandidate && (
-            <p>房主没有公网候选，将尝试通过你的公网候选建立连接。</p>
-          )}
-          {!allowLocal && s.answerStatus !== 'public' && (
-            <p>你没有公网候选，将尝试主动连接房主的公网地址。</p>
-          )}
-          <Code text={s.answer} label="应答" notice={notice} />
-          {s.answerDeadline && <AnswerTime deadline={s.answerDeadline} />}
+          <h4>1　把连接请求发给房主</h4>
+          <p>请房主在「邀请队友」的应答框中粘贴请求，点击「确认连接」，再把确认码发回给你。</p>
+          <Code text={s.guestRequest} label="连接请求" notice={notice} />
+          {s.answerDeadline && <AnswerTime label="确认" deadline={s.answerDeadline} />}
+          <h4>2　粘贴房主发回的确认码</h4>
+          <ConfirmConnection room={room} notice={notice} busy={busy} setBusy={setBusy} />
         </>
+      ) : (
+        s.answer && (
+          <>
+            <p>把应答发给房主，让对方粘贴并点击「确认连接」。请保持此窗口打开。</p>
+            {!allowLocal && !s.hostHasPublicCandidate && (
+              <p>房主没有公网候选，将尝试通过你的公网候选建立连接。</p>
+            )}
+            {!allowLocal && s.answerStatus !== 'public' && (
+              <p>你没有公网候选，将尝试主动连接房主的公网地址。</p>
+            )}
+            <Code text={s.answer} label="应答" notice={notice} />
+            {s.answerDeadline && <AnswerTime deadline={s.answerDeadline} />}
+          </>
+        )
       )}
       <p className="row">
         <LoaderCircle className="spin" />
@@ -266,16 +336,20 @@ export function Invite({
   notice: Notice
 }) {
   const s = room.state
-  const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
   const autoAvailable = allowLocal ? !!lan.local : internetEndpoint(server)
   const preferred = autoAvailable && (allowLocal ? broadcast : !s.error)
-  const [tab, setTab] = useState(!s.invite && preferred ? 'auto' : 'manual')
+  const [tab, setTab] = useState(!s.invite && s.hostResponse === undefined && preferred ? 'auto' : 'manual')
   const [target, setTarget] = useState('')
   const reverse = !allowLocal && s.invite && s.inviteStatus !== 'public'
+  const awaitingGuest = useRef(false)
+  useEffect(() => {
+    if (s.hostResponse) awaitingGuest.current = true
+    else if (awaitingGuest.current) close()
+  }, [s.hostResponse])
   async function generate() {
+    awaitingGuest.current = false
     setBusy(true)
-    setAnswer('')
     try {
       await room.offer()
     } catch (e) {
@@ -286,7 +360,7 @@ export function Invite({
   }
   const started = useRef(false)
   useEffect(() => {
-    if (tab === 'manual' && !s.invite && !started.current) {
+    if (tab === 'manual' && !s.invite && s.hostResponse === undefined && !started.current) {
       started.current = true
       generate()
     }
@@ -307,7 +381,27 @@ export function Invite({
       ) : (
         <h3>{allowLocal ? '本地直连' : '跨网邀请'} · 手动交换</h3>
       )}
-      {tab === 'manual' ? (
+      {tab === 'manual' && s.hostResponse === '' ? (
+        <p className="row" aria-live="polite">
+          <LoaderCircle className="spin" />
+          正在生成确认码…
+        </p>
+      ) : tab === 'manual' && s.hostResponse ? (
+        <>
+          <h4>3　把确认码发回给这位队友</h4>
+          <p>请队友粘贴确认码并点击「确认连接」。等待期间可以关闭此窗口，点「邀请队友」可再次查看。</p>
+          <Code text={s.hostResponse} label="确认码" notice={notice} />
+          {s.answerDeadline && <AnswerTime label="确认" deadline={s.answerDeadline} />}
+          <p className="row">
+            <LoaderCircle className="spin" />
+            {s.progress}
+          </p>
+          <button className="link" title="重新生成邀请" disabled={busy} onClick={generate}>
+            <RefreshCw />
+            作废确认码并重新生成邀请
+          </button>
+        </>
+      ) : tab === 'manual' ? (
         <>
           {!allowLocal && s.invite && s.inviteStatus && (
             <div aria-live="polite">
@@ -355,34 +449,15 @@ export function Invite({
             </button>
           )}
           <small>每人一份，10 分钟有效。重新生成会撤销上一份未用邀请。</small>
-          <h4>2　收到应答后请立即粘贴并确认</h4>
-          <div className="code row">
-            <Clipboard />
-            <input
-              placeholder="在这里粘贴应答"
-              maxLength={64000}
-              value={answer}
-              onChange={(e) => setAnswer(e.target.value)}
-            />
-            <button
-              className="btn primary"
-              disabled={busy || !answer.trim() || !s.invite}
-              onClick={async () => {
-                try {
-                  setBusy(true)
-                  await room.accept(answer)
-                  close()
-                } catch (e) {
-                  notice(err(e))
-                } finally {
-                  setBusy(false)
-                }
-              }}
-            >
-              确认连接
-              <ArrowRight />
-            </button>
-          </div>
+          <h4>2　粘贴队友发来的{allowLocal ? '应答' : '应答或连接请求'}并确认</h4>
+          <ConfirmConnection
+            key={s.invite}
+            room={room}
+            notice={notice}
+            busy={busy}
+            setBusy={setBusy}
+            close={close}
+          />
         </>
       ) : autoAvailable && address && credential ? (
         <>
@@ -421,9 +496,10 @@ export function Invite({
       </div>
       <button
         className="link"
+        disabled={busy}
         onClick={() => {
+          awaitingGuest.current = false
           room.revoke()
-          setAnswer('')
           notice('已撤销此前的邀请')
         }}
       >

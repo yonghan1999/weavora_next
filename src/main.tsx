@@ -44,7 +44,9 @@ function App() {
   const [lan, setLan] = useState(emptyLAN),
     [online, network] = useState(navigator.onLine)
   const [joinText, setJoin] = useState(''),
+    [guestFirst, setGuestFirst] = useState(false),
     [password, pwd] = useState('')
+  const manualWAN = !p.lanMode && joinText.trim().startsWith('WV1.')
   const [name, setName] = useState(''),
     [max, setMax] = useState(4),
     [broadcast, publish] = useState(false)
@@ -125,7 +127,7 @@ function App() {
       room.flags({ muted: true, deaf: p.deaf })
       if (host) room.create(name, max, password)
       else
-        void room.join(joinText, password).catch((e) => {
+        void room.join(joinText, password, guestFirst && manualWAN).catch((e) => {
           if (current.current?.room === room) notice(err(e))
         })
       setJoin('')
@@ -271,6 +273,7 @@ function App() {
   }
   function join(text: string) {
     if (text.length > 64000) return notice('邀请过长')
+    setGuestFirst(false)
     setJoin(text)
     open('join')
   }
@@ -512,7 +515,10 @@ function App() {
                     placeholder="邀请、短码或 地址:端口#短码"
                     maxLength={64000}
                     value={joinText}
-                    onChange={(e) => setJoin(e.target.value)}
+                    onChange={(e) => {
+                      setJoin(e.target.value)
+                      setGuestFirst(false)
+                    }}
                   />
                 </label>
                 {joinText.includes('#') && <AddressHint value={joinText} allowLocal={p.lanMode} />}
@@ -520,6 +526,16 @@ function App() {
                   <ScanLine />
                   扫描邀请
                 </button>
+                {manualWAN && (
+                  <>
+                    <Toggle label="由我发起连接" value={guestFirst} onChange={setGuestFirst} />
+                    <small>
+                      自己建房能连、加入却失败时可尝试。房主不变。
+                      <br />
+                      双方需使用 1.0.7 或更高版本，房主需额外发回确认码。
+                    </small>
+                  </>
+                )}
               </>
             )}
             <label className="field">
@@ -563,7 +579,7 @@ function App() {
         </Modal>
       )}
       {session && s && (s.phase === 'joining' || s.phase === 'waiting') && (
-        <Waiting s={s} allowLocal={p.lanMode} close={leave} notice={notice} />
+        <Waiting room={session.room} s={s} allowLocal={p.lanMode} close={leave} notice={notice} />
       )}
       {problem && !panel && (
         <ConnectionProblem
