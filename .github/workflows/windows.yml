@@ -47,6 +47,21 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: go test ./...
+      - name: Build standalone game UDP check
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Path release/udpcheck -Force
+          go build -trimpath -ldflags="-s -w" -o "$out/Weavora-UDP-Check.exe" ./cmd/udpcheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item cmd/udpcheck/README.txt $out
+          Copy-Item (Join-Path (go env GOROOT) 'LICENSE') "$out/Go-LICENSE.txt"
+          $hash = (Get-FileHash "$out/Weavora-UDP-Check.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Weavora-UDP-Check.exe" | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Weavora-UDP-Check-Windows-x64
+          path: release/udpcheck/
+          if-no-files-found: error
       - name: Locate NSIS
         shell: pwsh
         run: |
