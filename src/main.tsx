@@ -24,7 +24,8 @@ import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
 import { InternetPanel } from './InternetPanel'
 import { defaultStun, servers, diagnose, endpointScope } from './stun'
-import { Invite, Scan, Waiting, AddressHint } from './invitations'
+import type { ConnectionIssue } from './contract'
+import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
 import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
@@ -37,6 +38,7 @@ function App() {
     [first, setFirst] = useState(!p.name)
   const [panel, open] = useState<Panel>(''),
     [page, tab] = useState(0)
+  const [problem, setProblem] = useState<ConnectionIssue>()
   const [toast, setToast] = useState(''),
     timer = useRef<number>(0)
   const [lan, setLan] = useState(emptyLAN),
@@ -87,6 +89,7 @@ function App() {
   function leave() {
     const old = current.current
     current.current = null
+    setProblem(undefined)
     game.current?.close()
     game.current = null
     busy(false)
@@ -135,10 +138,12 @@ function App() {
   }
   useEffect(() => {
     if (s?.phase === 'closed') {
-      if (s.error) notice(s.error)
+      if (s.error && !s.issue) notice(s.error)
       leave()
     }
-  }, [s?.phase])
+    // Keep failed connection details visible even after the guest room is gone.
+    if (s?.issue) setProblem(s.issue)
+  }, [s?.phase, s?.issue])
   useEffect(() => {
     if (inside) void session.voice.open()
   }, [inside])
@@ -559,6 +564,22 @@ function App() {
       )}
       {session && s && (s.phase === 'joining' || s.phase === 'waiting') && (
         <Waiting s={s} allowLocal={p.lanMode} close={leave} notice={notice} />
+      )}
+      {problem && !panel && (
+        <ConnectionProblem
+          issue={problem}
+          host={!!inside}
+          close={() => setProblem(undefined)}
+          settings={() => {
+            setProblem(undefined)
+            setting(2)
+          }}
+          retry={() => {
+            setProblem(undefined)
+            if (inside) open('invite')
+            else join('')
+          }}
+        />
       )}
       {panel === 'invite' && session && (
         <Invite

@@ -9,7 +9,7 @@ import {
   ScanLine,
   ShieldCheck,
 } from 'lucide-react'
-import type { InviteStatus, RoomEngine, RoomState } from './contract'
+import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
 import { Modal, type Notice, CopyButton, err } from './shared'
@@ -141,6 +141,46 @@ export function Code({ text, label, notice }: { text: string; label: string; not
     </>
   )
 }
+function AnswerTime({ deadline }: { deadline: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
+  return <small>应答窗口剩余 {seconds} 秒。网络映射可能提前失效，请尽快发送。</small>
+}
+
+export function ConnectionProblem({
+  issue,
+  host,
+  close,
+  settings,
+  retry,
+}: {
+  issue: ConnectionIssue
+  host: boolean
+  close: () => void
+  settings: () => void
+  retry: () => void
+}) {
+  return (
+    <Modal title={issue.title} close={close}>
+      <h4>本次交换的公网候选</h4>
+      <p>{issue.candidates}</p>
+      <p>{issue.advice}</p>
+      <div className="row actions">
+        <button className="link" onClick={settings}>
+          网络设置
+        </button>
+        <button className="btn primary" onClick={retry}>
+          <RefreshCw /> {host ? '重新邀请' : '粘贴新邀请'}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
 export function Waiting({
   s,
   allowLocal,
@@ -156,7 +196,7 @@ export function Waiting({
     <Modal title={s.answer ? '把应答发回给房主' : '正在加入房间'} close={close}>
       {s.answer && (
         <>
-          <p>请尽快把应答发给房主，并保持此窗口打开。房主确认后双方会尝试直连。</p>
+          <p>把应答发给房主，让对方粘贴并点击「确认连接」。请保持此窗口打开。</p>
           {!allowLocal && !s.hostHasPublicCandidate && (
             <p>房主没有公网候选，将尝试通过你的公网候选建立连接。</p>
           )}
@@ -164,11 +204,12 @@ export function Waiting({
             <p>你没有公网候选，将尝试主动连接房主的公网地址。</p>
           )}
           <Code text={s.answer} label="应答" notice={notice} />
+          {s.answerDeadline && <AnswerTime deadline={s.answerDeadline} />}
         </>
       )}
       <p className="row">
         <LoaderCircle className="spin" />
-        {s.error || (s.answer ? '等待房主确认…' : s.progress)}
+        {s.error || s.progress}
       </p>
       <button className="btn full" onClick={close}>
         取消加入
@@ -314,7 +355,7 @@ export function Invite({
             </button>
           )}
           <small>每人一份，10 分钟有效。重新生成会撤销上一份未用邀请。</small>
-          <h4>2　粘贴好友发回的应答</h4>
+          <h4>2　收到应答后请立即粘贴并确认</h4>
           <div className="code row">
             <Clipboard />
             <input

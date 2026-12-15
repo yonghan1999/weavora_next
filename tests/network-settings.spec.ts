@@ -357,3 +357,64 @@ test('automatic internet invitations use the configured WSS address and never fa
   await click('手动交换')
   await expect(invite).toHaveValue(/^WV1\./)
 })
+
+test('manual timeouts show a persistent private diagnosis and a new invite action on both sides', async ({
+  page,
+  context,
+}) => {
+  // The genuine NAT tests cover routing. Keep synthetic public addresses
+  // out of the native ICE agent here to simulate an unreachable endpoint.
+  const guest = await context.newPage()
+  for (const client of [page, guest]) {
+    await client.clock.install()
+    await client.addInitScript(() => {
+      localStorage.setItem('weavora', JSON.stringify({ name: '测试', stunDisabled: true }))
+      window.RTCPeerConnection = class extends RTCPeerConnection {
+        get localDescription() {
+          const desc = super.localDescription
+          if (!desc) return null
+          const sdp = desc.sdp.replace(
+            /^a=candidate:.*$/gm,
+            'a=candidate:1 1 udp 1234 8.8.4.4 51111 typ srflx\r\na=candidate:2 1 udp 1233 8.8.4.4 52222 typ srflx',
+          )
+          return new RTCSessionDescription({ type: desc.type, sdp })
+        }
+        async setRemoteDescription(desc: RTCSessionDescriptionInit) {
+          const sdp = desc
+            .sdp!.split('\r\n')
+            .filter((line) => !line.startsWith('a=candidate:'))
+            .join('\r\n')
+          if (sdp.includes('8.8.4.4')) throw Error('Unexpected public transport')
+          return super.setRemoteDescription({ type: desc.type, sdp })
+        }
+      }
+    })
+    await client.goto('/')
+  }
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('创建房间')
+  await click('创建并进入')
+  await click('邀请队友')
+  const offer = page.getByLabel('邀请', { exact: true })
+  const invite = await offer.inputValue({ timeout: 7000 })
+  await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+  await guest.getByRole('button', { name: '加入', exact: true }).click()
+  await guest.getByRole('button', { name: '确认加入' }).click()
+  const answer = await guest.getByLabel('应答', { exact: true }).inputValue({ timeout: 7000 })
+  await expect(guest.getByText(/应答窗口剩余/)).toBeVisible()
+  await page.getByPlaceholder('在这里粘贴应答').fill(answer)
+  await click('确认连接')
+  await expect(page.getByText('正在与好友直连…')).toBeVisible()
+  await page.clock.fastForward(30_000)
+  await guest.clock.fastForward(95_000)
+  for (const client of [page, guest]) {
+    const dialog = client.getByRole('dialog')
+    await expect(dialog).toContainText('多个映射端口')
+    await expect(dialog).not.toContainText(/8\.8\.4\.4|51111|52222|WV1\./)
+  }
+  await click('重新邀请')
+  await expect(offer).toHaveValue(/^WV1\./)
+  expect(await offer.inputValue()).not.toBe(invite)
+  await guest.getByRole('button', { name: '粘贴新邀请' }).click()
+  await expect(guest.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue('')
+})

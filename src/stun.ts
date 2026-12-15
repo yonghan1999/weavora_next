@@ -207,6 +207,26 @@ export function hasPublicCandidate(sdp: string, mappedOnly = false) {
   return sdp.split(/\r?\n/).some((line) => publicCandidate(line, mappedOnly))
 }
 
+// Only compare mappings from this description. Multiple ports may also be
+// caused by multiple network interfaces, so they cannot prove a NAT type.
+export function candidateSummary(sdp: string) {
+  const families = new Set<string>()
+  const ports = new Map<string, number>()
+  let multiplePorts = false
+  for (const line of sdp.split(/\r?\n/)) {
+    if (!publicCandidate(line)) continue
+    const fields = line.trim().split(/\s+/)
+    const ip = publicIP(fields[4])!
+    const ipv6 = ip.includes(':')
+    families.add(ipv6 ? 'IPv6' : 'IPv4')
+    if (ipv6 || fields[7] !== 'srflx') continue
+    const port = Number(fields[5])
+    if (ports.has(ip) && ports.get(ip) !== port) multiplePorts = true
+    ports.set(ip, port)
+  }
+  return { families: [...families].sort(), multiplePorts }
+}
+
 // Only filter the exchanged description. The live ICE agent must retain
 // its own local sockets and credentials to send checks through the NAT.
 export function internetSDP(sdp: string) {

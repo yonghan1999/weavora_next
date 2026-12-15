@@ -1,6 +1,35 @@
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { expect, test, type Page } from '@playwright/test'
+import { candidateSummary } from '../src/stun'
+
+test('candidate summary compares mapped ports for a single public IPv4 address only', () => {
+  const mapped = (ip: string, port: number) =>
+    'a=candidate:1 1 udp 123 ' + ip + ' ' + port + ' typ srflx raddr 0.0.0.0 rport 0'
+  const hidden = [
+    'a=candidate:2 1 udp 123 device.local 9001 typ host',
+    'a=candidate:3 1 tcp 123 8.8.8.8 9 typ host tcptype active',
+    mapped('192.168.0.1', 9002),
+    mapped('100.64.0.1', 9003),
+    mapped('100.64.0.1', 9004),
+    mapped('8.8.8.8', 0),
+  ].join('\r\n')
+  expect(candidateSummary(hidden)).toEqual({ families: [], multiplePorts: false })
+  const both = [
+    hidden,
+    mapped('2400:3200::1', 9005),
+    mapped('2400:3200::1', 9006),
+    'a=candidate:4 1 udp 123 8.8.8.8 9007 typ host',
+    mapped('8.8.8.8', 9008),
+    mapped('8.8.8.8', 9008),
+    mapped('1.1.1.1', 9009),
+  ].join('\n')
+  expect(candidateSummary(both)).toEqual({ families: ['IPv4', 'IPv6'], multiplePorts: false })
+  expect(candidateSummary(both + '\n' + mapped('8.8.8.8', 9010))).toEqual({
+    families: ['IPv4', 'IPv6'],
+    multiplePorts: true,
+  })
+})
 
 // Return a single RFC 8489 XOR-MAPPED-ADDRESS for loopback Binding requests.
 // The supplied address is fixture data only. Offers with synthetic mappings

@@ -1,14 +1,16 @@
-import type { Flags, Member, Network, Profile, RoomEngine, RoomState } from './contract'
+import type { ConnectionIssue, Flags, Member, Network, Profile, RoomEngine, RoomState } from './contract'
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
 import { Link } from './rtcLink'
-import { hasPublicCandidate, internetEndpoint, internetSDP } from './stun'
+import { explainFailure } from './rtcFailure'
+import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
 export { deviceId } from './rtcIdentity'
 
 type Route = 'code' | 'lanCode'
 type Invitation = { url: string; code: string }
 const defaultFlags = { muted: true, deaf: false, game: false }
-const failed = '无法建立 P2P 直连。请双方检测公网地址，确认网络允许 UDP，或换用支持 IPv6 的网络后重新邀请。'
+const failed = 'WebRTC 协商失败，请双方使用最新版本，重新交换邀请和应答。'
+const manualWaitMs = 90_000
 const noRoute = '双方都没有可用的公网候选地址。请双方检测 STUN 节点或换用支持 IPv6 的网络，再重新交换邀请。'
 function profile(input: Profile): Profile {
   const name = typeof input?.name === 'string' && input.name.trim()
@@ -184,7 +186,13 @@ export class Room implements RoomEngine {
     try {
       const invite = await this.description(link)
       if (link.closed) throw Error('邀请已取消')
-      this.update({ invite, inviteStatus: link.inviteStatus, expires: link.expires, error: '' })
+      this.update({
+        invite,
+        inviteStatus: link.inviteStatus,
+        expires: link.expires,
+        error: '',
+        issue: undefined,
+      })
       return invite
     } catch (e) {
       this.discard(link)
@@ -211,7 +219,7 @@ export class Room implements RoomEngine {
         const parsed = await verify(invite)
         const answer = await this.reply(parsed)
         if (!this.done)
-          this.update({ phase: 'waiting', answer, expires: parsed.expires, progress: '请将应答发给房主' })
+          this.update({ phase: 'waiting', answer, expires: parsed.expires, progress: '等待房主确认…' })
       } else {
         this.route = direct(invite, this.options.server)
         if (!this.options.allowLocal && !internetEndpoint(this.route.url))
@@ -232,10 +240,18 @@ export class Room implements RoomEngine {
   private async description(link: Link, offer?: Verified, salt?: string) {
     const remote = offer && this.exchanged(offer.sdp)
     const sdp = this.exchanged(await link.describe(remote))
-    if (remote && !this.options.allowLocal && !hasPublicCandidate(remote) && !hasPublicCandidate(sdp))
+    if (
+      remote &&
+      !this.options.allowLocal &&
+      !link.remoteCandidates.families.length &&
+      !link.localCandidates.families.length
+    )
       throw Error(noRoute)
     if (offer && !offer.to && !this.route)
-      this.update({ answerStatus: link.inviteStatus, hostHasPublicCandidate: hasPublicCandidate(offer.sdp) })
+      this.update({
+        answerStatus: link.inviteStatus,
+        hostHasPublicCandidate: !!link.remoteCandidates.families.length,
+      })
     return sign({
       type: offer ? 'answer' : 'offer',
       sdp,
@@ -264,7 +280,14 @@ export class Room implements RoomEngine {
     link.key = offer.key
     link.expires = offer.expires
     link.timeout(route ? 30_000 : offer.expires - Date.now(), () => this.failed(link))
-    return this.description(link, offer)
+    const answer = await this.description(link, offer)
+    if (!route && !this.options.allowLocal && !link.closed) {
+      // Start the manual copy/paste budget after gathering STUN candidates.
+      const answerDeadline = Math.min(offer.expires, Date.now() + manualWaitMs)
+      link.timeout(answerDeadline - Date.now(), () => this.failed(link))
+      this.update({ answerDeadline })
+    }
+    return answer
   }
   private async acceptFor(link: Link, answer: Verified) {
     if (
@@ -282,7 +305,12 @@ export class Room implements RoomEngine {
       throw Error('应答不属于当前邀请')
     if (this.banned.has(answer.key)) throw Error('对方已被移出房间')
     const sdp = this.exchanged(answer.sdp)
-    if (!this.options.allowLocal && link.inviteStatus !== 'public' && !hasPublicCandidate(sdp)) {
+    link.remoteCandidates = candidateSummary(sdp)
+    if (
+      !this.options.allowLocal &&
+      link.inviteStatus !== 'public' &&
+      !link.remoteCandidates.families.length
+    ) {
       this.discard(link)
       throw Error(noRoute)
     }
@@ -305,10 +333,13 @@ export class Room implements RoomEngine {
     const dc = link.control
     dc.onopen = () => {
       if (link.closed) return
+      link.channelOpened = true
       if (peer === this.state.host) {
         this.guest?.stop()
-        link.send({ type: 'hello', user: this.me, password: this.password })
-        this.update({ progress: '正在等待房主验证…' })
+        clearTimeout(this.joinTimer)
+        if (!link.send({ type: 'hello', user: this.me, password: this.password })) return this.failed(link)
+        link.timeout(15_000, () => this.failed(link))
+        this.update({ progress: '正在等待房主验证…', answer: '', answerDeadline: undefined })
       } else if (this.state.phase === 'connected' && !this.hosting && peer && this.keys.has(peer))
         this.enable(link)
     }
@@ -353,12 +384,29 @@ export class Room implements RoomEngine {
     link.pc.onconnectionstatechange = () => {
       if (link.closed) return
       const status = link.pc.connectionState
+      // Chromium may stop outbound checks after ~15 s, before the host has
+      // pasted the answer. A late authenticated inbound check can still revive
+      // this exact ICE transport. Do not destroy its socket or credentials.
+      if (
+        status === 'failed' &&
+        this.state.phase === 'waiting' &&
+        this.state.answerDeadline &&
+        Date.now() < this.state.answerDeadline &&
+        peer === this.state.host &&
+        link.localCandidates.families.length &&
+        link.waitingForIce
+      ) {
+        this.update({ progress: '仍在等待房主确认。如果房主已提示连接失败，请重新交换邀请。' })
+        return
+      }
       if (status === 'failed' || status === 'closed') this.failed(link)
       else if (link.active && status === 'disconnected') {
         this.edit(link.peer, { status: 'reconnecting', ping: undefined })
         if (link.peer === this.state.host) this.suspendMesh()
         else if (this.hosting) this.syncRoster()
         link.timeout(12000, () => this.failed(link))
+      } else if (!link.active && status === 'connected') {
+        link.iceConnected = true
       } else if (link.active && status === 'connected') {
         link.clearTimeout()
         this.edit(link.peer, { status: 'connected' })
@@ -466,6 +514,7 @@ export class Room implements RoomEngine {
     this.update({
       members: existing ? members.map((m) => (m.id === id ? guest : m)) : [...members, guest],
       progress: '',
+      ...(this.state.issue && { issue: undefined, error: '' }),
     })
     if (
       !link.send({
@@ -697,7 +746,13 @@ export class Room implements RoomEngine {
     const route = this.route
     this.guest?.stop()
     clearTimeout(this.joinTimer)
-    this.joinTimer = window.setTimeout(() => this.close(this.state.error || failed), 35_000)
+    const waitForOffer = () => {
+      this.joinTimer = window.setTimeout(
+        () => this.close(this.state.error || '未收到房主的邀请，请检查短码和房主在线状态。'),
+        35_000,
+      )
+    }
+    waitForOffer()
     this.update({ progress: '正在寻找房间…' })
     let attempt = 0,
       replying = false
@@ -711,9 +766,12 @@ export class Room implements RoomEngine {
         const current = ++attempt
         void verify(text)
           .then(async (offer) => {
-            if (current !== attempt) return
+            if (current !== attempt || this.guest !== signal) return
+            // From here the peer link owns the ICE and admission deadlines.
+            clearTimeout(this.joinTimer)
+            this.joinTimer = undefined
             const answer = await this.reply(offer, route)
-            if (current === attempt) await signal.send(id, answer)
+            if (current === attempt && this.guest === signal) await signal.send(id, answer)
           })
           .catch((e) => {
             if (this.guest === signal && current === attempt) this.close(reason(e))
@@ -723,6 +781,7 @@ export class Room implements RoomEngine {
         attempt++
         replying = false
         for (const link of this.pending) if (link.peer === this.state.host) this.discard(link)
+        if (this.joinTimer === undefined) waitForOffer()
         this.update({ error, progress: '正在重试…' })
       },
     }))
@@ -731,12 +790,20 @@ export class Room implements RoomEngine {
   private failed(link: Link) {
     if (link.closed || this.done) return
     const id = link.peer
+    const issue =
+      !link.active &&
+      link.inviteStatus &&
+      !this.options.allowLocal &&
+      (id === this.state.host || (this.hosting && !!id))
+        ? explainFailure(link, this.hosting, !this.route && !this.hosting)
+        : undefined
     this.discard(link)
     if (id === this.state.host) {
       if (link.active && this.route) {
         this.suspendMesh()
         this.connect()
-      } else this.close(link.active ? '与房主的直连已中断，请向房主索取新邀请' : failed)
+      } else
+        this.close(link.active ? '与房主的直连已中断，请向房主索取新邀请' : (issue?.title ?? failed), issue)
     } else if (this.hosting) {
       if (link.active && !this.source.has(link)) this.remove(id)
       else if (link.active) {
@@ -746,7 +813,12 @@ export class Room implements RoomEngine {
           id,
           window.setTimeout(() => this.remove(id), 40000),
         )
-      } else this.update({ progress: '', error: failed })
+      } else
+        this.update({
+          progress: '',
+          error: issue?.title ?? failed,
+          issue: this.source.has(link) ? undefined : issue,
+        })
     } else if (this.keys.has(id)) {
       this.edit(id, { status: 'reconnecting', ping: undefined })
       if (id > this.state.me)
@@ -836,7 +908,7 @@ export class Room implements RoomEngine {
     this.broadcast({ type: 'bye' })
     this.close('')
   }
-  private close(error: string) {
+  private close(error: string, issue?: ConnectionIssue) {
     if (this.done) return
     this.guest?.stop()
     this.route = undefined
@@ -853,6 +925,6 @@ export class Room implements RoomEngine {
     this.lost.clear()
     this.banned.clear()
     this.password = ''
-    this.update({ ...initial(), phase: 'closed', error })
+    this.update({ ...initial(), phase: 'closed', error, issue, answerDeadline: undefined })
   }
 }

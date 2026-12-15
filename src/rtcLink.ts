@@ -1,6 +1,6 @@
 import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
-import { gatheringMs, rankedServers, hasPublicCandidate } from './stun'
+import { gatheringMs, rankedServers, hasPublicCandidate, candidateSummary } from './stun'
 
 function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean) {
   if (signal.aborted || pc.iceGatheringState === 'complete') return
@@ -39,6 +39,10 @@ export class Link {
   key = ''
   expires = Date.now() + 600_000
   inviteStatus?: InviteStatus
+  localCandidates = candidateSummary('')
+  remoteCandidates = candidateSummary('')
+  iceConnected = false
+  channelOpened = false
   private readonly useStun: boolean
   active = false
   closed = false
@@ -61,6 +65,9 @@ export class Link {
       throw Error('无法初始化 WebRTC，请检查 STUN 设置或更新 WebView2')
     }
 
+    this.pc.oniceconnectionstatechange = () => {
+      if (['connected', 'completed'].includes(this.pc.iceConnectionState)) this.iceConnected = true
+    }
     this.control = this.pc.createDataChannel('room', { negotiated: true, id: 0 })
     this.game = this.pc.createDataChannel('ip', {
       negotiated: true,
@@ -69,6 +76,15 @@ export class Link {
       maxRetransmits: 0,
     })
     this.game.binaryType = 'arraybuffer'
+  }
+
+  get waitingForIce() {
+    return (
+      !this.iceConnected &&
+      !this.channelOpened &&
+      this.control.readyState === 'connecting' &&
+      (this.pc.sctp?.transport?.state ?? 'new') === 'new'
+    )
   }
 
   clearTimeout() {
@@ -81,7 +97,10 @@ export class Link {
 
   async describe(offer?: string) {
     const pc = this.pc
-    if (offer) await pc.setRemoteDescription({ type: 'offer', sdp: offer })
+    if (offer) {
+      this.remoteCandidates = candidateSummary(offer)
+      await pc.setRemoteDescription({ type: 'offer', sdp: offer })
+    }
     // Reuse the transceiver created by a remote offer. Adding a second
     // one leaves the answerer's microphone on an unnegotiated media section.
     this.audio = offer
@@ -107,7 +126,8 @@ export class Link {
     if (this.closed) throw Error('连接已取消')
     const sdp = pc.localDescription!.sdp
     if (!sdp.includes('a=candidate:')) throw Error('未检测到可用网络，请检查网卡及网络权限')
-    if (hasPublicCandidate(sdp)) this.inviteStatus = 'public'
+    this.localCandidates = candidateSummary(sdp)
+    if (this.localCandidates.families.length) this.inviteStatus = 'public'
     else if (!this.useStun) this.inviteStatus = 'off'
     else if (/^a=candidate:.* typ srflx\b/m.test(sdp)) this.inviteStatus = 'private'
     else if (pc.iceGatheringState !== 'complete') this.inviteStatus = 'timeout'

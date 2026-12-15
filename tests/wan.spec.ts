@@ -1,5 +1,6 @@
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
+import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, expect, test, type Page } from '@playwright/test'
 
 const loopback = '127.0.0.1'
@@ -224,6 +225,7 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
       return {
         room,
         packets,
+        connectionState: () => pc.connectionState,
         async received() {
           const stats = await pc.getStats()
           const rows = [...stats.values()]
@@ -278,11 +280,79 @@ async function peer(page: Page, name: string, local: NAT, remote: NAT) {
   )
 }
 
-for (const bothMapped of [true, false]) {
+test('blocked WAN reports both timeouts without exposing addresses and permits a fresh invite', async ({
+  page,
+  launchOptions,
+  baseURL,
+}) => {
+  const second = await chromium.launch(launchOptions)
+  const a = await gateway('8.8.8.8')
+  const b = await gateway('1.1.1.1')
+  // STUN still works, but neither gateway forwards checks to its internal socket.
+  for (const [from, to] of [
+    [a, b],
+    [b, a],
+  ]) {
+    to.external.on('message', (_, sender) => {
+      if (sender.address === loopback && sender.port === from.internal) to.blocked++
+    })
+  }
+  try {
+    const other = await second.newPage({ baseURL })
+    // Only advance the application deadlines on these two pages. Chromium
+    // gathers candidates and sends checks over actual loopback UDP sockets.
+    await Promise.all([page.clock.install(), other.clock.install()])
+    const host = await peer(page, 'Host', a, b)
+    const guest = await peer(other, 'Guest', b, a)
+    const invite = await host.evaluate(async (p) => {
+      p.room.create('WAN', 2)
+      return p.signed(await p.room.offer())
+    })
+    const answer = await guest.evaluate(async (p, invite) => {
+      await p.room.join(invite)
+      return p.signed(p.room.state.answer)
+    }, invite)
+    await host.evaluate((p, answer) => p.room.accept(answer), answer)
+    await expect.poll(() => Math.min(a.blocked, b.blocked)).toBeGreaterThan(0)
+    const candidates = '房主　IPv4　·　队友　IPv4'
+    await page.clock.fastForward(25_100)
+    expect(await host.evaluate((p) => p.room.state)).toMatchObject({
+      phase: 'connected',
+      invite: '',
+      issue: { title: '未建立双向 UDP 连接', candidates },
+    })
+    expect(await host.evaluate((p) => p.room.state.members.length)).toBe(1)
+    expect(await host.evaluate((p) => p.connectionState())).toBe('closed')
+    expect(await guest.evaluate((p) => p.room.state.phase)).toBe('waiting')
+    await other.clock.fastForward(90_100)
+    expect(await guest.evaluate((p) => p.room.state)).toMatchObject({
+      phase: 'closed',
+      answer: '',
+      issue: { title: '等待房主直连超时', candidates },
+    })
+    expect(await guest.evaluate((p) => p.connectionState())).toBe('closed')
+
+    // Allow the test STUN mapping to bind to a fresh host socket.
+    a.internal = 0
+    const replacement = await host.evaluate(async (p) => p.signed(await p.room.offer()))
+    expect(replacement).not.toBe(invite)
+    expect(await host.evaluate((p) => p.room.state.issue)).toBeUndefined()
+    await Promise.all([host.evaluate((p) => p.close()), guest.evaluate((p) => p.close())])
+  } finally {
+    await second.close()
+    a.close()
+    b.close()
+  }
+})
+
+for (const scenario of ['immediate', 'delayed', 'reverse']) {
+  const bothMapped = scenario !== 'reverse'
   test(
-    bothMapped
-      ? 'signed WAN chat, Opus and game packets through two loopback NAT mappings'
-      : 'signed WAN chat, Opus and game packets with a peer-reflexive host and an inbound guest mapping',
+    scenario === 'delayed'
+      ? 'signed WAN chat, Opus and game packets after a delayed manual answer'
+      : bothMapped
+        ? 'signed WAN chat, Opus and game packets through two loopback NAT mappings'
+        : 'signed WAN chat, Opus and game packets with a peer-reflexive host and an inbound guest mapping',
     async ({ page, launchOptions, baseURL }) => {
       const second = await chromium.launch(launchOptions)
       const a = await gateway(bothMapped ? '8.8.8.8' : '')
@@ -305,6 +375,14 @@ for (const bothMapped of [true, false]) {
         expect(await guest.evaluate((p) => p.room.state.hostHasPublicCandidate)).toBe(bothMapped)
         if (bothMapped) await expect.poll(() => a.blocked).toBeGreaterThan(0)
         else expect(a.internal).toBe(0)
+        if (scenario === 'delayed') {
+          // A real copy/paste delay outlasts Chromium's initial ~15 s of ICE checks.
+          // Page timers cannot fast-forward the browser's native UDP stack.
+          await wait(17_000)
+          expect(await guest.evaluate((p) => p.room.state.phase)).toBe('waiting')
+          expect(await guest.evaluate((p, original) => p.room.state.answer === original, answer)).toBe(true)
+          expect(a.opened).toBe(false)
+        }
         await host.evaluate((p, answer) => p.room.accept(answer), answer)
         for (const [peer, local, remote] of [
           [host, a, b],

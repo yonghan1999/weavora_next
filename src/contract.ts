@@ -22,6 +22,11 @@ export interface Message extends Profile {
   text: string
 }
 export type InviteStatus = 'off' | 'public' | 'private' | 'timeout' | 'unreachable' | 'no-mapping'
+export interface ConnectionIssue {
+  title: string
+  candidates: string
+  advice: string
+}
 export interface RoomState {
   phase: 'idle' | 'joining' | 'waiting' | 'connected' | 'reconnecting' | 'closed'
   name: string
@@ -36,6 +41,8 @@ export interface RoomState {
   invite: string // host manual offer
   inviteStatus?: InviteStatus // ICE result for the current signed offer only
   answerStatus?: InviteStatus
+  answerDeadline?: number // ends the initial manual check, separate from the invitation lifetime
+  issue?: ConnectionIssue
   hostHasPublicCandidate?: boolean
   answer: string // guest manual reply; phase waiting
   expires: number // manual invite expiry unix ms
