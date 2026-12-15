@@ -27,4 +27,9 @@ foreach ($file in (Get-ChildItem release/app -File)) {
 if ((Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru).ExitCode -ne 0) {
     throw 'Silent uninstall failed'
 }
+# NSIS may finish cleanup in a second process launched from the temp directory.
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+while (((Test-Path $dir) -or (Test-Path $reg)) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+}
 if ((Test-Path $dir) -or (Test-Path $reg)) { throw 'Uninstall left files or registry keys' }

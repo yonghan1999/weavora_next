@@ -99,12 +99,27 @@ run('go', [
   ...(process.env.WINTUN_ZIP ? [process.env.WINTUN_ZIP] : []),
 ])
 if (windows) {
-  run('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
-    "if ((Get-AuthenticodeSignature 'release/app/wintun.dll').Status -ne 'Valid') { throw 'Invalid Wintun Authenticode signature' }",
-  ])
+  // GitHub's pwsh runner exports its module search path. Windows PowerShell
+  // 5.1 cannot load the PowerShell 7 security module from that path.
+  const shell = process.env.GITHUB_ACTIONS === 'true' ? 'pwsh.exe' : 'powershell.exe'
+  const env = { ...process.env }
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() === 'psmodulepath') delete env[name]
+  }
+  run(
+    shell,
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `$ErrorActionPreference = 'Stop'
+     Import-Module Microsoft.PowerShell.Security
+     $sig = Get-AuthenticodeSignature -LiteralPath 'release/app/wintun.dll'
+     if ($sig.Status -ne 'Valid') { throw "Invalid Wintun signature: $($sig.Status) $($sig.StatusMessage)" }
+     Write-Host "Wintun signature verified: $($sig.SignerCertificate.Subject)"`,
+    ],
+    env,
+  )
 }
 for (const file of docs) copyFileSync(file, join(app, file))
 notices()
