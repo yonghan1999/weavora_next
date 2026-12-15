@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { RoomEngine, RoomState } from './contract'
 import { type LAN } from './platform'
+import { endpointScope } from './stun'
 import { Modal, type Notice, CopyButton, err } from './shared'
 
 export function Scan({
@@ -159,25 +160,49 @@ export function Waiting({ s, close, notice }: { s: RoomState; close: () => void;
     </Modal>
   )
 }
+export function AddressHint({ value }: { value: string }) {
+  const scope = endpointScope(value)
+  if (scope === 'local')
+    return <p className="diagnostic-error">这是本机回环地址，其他电脑无法使用。请改用手动交换。</p>
+  if (scope === 'private')
+    return (
+      <p className="diagnostic-error">
+        这是内网地址，仅适用于同一局域网或互通的专网。跨网请用「手动交换」或双方能访问的信令服务。
+      </p>
+    )
+  if (scope === 'public')
+    return <p>该地址使用公网 IP，队友仍需能访问此 TCP 端口。若连接失败，请改用手动交换。</p>
+  if (scope === 'domain') return <p>队友需要能访问信令服务。语音、消息和游戏数据仍由成员直连传输。</p>
+  return null
+}
+
 export function Invite({
   room,
   lan,
   server,
+  broadcast,
   close,
   notice,
 }: {
   room: RoomEngine
   lan: LAN
   server: string
+  broadcast: boolean
   close: () => void
   notice: Notice
 }) {
   const s = room.state
   const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
-  const [target, setTarget] = useState('')
-  const route = s.code ? server : lan.addresses[0]
-  const [tab, setTab] = useState(route && (s.code || s.lanCode) && !s.invite ? 'auto' : 'manual')
+  // A private listener is only a useful default for a room explicitly
+  // advertised on the LAN. Never swap a lost WSS route for a LAN credential.
+  const route = s.code ? server : s.lanCode ? lan.addresses[0] : ''
+  const [target, setTarget] = useState(route || '')
+  const preferred = s.code ? ['domain', 'public'].includes(endpointScope(server) ?? '') : broadcast
+  const [tab, setTab] = useState(!s.invite && route && preferred ? 'auto' : 'manual')
+  useEffect(() => {
+    if (tab === 'auto' && !target && route) setTarget(route)
+  }, [tab, target, route])
   async function generate() {
     setBusy(true)
     try {
@@ -195,8 +220,8 @@ export function Invite({
       generate()
     }
   }, [tab])
-  const address =
-    (target === server && s.code) || (s.lanCode && lan.addresses.includes(target)) ? target : route
+  const address = target || route
+  const credential = address === server ? s.code : address && lan.addresses.includes(address) ? s.lanCode : ''
   return (
     <Modal title="邀请队友" close={close}>
       <div className="tabs">
@@ -209,6 +234,14 @@ export function Invite({
       </div>
       {tab === 'manual' ? (
         <>
+          {s.invite &&
+            (s.publicCandidate ? (
+              <p>邀请已包含公网候选地址。双方交换后会尝试直连，严格 NAT 仍可能阻止连接。</p>
+            ) : (
+              <p className="diagnostic-error">
+                本次邀请没有公网候选地址，跨网可能失败。请双方在网络设置中添加并保存 STUN 节点，再重新建房。
+              </p>
+            ))}
           <h4>
             1　将邀请发给一位好友{' '}
             <button className="icon" disabled={busy} title="重新生成邀请" onClick={generate}>
@@ -259,21 +292,22 @@ export function Invite({
             </button>
           </div>
         </>
-      ) : address && (s.lanCode || s.code) ? (
+      ) : address && credential ? (
         <>
           <label className="field">
             连接地址
             <select value={address} onChange={(e) => setTarget(e.target.value)}>
-              {s.code && <option value={server}>{server}</option>}
-              {s.lanCode && lan.addresses.map((a) => <option key={a}>{a}</option>)}
+              {s.code && <option value={server}>信令服务 · {server}</option>}
+              {s.lanCode &&
+                lan.addresses.map((a) => (
+                  <option key={a} value={a}>
+                    {endpointScope(a) === 'public' ? '公网候选' : '内网'} · {a}
+                  </option>
+                ))}
             </select>
           </label>
-          <p>好友粘贴完整邀请即可加入。直连地址需要双方网络互通。</p>
-          <Code
-            text={address + '#' + (address === server && s.code ? s.code : s.lanCode)}
-            label="邀请"
-            notice={notice}
-          />
+          <AddressHint value={address} />
+          <Code text={address + '#' + credential} label="邀请" notice={notice} />
           {s.code && address === server && (
             <>
               <h4>已配置相同信令服务的好友也可用短码</h4>
@@ -282,9 +316,14 @@ export function Invite({
           )}
         </>
       ) : (
-        <p>
-          暂无可用的直连地址。请使用 Windows 客户端，或在创建房间前配置可选的信令服务。也可直接使用手动交换。
-        </p>
+        <>
+          <p>此连接地址暂不可用。可以切换到「手动交换」，或在创建房间前配置信令服务。</p>
+          {target && route && route !== target && (
+            <button className="link" onClick={() => setTarget(route)}>
+              查看其他可用地址
+            </button>
+          )}
+        </>
       )}
       <div className="row hint">
         <ShieldCheck />
@@ -295,7 +334,6 @@ export function Invite({
         onClick={() => {
           room.revoke()
           setAnswer('')
-          setTarget('')
           notice('已撤销此前的邀请')
         }}
       >

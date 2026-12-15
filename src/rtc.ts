@@ -40,6 +40,7 @@ function initial(): RoomState {
     code: '',
     lanCode: '',
     invite: '',
+    publicCandidate: false,
     answer: '',
     expires: 0,
     progress: '',
@@ -174,7 +175,7 @@ export class Room implements RoomEngine {
     try {
       const invite = await this.description(link)
       if (link.closed) throw Error('邀请已取消')
-      this.update({ invite, expires: link.expires, error: '' })
+      this.update({ invite, publicCandidate: link.publicCandidate, expires: link.expires, error: '' })
       return invite
     } catch (e) {
       this.discard(link)
@@ -187,7 +188,7 @@ export class Room implements RoomEngine {
     await this.acceptFor(link, await verify(answer.trim()))
     if (link === this.manual) {
       this.manual = undefined
-      this.update({ invite: '', expires: 0, progress: '正在与好友直连…' })
+      this.update({ invite: '', publicCandidate: false, expires: 0, progress: '正在与好友直连…' })
     }
   }
   async join(input: string, password = '') {
@@ -730,7 +731,7 @@ export class Room implements RoomEngine {
     link.close()
     if (link === this.manual) {
       this.manual = undefined
-      this.update({ invite: '', expires: 0 })
+      this.update({ invite: '', publicCandidate: false, expires: 0 })
     }
   }
   private remove(id: string) {

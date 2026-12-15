@@ -161,3 +161,30 @@ export async function webAddresses(signal: AbortSignal) {
     signal.removeEventListener('abort', abort)
   }
 }
+
+// The WebSocket endpoint is the signaling address, independent of the
+// UDP candidates in the signed WebRTC offer. Do not resolve names here.
+export function endpointScope(input: string) {
+  try {
+    const raw = input.trim().split('#', 1)[0]
+    if (!raw.includes('://') && !raw.includes(':')) return
+    const url = new URL(raw.includes('://') ? raw : 'ws://' + raw)
+    if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    if (host === 'localhost' || host.endsWith('.localhost')) return 'local'
+    if (host.endsWith('.local')) return 'private'
+    if (!ipaddr.isValid(host)) return 'domain'
+    if (ipaddr.process(host).range() === 'loopback') return 'local'
+    return publicIP(host) ? 'public' : 'private'
+  } catch {
+    return
+  }
+}
+
+export function hasPublicCandidate(sdp: string) {
+  return sdp.split(/\r?\n/).some((line) => {
+    if (!line.startsWith('a=candidate:')) return false
+    const fields = line.split(/\s+/)
+    return fields[6] === 'typ' && (fields[7] === 'host' || fields[7] === 'srflx') && !!publicIP(fields[4])
+  })
+}

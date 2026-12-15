@@ -31,6 +31,10 @@ try {
   await host.getByRole('button', { name: '创建房间' }).click()
   await host.getByRole('button', { name: '创建并进入' }).click()
   await host.getByRole('button', { name: '邀请队友' }).click()
+  // The LAN listener is available without advertising the room. Its private
+  // address must not become the default invitation for unknown networks.
+  const manual = await host.getByLabel('邀请', { exact: true }).inputValue()
+  assert.ok(manual.startsWith('WV1.'))
   await host.getByRole('button', { name: '一键直连' }).click()
   // Never contact a non-loopback address during the test.
   if (lan.addresses.length) {

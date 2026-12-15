@@ -23,7 +23,7 @@ import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
 import { servers, diagnose } from './stun'
-import { Invite, Scan, Waiting } from './invitations'
+import { Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
 import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
@@ -481,6 +481,7 @@ function App() {
                     onChange={(e) => setJoin(e.target.value)}
                   />
                 </label>
+                {joinText.includes('#') && <AddressHint value={joinText} />}
                 <button type="button" className="link" onClick={() => open('scan')}>
                   <ScanLine />
                   扫描邀请
@@ -517,7 +518,14 @@ function App() {
         <Waiting s={s} close={leave} notice={notice} />
       )}
       {panel === 'invite' && session && (
-        <Invite room={session.room} lan={lan} server={p.server} notice={notice} close={close} />
+        <Invite
+          room={session.room}
+          lan={lan}
+          server={p.server}
+          broadcast={session.broadcast}
+          notice={notice}
+          close={close}
+        />
       )}
       {panel === 'leave' && s && (
         <Modal title={s.host === s.me ? '解散房间？' : '离开房间？'} close={close}>

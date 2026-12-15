@@ -119,3 +119,43 @@ test('IP classification rejects local, documentation and malformed addresses', a
   })
   expect(result).toEqual({ rejected: true, valid: '1.1.1.1', status: 'aborted', invalid: true })
 })
+
+test('private invitation addresses are distinguished from public signaling and manual offers', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByPlaceholder('输入你的昵称').fill('晴空')
+  await page.getByRole('button', { name: '进入大厅' }).click()
+  const invite = 'ws://192.168.1.12:4567/ws#abcdefghijklmnopqrstuv'
+  await page.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+  await page.getByRole('button', { name: '加入', exact: true }).click()
+  await expect(page.getByText(/这是内网地址/)).toBeVisible()
+  const field = page.getByPlaceholder('邀请、短码或 地址:端口#短码')
+  await field.fill('wss://signal.example.org/ws#abcdefghijklmnopqrstuv')
+  await expect(page.getByText(/队友需要能访问信令服务/)).toBeVisible()
+  await field.fill('WV1.some-opaque-invite')
+  await expect(page.getByText(/这是内网地址|队友需要能访问信令服务/)).toHaveCount(0)
+  const cases = await page.evaluate(async () => {
+    const path = '/src/stun.ts'
+    const { endpointScope, hasPublicCandidate }: typeof import('../src/stun') = await import(path)
+    const scopes = [
+      'ws://127.0.0.1:8888',
+      '10.1.1.2:9999#code',
+      'ws://100.64.1.1:1234/ws',
+      'ws://[fd42::1]:3187/ws',
+      'ws://[2400:3200::1]:1381/ws',
+    ].map(endpointScope)
+    const local =
+      'a=candidate:1 1 udp 123 device.local 9111 typ host\r\na=candidate:2 1 udp 456 192.168.1.7 9999 typ host'
+    return {
+      scopes,
+      privateOnly: hasPublicCandidate(local),
+      both: hasPublicCandidate(local + '\r\na=candidate:3 1 udp 321 2400:3200::1 9113 typ host'),
+    }
+  })
+  expect(cases).toEqual({
+    scopes: ['local', 'private', 'private', 'private', 'public'],
+    privateOnly: false,
+    both: true,
+  })
+})

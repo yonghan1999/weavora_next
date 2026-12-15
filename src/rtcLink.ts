@@ -1,6 +1,5 @@
 import { nonce } from './rtcIdentity'
-
-import { gatheringMs, rankedServers } from './stun'
+import { gatheringMs, rankedServers, hasPublicCandidate } from './stun'
 
 export class Link {
   readonly pc: RTCPeerConnection
@@ -11,6 +10,7 @@ export class Link {
   peer = ''
   key = ''
   expires = Date.now() + 600_000
+  publicCandidate = false
   active = false
   closed = false
   private timer?: number
@@ -84,6 +84,7 @@ export class Link {
     if (this.closed) throw Error('连接已取消')
     const sdp = pc.localDescription!.sdp
     if (!sdp.includes('a=candidate:')) throw Error('未检测到可用网络，请检查网卡及网络权限')
+    this.publicCandidate = hasPublicCandidate(sdp)
     return sdp
   }
 

@@ -32,6 +32,7 @@ export interface RoomState {
   code: string // host WSS code, only once published
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
+  publicCandidate: boolean // current manual offer, not a reachability guarantee
   answer: string // guest manual reply; phase waiting
   expires: number // manual invite expiry unix ms
   progress: string

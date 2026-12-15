@@ -84,6 +84,7 @@ test('a signed manual offer carries the ICE socket’s own mapped UDP endpoint',
       try {
         host.create('STUN', 2)
         const { sdp } = await verify(await host.offer())
+        if (!host.state.publicCandidate) throw Error('Public mapping was not surfaced in the invitation')
         const mapped = sdp.match(/^a=candidate:\S+ \d+ udp \d+ 8\.8\.8\.8 (\d+) typ srflx\b/im)
         return Number(mapped?.[1])
       } finally {
