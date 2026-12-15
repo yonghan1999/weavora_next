@@ -1,0 +1,574 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { createPortal } from 'react-dom'
+import {
+  ArrowRight,
+  Cable,
+  ChevronRight,
+  Compass,
+  Gamepad2,
+  KeyRound,
+  Link2,
+  LogIn,
+  Plus,
+  Radar,
+  RefreshCw,
+  ScanLine,
+  Settings as Gear,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
+import { Voice } from './audio'
+import { Room, deviceId, diagnose } from './rtc'
+import { Preferences, servers } from './Preferences'
+import { Invite, Scan, Waiting } from './invitations'
+import { RoomView } from './RoomView'
+import { emptyLAN, GameLink, type LAN, native, post } from './platform'
+import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
+import './style.css'
+
+type Panel = 'create' | 'join' | 'invite' | 'scan' | 'settings' | 'leave' | 'game' | ''
+type Session = { room: Room; voice: Voice; broadcast: boolean }
+function App() {
+  const [p, save] = useState(readSettings),
+    [first, setFirst] = useState(!p.name)
+  const [panel, open] = useState<Panel>(''),
+    [page, tab] = useState(0)
+  const [toast, setToast] = useState(''),
+    timer = useRef<number>(0)
+  const [lan, setLan] = useState(emptyLAN),
+    [online, network] = useState(navigator.onLine)
+  const [joinText, setJoin] = useState(''),
+    [password, pwd] = useState('')
+  const [name, setName] = useState(''),
+    [max, setMax] = useState(4),
+    [broadcast, publish] = useState(false)
+  const current = useRef<Session | null>(null),
+    [, redraw] = useState(0)
+  const game = useRef<GameLink | null>(null),
+    [loading, busy] = useState(false)
+  const session = current.current,
+    s = session?.room.state,
+    me = s?.members.find((m) => m.id === s.me)
+  const inside = session && (s?.phase === 'connected' || s?.phase === 'reconnecting')
+  const setting = (i: number) => {
+    tab(i)
+    open('settings')
+  }
+  const close = () => {
+    open('')
+    pwd('')
+  }
+  function notice(message: string) {
+    setToast(message)
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setToast(''), 4200)
+  }
+  function patch(v: Partial<Settings>) {
+    const next = { ...p, ...v }
+    if ('name' in v || 'avatar' in v) session?.room.profile(next)
+    save(next)
+    try {
+      localStorage.setItem('weavora', JSON.stringify(next))
+    } catch {
+      notice('偏好保存失败，请检查本地存储权限')
+    }
+    if ('deaf' in v) session?.room.flags({ deaf: next.deaf })
+    void session?.voice.configure(v)
+  }
+  function leave() {
+    const old = current.current
+    current.current = null
+    game.current?.close()
+    game.current = null
+    busy(false)
+    old?.room.leave()
+    old?.voice.close()
+    close()
+    redraw((v) => v + 1)
+  }
+  function begin(host: boolean) {
+    if (current.current) return
+    let voice: Voice | undefined
+    try {
+      voice = new Voice(p, notice, (muted) => {
+        const active = current.current
+        if (active?.voice === voice) active?.room.flags({ muted })
+      })
+      const room: Room = new Room(
+        p,
+        { stun: servers(p.stun), server: p.server, lan: lan.local, track: voice.track },
+        () => {
+          if (current.current?.room === room) redraw((v) => v + 1)
+        },
+        (id, track) => voice?.remote(id, track),
+        (id, bytes) => game.current?.receive(id, bytes),
+      )
+      current.current = { room, voice, broadcast: host && broadcast }
+      room.flags({ muted: true, deaf: p.deaf })
+      if (host) room.create(name, max, password)
+      else
+        void room.join(joinText, password).catch((e) => {
+          if (current.current?.room === room) notice(err(e))
+        })
+      setJoin('')
+      close()
+    } catch (e) {
+      voice?.close()
+      current.current = null
+      notice(err(e))
+    }
+  }
+  useEffect(() => {
+    if (s?.phase === 'closed') {
+      if (s.error) notice(s.error)
+      leave()
+    }
+  }, [s?.phase])
+  useEffect(() => {
+    if (inside) void session.voice.open()
+  }, [inside])
+  useEffect(() => {
+    function update() {
+      network(navigator.onLine)
+    }
+    window.addEventListener('offline', update)
+    window.addEventListener('online', update)
+    window.addEventListener('pagehide', leave)
+    void deviceId().catch((e) => notice(err(e)))
+    return () => {
+      window.removeEventListener('offline', update)
+      window.removeEventListener('online', update)
+      window.removeEventListener('pagehide', leave)
+    }
+  }, [])
+  useEffect(() => {
+    if (!p.stun || !online || first) return
+    const probe = new AbortController()
+    void diagnose(servers(p.stun), probe.signal)
+    return () => probe.abort()
+  }, [p.stun, online, first])
+  const discovery = native && p.discover && !first
+  function refresh() {
+    return post<LAN>('lan/state')
+      .then(setLan)
+      .catch(() => setLan({ ...emptyLAN, warning: '无法启动局域网发现，请检查网络权限' }))
+  }
+  useEffect(() => {
+    if (!discovery) {
+      if (native && !first) void post('lan/stop').catch((e) => notice(err(e)))
+      setLan(emptyLAN)
+      return
+    }
+    void refresh()
+    if (!session) {
+      const t = setInterval(refresh, 3600)
+      return () => clearInterval(t)
+    }
+  }, [discovery, !!session])
+  useEffect(() => {
+    if (!discovery) return
+    void post(
+      'lan/publish',
+      session?.broadcast && s?.lanCode ? { name: s.name, invite: s.lanCode } : {},
+    ).catch((e) => notice(err(e)))
+  }, [s?.lanCode, discovery])
+  useEffect(() => {
+    if (!native) return
+    post('desktop/settings', {
+      startup: p.startup,
+      tray: p.tray,
+      hotkeys: !!inside,
+      ptt: inside && p.ptt ? p.hotkey : '',
+    }).catch((e) => notice(err(e)))
+  }, [p.startup, p.tray, p.hotkey, p.ptt, !!inside])
+  useEffect(() => {
+    if (!inside) return
+    function key(action: string) {
+      if (action === 'mute') patch({ muted: !p.muted })
+      if (action === 'deafen') patch({ deaf: !p.deaf })
+      if (action === 'up' || action === 'down') session?.voice.press(action === 'down')
+    }
+    function hot(e: Event) {
+      key((e as CustomEvent<string>).detail)
+    }
+    function down(e: KeyboardEvent) {
+      if (e.repeat) return
+      if (e.code === p.hotkey) key('down')
+      if (e.ctrlKey && e.shiftKey) {
+        if (e.code === 'KeyM') key('mute')
+        if (e.code === 'KeyD') key('deafen')
+      }
+    }
+    function up(e: KeyboardEvent) {
+      if (e.code === p.hotkey) key('up')
+    }
+    function blur() {
+      key('up')
+    }
+    if (native) window.addEventListener('weavora-hotkey', hot)
+    else {
+      window.addEventListener('keydown', down)
+      window.addEventListener('keyup', up)
+      window.addEventListener('blur', blur)
+    }
+    return () => {
+      window.removeEventListener('weavora-hotkey', hot)
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', blur)
+    }
+  }, [inside, p])
+  function toggleGame() {
+    if (!session || !me) return
+    if (game.current) {
+      game.current.close()
+      game.current = null
+      busy(false)
+      session.room.flags({ game: false })
+      return
+    }
+    if (panel !== 'game') {
+      open('game')
+      return
+    }
+    close()
+    busy(true)
+    game.current = new GameLink(session.room, me.ip, (ok, error) => {
+      if (current.current !== session) return
+      busy(false)
+      session.room.flags({ game: ok })
+      if (!ok) game.current = null
+      if (error) notice(error)
+    })
+  }
+  function join(text: string) {
+    if (text.length > 64000) return notice('邀请过长')
+    setJoin(text)
+    open('join')
+  }
+  function create() {
+    setName(p.name + '的房间')
+    setMax(4)
+    publish(false)
+    open('create')
+  }
+  return (
+    <main className={p.theme + (first ? ' first' : '')}>
+      <Title notice={notice}>
+        {!first && (
+          <>
+            {!inside && (
+              <>
+                <span className="network row" title="系统网络状态">
+                  {online ? <Wifi size={16} /> : <WifiOff size={16} />}
+                  {online ? '网络在线' : '网络离线'}
+                </span>
+                <i className="divider" />
+                <button className="user" onClick={() => setting(0)}>
+                  <Avatar user={p} size={28} />
+                  <b>{p.name}</b>
+                </button>
+              </>
+            )}
+            <button title="设置" onClick={() => setting(0)}>
+              <Gear />
+            </button>
+          </>
+        )}
+      </Title>
+      {first ? (
+        <div className="onboard">
+          <div className="cover">
+            <div>
+              <span>WEAVORA　/　LITE</span>
+              <h1>
+                声入其境，
+                <br />
+                一起开黑。
+              </h1>
+            </div>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!p.name.trim() || /[\u202a-\u202e\u2066-\u2069]/.test(p.name))
+                return notice('请填写有效昵称')
+              patch({ name: p.name.trim() })
+              setFirst(false)
+            }}
+          >
+            <h1>欢迎来到织界</h1>
+            <p>设置一个昵称，队友就能认出你。</p>
+            <ProfileField value={p} patch={(v) => save({ ...p, ...v })} notice={notice} />
+            <button className="btn primary full large" disabled={!p.name.trim()}>
+              进入大厅
+              <ArrowRight />
+            </button>
+            <small className="row">
+              <ShieldCheck size={15} />
+              无需注册，个人偏好仅保存在本机
+            </small>
+          </form>
+        </div>
+      ) : inside ? (
+        <RoomView
+          room={session.room}
+          voice={session.voice}
+          p={p}
+          patch={patch}
+          notice={notice}
+          invite={() => open('invite')}
+          settings={setting}
+          leave={() => open('leave')}
+          game={toggleGame}
+          loading={loading}
+        />
+      ) : (
+        <div className="home">
+          <div className="hero">
+            <span className="eyebrow row">
+              <Compass size={16} /> 房间大厅
+            </span>
+            <h1>和队友一起出发</h1>
+            <div className="row">
+              <button className="btn primary large" onClick={create}>
+                <Plus />
+                创建房间
+              </button>
+              <button className="btn glass large" onClick={() => join(joinText)}>
+                <LogIn />
+                加入房间
+              </button>
+            </div>
+          </div>
+          <form
+            className="paste row"
+            onSubmit={(e) => {
+              e.preventDefault()
+              join(joinText)
+            }}
+          >
+            <Link2 />
+            <input
+              value={joinText}
+              onChange={(e) => setJoin(e.target.value)}
+              placeholder="粘贴邀请信息、短码或连接地址"
+              maxLength={64000}
+            />
+            <button type="button" className="icon" title="扫描邀请" onClick={() => open('scan')}>
+              <ScanLine size={20} />
+            </button>
+            <i className="divider" />
+            <button className="link">
+              加入 <ArrowRight />
+            </button>
+          </form>
+          <section className="lan">
+            <div className="row">
+              <Cable />
+              <h3>局域网房间</h3>
+              <div className="grow" />
+              {discovery ? (
+                <button
+                  className="icon"
+                  title="刷新"
+                  onClick={async () => {
+                    await refresh()
+                    notice('已刷新局域网房间')
+                  }}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              ) : (
+                <button className="link" onClick={() => setting(2)}>
+                  网络设置
+                  <ChevronRight size={15} />
+                </button>
+              )}
+            </div>
+            {lan.rooms?.length ? (
+              <div className="list">
+                {lan.rooms.map((r) => (
+                  <button className="row" key={r.address} onClick={() => join(r.address + '#' + r.invite)}>
+                    <Gamepad2 />
+                    <b>{r.name}</b>
+                    <div className="grow" />
+                    加入
+                    <ChevronRight />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="empty">
+                <span>
+                  <Radar size={27} />
+                </span>
+                <div>
+                  <strong>
+                    {lan.warning ||
+                      (!native
+                        ? '局域网发现需要 Windows 客户端'
+                        : !discovery
+                          ? '局域网发现已关闭'
+                          : '暂未发现附近的房间')}
+                  </strong>
+                  <p>{discovery ? '同一网络内公开的房间会显示在这里' : '你可以粘贴邀请信息直接加入房间'}</p>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+      {panel === 'settings' && (
+        <Preferences
+          settings={p}
+          patch={patch}
+          notice={notice}
+          close={close}
+          initial={page}
+          voice={session?.voice}
+          ip={me?.game ? me.ip : ''}
+        />
+      )}
+      {panel === 'scan' && <Scan close={close} done={join} notice={notice} />}
+      {(panel === 'create' || panel === 'join') && (
+        <Modal title={panel === 'create' ? '创建房间' : '加入房间'} close={close}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              begin(panel === 'create')
+            }}
+          >
+            {panel === 'create' ? (
+              <>
+                <label className="field">
+                  房间名称
+                  <input
+                    autoFocus
+                    required
+                    value={name}
+                    maxLength={48}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  人数上限
+                  <select value={max} onChange={(e) => setMax(+e.target.value)}>
+                    {Array.from({ length: 11 }, (_, i) => (
+                      <option key={i} value={i + 2}>
+                        {i + 2} 人{i === 2 ? '（推荐）' : i > 2 ? ' · 实验性' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {lan.local && <Toggle label="向局域网公开房间" value={broadcast} onChange={publish} />}
+                {broadcast && <small>会向私有网段广播房间名和邀请，可能包含 VPN。建议设置密码。</small>}
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  邀请信息
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    required
+                    placeholder="邀请、短码或 地址:端口#短码"
+                    maxLength={64000}
+                    value={joinText}
+                    onChange={(e) => setJoin(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="link" onClick={() => open('scan')}>
+                  <ScanLine />
+                  扫描邀请
+                </button>
+              </>
+            )}
+            <label className="field">
+              房间密码（可选）
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder={panel === 'create' ? '留空则无需密码' : '有密码时填写'}
+                value={password}
+                onChange={(e) => pwd(e.target.value)}
+                maxLength={128}
+              />
+            </label>
+            <div className="row hint">
+              <KeyRound />
+              P2P 直连可能向其他成员暴露公网 IP。仅与信任的人组队。
+            </div>
+            {!p.stun && <small>跨网络组队？建议双方先在「设置 → 网络连接」配置 STUN。</small>}
+            <button
+              className="primary btn full large"
+              disabled={!(panel === 'create' ? name : joinText).trim()}
+            >
+              {panel === 'create' ? '创建并进入' : '确认加入'}
+              <ArrowRight />
+            </button>
+          </form>
+        </Modal>
+      )}
+      {session && s && (s.phase === 'joining' || s.phase === 'waiting') && (
+        <Waiting s={s} close={leave} notice={notice} />
+      )}
+      {panel === 'invite' && session && (
+        <Invite room={session.room} lan={lan} server={p.server} notice={notice} close={close} />
+      )}
+      {panel === 'leave' && s && (
+        <Modal title={s.host === s.me ? '解散房间？' : '离开房间？'} close={close}>
+          <p>
+            {s.host === s.me ? '所有队友会一起断开。' : ''}本次聊天记录将被清除，语音与游戏联机会同时断开。
+          </p>
+          <div className="row actions">
+            <button className="btn" onClick={close}>
+              取消
+            </button>
+            <button className="btn danger" onClick={leave}>
+              {s.host === s.me ? '确认解散' : '确认离开'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {panel === 'game' && (
+        <Modal title="游戏联机" close={close}>
+          <p>你的房间虚拟 IP　{me?.ip}</p>
+          <p>
+            开启后，已开启联机的队友可以通过虚拟网卡访问你电脑上的游戏端口。请确认信任房间成员，保留防火墙保护。
+          </p>
+          {native ? (
+            <>
+              <p>需要管理员授权启动 Wintun，仅为本房间创建临时网卡。游戏内可直接输入虚拟 IP 和端口。</p>
+              <button className="btn primary full" onClick={toggleGame}>
+                授权并开启联机
+              </button>
+            </>
+          ) : (
+            <p>需要 Windows x64 客户端与随附的 Wintun 驱动文件。</p>
+          )}
+        </Modal>
+      )}
+      {toast && <Toast text={toast} />}
+    </main>
+  )
+}
+function Toast({ text }: { text: string }) {
+  const [target, set] = useState<Element>(document.body)
+  useEffect(() => {
+    const track = () => set(document.querySelector('dialog[open]') || document.body)
+    track()
+    const observer = new MutationObserver(track)
+    observer.observe(document.body, { subtree: true, childList: true })
+    return () => observer.disconnect()
+  }, [])
+  return createPortal(
+    <div role="status" className="toast">
+      {text}
+    </div>,
+    target,
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

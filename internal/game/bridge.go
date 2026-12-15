@@ -1,0 +1,113 @@
+package game
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+var adapterLease sync.Mutex
+
+// Bridge is mounted only after the desktop server has authenticated its
+// per-process WebSocket subprotocol and verified the exact application origin.
+func Bridge(w http.ResponseWriter, r *http.Request) {
+	bridge(w, r, Open)
+}
+
+func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, string) (*Tunnel, error)) {
+	protocol := r.Header.Get("Sec-WebSocket-Protocol")
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !peer.Addr().IsLoopback() || protocol == "" || r.Header.Get("Origin") == "" {
+		http.Error(w, "仅限本机客户端", http.StatusForbidden)
+		return
+	}
+	upgrader := websocket.Upgrader{Subprotocols: []string{protocol}, HandshakeTimeout: 5 * time.Second}
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	write := func(kind int, payload []byte) error {
+		ws.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		return ws.WriteMessage(kind, payload)
+	}
+	if !adapterLease.TryLock() {
+		write(websocket.TextMessage, []byte("游戏联机正在使用，请先关闭上一条连接"))
+		return
+	}
+	defer adapterLease.Unlock()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// Start reading before asking for UAC. If the user closes the room
+	// during the prompt, the helper must not go on to configure an adapter.
+	var active atomic.Pointer[Tunnel]
+	ws.SetReadLimit(mtu + 4)
+	refresh := func(string) error { return ws.SetReadDeadline(time.Now().Add(60 * time.Second)) }
+	refresh("")
+	ws.SetPongHandler(refresh)
+	go func() {
+		defer cancel()
+		for {
+			kind, msg, err := ws.ReadMessage()
+			if err != nil || kind != websocket.BinaryMessage || len(msg) < 4 {
+				return
+			}
+			t := active.Load()
+			if t == nil {
+				return
+			}
+			// The first four bytes come from the authenticated roster. The
+			// raw source address at IPv4 offset 12 must independently match.
+			if err = t.writeFrom(address(msg[:4]), msg[4:]); err != nil && !errors.Is(err, ErrPacket) {
+				return
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	t, err := open(ctx, r.URL.Query().Get("ip"))
+	if err != nil {
+		if ctx.Err() == nil {
+			write(websocket.TextMessage, []byte(err.Error()))
+		}
+		return
+	}
+	defer t.Close()
+	active.Store(t)
+	if ctx.Err() != nil || write(websocket.TextMessage, []byte("ready")) != nil {
+		return
+	}
+	for {
+		packet, err := t.Read()
+		if err != nil {
+			if ctx.Err() == nil {
+				write(websocket.TextMessage, []byte("游戏网卡已断开，请检查网段冲突后重新开启"))
+			}
+			return
+		}
+		if write(websocket.BinaryMessage, packet) != nil {
+			return
+		}
+	}
+}

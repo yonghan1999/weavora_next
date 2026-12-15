@@ -1,0 +1,60 @@
+import { chromium } from 'playwright'
+import { readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+const url = readFileSync(0, 'utf8')
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM,
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+})
+const errors = []
+async function connect(name) {
+  const p = await browser.newPage({ viewport: { width: 960, height: 640 } })
+  p.setDefaultTimeout(6000)
+  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('console', (e) => {
+    if (e.type() === 'error') errors.push(e.text())
+  })
+  p.on('response', (r) => {
+    if (!r.ok()) errors.push(r.status() + ' ' + new URL(r.url()).pathname)
+  })
+  const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
+  await p.goto(url)
+  await p.getByPlaceholder('输入你的昵称').fill(name)
+  await p.getByRole('button', { name: '进入大厅' }).click()
+  const lan = await (await ready).json()
+  assert.match(lan.local, /^ws:\/\/127\.0\.0\.1:/)
+  return { p, lan }
+}
+try {
+  const { p: host, lan } = await connect('主机')
+  const { p: guest } = await connect('来宾')
+  await host.getByRole('button', { name: '创建房间' }).click()
+  await host.getByRole('button', { name: '创建并进入' }).click()
+  await host.getByRole('button', { name: '邀请队友' }).click()
+  await host.getByRole('button', { name: '一键直连' }).click()
+  // Never contact a non-loopback address during the test.
+  if (lan.addresses.length) {
+    const invite = await host.getByLabel('邀请', { exact: true }).inputValue()
+    assert.equal(invite.split('#')[1]?.length, 22)
+    await host.getByTitle('关闭弹窗').click()
+    await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(lan.local + '#' + invite.split('#')[1])
+    await guest.getByRole('button', { name: '加入', exact: true }).click()
+    await guest.getByRole('button', { name: '确认加入' }).click()
+    await guest.getByText('欢迎来到 主机的房间').waitFor()
+    await guest.getByTitle('打开麦克风').click()
+    await host.locator('.roster .speaking').waitFor()
+    await guest.getByPlaceholder('发消息给队友…').fill('已连通')
+    await guest.getByTitle('发送').click()
+    await host.getByText('已连通').waitFor()
+  } else {
+    await host.getByRole('button', { name: '手动交换' }).click()
+    await host.getByLabel('邀请', { exact: true }).waitFor()
+    await host.getByTitle('关闭弹窗').click()
+    await host.getByTitle('打开麦克风').click()
+    await host.locator('.roster .speaking').waitFor()
+  }
+  assert.deepEqual(errors, [])
+} finally {
+  if (errors.length) console.error(errors)
+  await browser.close()
+}

@@ -1,0 +1,71 @@
+name: Weavora Lite · Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: go test ./...
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: WEAVORA_BROWSER_TEST=1 go test -race -count=1 ./...
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: go test ./...
+      - name: Locate NSIS
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (!(Test-Path "$nsis\makensis.exe")) {
+            choco install nsis --yes --no-progress
+          }
+          if (!(Test-Path "$nsis\makensis.exe")) { throw 'NSIS not found' }
+          $nsis >> $env:GITHUB_PATH
+      - run: node scripts/package.mjs
+      - name: Verify archives, install and uninstall
+        run: ./scripts/test-package.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WeavoraLite-Windows-x64
+          path: |
+            release/*-Setup.exe
+            release/*-Portable.zip
+            release/*-Source.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

@@ -1,0 +1,126 @@
+package game
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func dial(t *testing.T, server *httptest.Server) *websocket.Conn {
+	t.Helper()
+	d := websocket.Dialer{Subprotocols: []string{"wv-test"}}
+	ws, _, err := d.Dial(strings.Replace(server.URL, "http:", "ws:", 1)+"/game?ip=10.100.22.2", http.Header{"Origin": {server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.Close() })
+	if ws.Subprotocol() != "wv-test" {
+		t.Fatal("protocol not negotiated")
+	}
+	ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	return ws
+}
+
+func TestBridge(t *testing.T) {
+	local, adapter := net.Pipe()
+	defer adapter.Close()
+	adapter.SetDeadline(time.Now().Add(5 * time.Second))
+	open := func(ctx context.Context, ip string) (*Tunnel, error) {
+		if ip != "10.100.22.2" {
+			return nil, errIP
+		}
+		release := sync.OnceValue(local.Close)
+		context.AfterFunc(ctx, func() { release() })
+		return &Tunnel{ip: me, pipe: local, shutdown: release}, nil
+	}
+	finished := make(chan struct{}, 2)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge(w, r, open)
+		finished <- struct{}{}
+	}))
+	defer s.Close()
+	ws := dial(t, s)
+	kind, data, err := ws.ReadMessage()
+	if err != nil || kind != websocket.TextMessage || string(data) != "ready" {
+		t.Fatalf("startup %d %s %v", kind, data, err)
+	}
+
+	second := dial(t, s)
+	_, data, err = second.ReadMessage()
+	if err != nil || !strings.Contains(string(data), "正在使用") {
+		t.Fatalf("duplicate bridge response %s %v", data, err)
+	}
+	second.Close()
+
+	inbound := datagram(host, me, 17)
+	// A spoofed game packet is dropped without tearing down a valid session.
+	for _, peer := range []address{guest, host} {
+		if err = ws.WriteMessage(websocket.BinaryMessage, append(peer[:], inbound...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := readFrame(adapter)
+	if err != nil || !bytes.Equal(inbound, got) {
+		t.Fatalf("adapter receive %v", err)
+	}
+	outgoing := datagram(me, host, 6)
+	if err = writeFrame(adapter, outgoing); err != nil {
+		t.Fatal(err)
+	}
+	kind, data, err = ws.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(outgoing, data) {
+		t.Fatalf("WebSocket receive %v", err)
+	}
+	ws.Close()
+	for range 2 {
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("bridge did not release adapter")
+		}
+	}
+}
+
+func TestBridgeStartupFailure(t *testing.T) {
+	finished := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		bridge(w, r, func(context.Context, string) (*Tunnel, error) { return nil, errors.New("授权失败") })
+	}))
+	defer s.Close()
+	ws := dial(t, s)
+	kind, msg, err := ws.ReadMessage()
+	if err != nil || kind != websocket.TextMessage || string(msg) != "授权失败" {
+		t.Fatal("lost original error", string(msg), err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("startup did not return")
+	}
+}
+
+func TestBridgeRejectsInvalidRequest(t *testing.T) {
+	for _, peer := range []string{"192.0.2.1:6145", "127.0.0.1:6543", "invalid"} {
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/game", nil)
+		r.RemoteAddr = peer
+		if !strings.HasPrefix(peer, "127.") {
+			r.Header.Set("Origin", "http://127.0.0.1")
+			r.Header.Set("Sec-WebSocket-Protocol", "wv-test")
+		}
+		recorder := httptest.NewRecorder()
+		Bridge(recorder, r)
+		if recorder.Code != http.StatusForbidden {
+			t.Errorf("allowed %s", peer)
+		}
+	}
+}

@@ -1,0 +1,145 @@
+// Sign the *compressed* SDP so malformed, unsigned data cannot reach the
+// inflater. Non-extractable ECDSA identity persists only in the local profile.
+import { deflateSync, inflateSync } from 'fflate'
+
+const curve = { name: 'ECDSA', namedCurve: 'P-256' }
+const signing = { name: 'ECDSA', hash: 'SHA-256' }
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
+function encode(bytes: Uint8Array) {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+function decode(text: string) {
+  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+}
+
+export const nonce = () => encode(crypto.getRandomValues(new Uint8Array(16)))
+const hash = async (text: string) =>
+  new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))
+let identity: Promise<{ pair: CryptoKeyPair; key: string }> | undefined
+
+async function readIdentity() {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open('weavora-identity', 1)
+    req.onupgradeneeded = () => req.result.createObjectStore('keys')
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+  try {
+    // Check and insert under one read/write lock, including across tabs.
+    const fresh = await crypto.subtle.generateKey(curve, false, ['sign', 'verify'])
+    const pair = await new Promise<CryptoKeyPair>((resolve, reject) => {
+      const tx = db.transaction('keys', 'readwrite')
+      const store = tx.objectStore('keys')
+      const req = store.get('device')
+      req.onsuccess = () => {
+        if (!req.result) store.add(fresh, 'device')
+      }
+      tx.oncomplete = () => resolve(req.result || fresh)
+      tx.onabort = () => reject(tx.error)
+    })
+    const key = encode(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)))
+    return { key, pair }
+  } finally {
+    db.close()
+  }
+}
+function device() {
+  if (!crypto.subtle) throw Error('请通过桌面客户端或本机安全页面打开织界')
+  return (identity ??= readIdentity().catch(() => {
+    identity = undefined
+    throw Error('无法保存设备密钥，请允许本地存储后重试')
+  }))
+}
+export async function deviceId() {
+  return encode((await hash((await device()).key)).slice(0, 16))
+}
+
+export interface Description {
+  type: 'offer' | 'answer'
+  sdp: string
+  call: string
+  from: string
+  to: string
+  room: string
+  expires: number
+  salt?: string
+}
+export interface Verified extends Description {
+  key: string
+}
+
+export async function sign(description: Description) {
+  const { pair, key } = await device()
+  const body = deflateSync(encoder.encode(JSON.stringify(description)))
+  const signature = new Uint8Array(await crypto.subtle.sign(signing, pair.privateKey, new Uint8Array(body)))
+  const packed = new Uint8Array(65 + 64 + body.length)
+  packed.set(decode(key))
+  packed.set(signature, 65)
+  packed.set(body, 129)
+  return 'WV1.' + encode(packed)
+}
+
+export async function verify(input: string): Promise<Verified> {
+  let data: Description
+  let key: string
+  try {
+    if (input.length > 64000 || !input.startsWith('WV1.')) throw Error()
+    const packed = decode(input.slice(4))
+    const pub = packed.subarray(0, 65)
+    key = encode(pub)
+    const publicKey = await crypto.subtle.importKey('raw', pub, curve, false, ['verify'])
+    const body = packed.subarray(129)
+    if (!(await crypto.subtle.verify(signing, publicKey, packed.subarray(65, 129), body))) throw Error()
+    const bytes = inflateSync(body, { out: new Uint8Array(65537) })
+    if (bytes.length > 65536) throw Error()
+    data = JSON.parse(decoder.decode(bytes))
+    if (
+      (data.type !== 'offer' && data.type !== 'answer') ||
+      typeof data.sdp !== 'string' ||
+      !data.sdp.includes('a=fingerprint:sha-256 ') ||
+      !Number.isSafeInteger(data.expires) ||
+      ![data.call, data.from, data.room, ...(data.to === '' ? [] : [data.to])].every(
+        (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value),
+      )
+    )
+      throw Error()
+  } catch {
+    throw Error('邀请或应答无效，请完整复制并确认来源')
+  }
+  if (data.expires < Date.now() || data.expires > Date.now() + 15 * 60_000)
+    throw Error('邀请已过期或设备时钟不一致，请重新获取邀请')
+  return { ...data, key }
+}
+
+// A shareable capability commits to a device key and a fresh 128-bit salt.
+// The rendezvous server sees a separate hashed room index, never this code.
+export async function codeFor(salt: string, key?: string) {
+  return encode((await hash('weavora/code/1/' + (key ?? (await device()).key) + '/' + salt)).slice(0, 16))
+}
+export async function mailbox(code: string) {
+  const raw = await hash('weavora/room/1/' + code)
+  const room = encode(raw).replace(/[-_]/g, '').slice(0, 12).toUpperCase()
+  const key = await crypto.subtle.importKey('raw', decode(code), 'AES-GCM', false, ['encrypt', 'decrypt'])
+  return {
+    room,
+    async seal(text: string) {
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(text))
+      const bytes = new Uint8Array(12 + ciphertext.byteLength)
+      bytes.set(iv)
+      bytes.set(new Uint8Array(ciphertext), 12)
+      return encode(bytes)
+    },
+    async open(message: string) {
+      if (typeof message !== 'string' || message.length > 100000) throw Error('信令过长')
+      const data = decode(message)
+      return decoder.decode(
+        await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.subarray(0, 12) }, key, data.subarray(12)),
+      )
+    },
+  }
+}

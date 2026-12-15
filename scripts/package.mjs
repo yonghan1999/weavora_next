@@ -1,0 +1,132 @@
+// Run at the repository root after npm ci && npm run build.
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { zipSync } from 'fflate'
+
+const windows = process.platform === 'win32'
+const target = { ...process.env, GOOS: 'windows', GOARCH: 'amd64', CGO_ENABLED: '0' }
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric x.y.z version')
+const base = `WeavoraLite-${version}-Windows-x64`
+const app = 'release/app'
+const exe = `${app}/WeavoraLite.exe`
+const docs = ['LICENSE', 'README.md', 'CHANGELOG.md']
+const run = (cmd, args, env = process.env) => execFileSync(cmd, args, { stdio: 'inherit', env })
+const output = (cmd, args, env = process.env) => execFileSync(cmd, args, { encoding: 'utf8', env }).trim()
+
+function notices() {
+  const parts = []
+  function add(name, directory) {
+    const license = readdirSync(directory).find((s) => /^(license(-mit)?|copying)(\.(txt|md))?$/i.test(s))
+    if (!license) throw new Error(`License not found for ${name}`)
+    parts.push(name, readFileSync(join(directory, license), 'utf8').trim())
+  }
+
+  add('Go', output('go', ['env', 'GOROOT']))
+  const list = output(
+    'go',
+    [
+      'list',
+      '-buildvcs=false',
+      '-deps',
+      '-f',
+      '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}\t{{.Dir}}{{end}}{{end}}',
+      '.',
+    ],
+    target,
+  )
+  for (const line of new Set(list.split(/\r?\n/).filter(Boolean))) {
+    const [name, directory] = line.split('\t')
+    add(name, directory)
+    if (name.startsWith('github.com/wailsapp/go-webview2@'))
+      add('webviewloader', join(directory, 'webviewloader'))
+  }
+  const { packages } = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+  for (const [directory, pkg] of Object.entries(packages)) {
+    if (directory && !pkg.dev) add(`${directory.slice('node_modules/'.length)}@${pkg.version}`, directory)
+  }
+  writeFileSync(`${app}/ThirdPartyNotices.txt`, parts.join('\n\n'))
+}
+
+function archive(name, paths, directory = '') {
+  const files = Object.create(null)
+  for (const path of paths) {
+    const file = join(directory, path)
+    if (!lstatSync(file).isFile()) throw new Error(`Not a regular file: ${file}`)
+    files[path] = readFileSync(file)
+  }
+  writeFileSync(`release/${name}`, zipSync(files))
+}
+
+// Never include credentials, test recordings or other untracked files in the source ZIP.
+const sources = existsSync('.git') ? output('git', ['ls-files', '-z']).split('\0').filter(Boolean) : null
+if (sources) {
+  for (const file of [...docs, 'main.go', 'build/icon.ico', 'scripts/package.mjs']) {
+    if (!sources.includes(file)) throw new Error(`Missing tracked file: ${file}`)
+  }
+} else {
+  console.warn('No Git checkout. Skipping the source ZIP.')
+}
+mkdirSync(app, { recursive: true })
+run('go', [
+  'run',
+  'github.com/tc-hib/go-winres@v0.3.3',
+  'make',
+  '--in',
+  'build/winres.json',
+  '--arch',
+  'amd64',
+  '--file-version',
+  version,
+  '--product-version',
+  version,
+])
+run('go', ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -H=windowsgui', '-o', exe, '.'], target)
+run('go', [
+  'run',
+  './internal/game/getdriver',
+  app,
+  ...(process.env.WINTUN_ZIP ? [process.env.WINTUN_ZIP] : []),
+])
+if (windows) {
+  run('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    "if ((Get-AuthenticodeSignature 'release/app/wintun.dll').Status -ne 'Valid') { throw 'Invalid Wintun Authenticode signature' }",
+  ])
+}
+for (const file of docs) copyFileSync(file, join(app, file))
+notices()
+
+const installer = `${base}-Setup.exe`
+const portable = `${base}-Portable.zip`
+const source = `WeavoraLite-${version}-Source.zip`
+run('makensis', [`${windows ? '/' : '-'}DVERSION=${version}`, 'build/installer.nsi'])
+archive(
+  portable,
+  ['WeavoraLite.exe', 'wintun.dll', 'Wintun-LICENSE.txt', 'ThirdPartyNotices.txt', ...docs],
+  app,
+)
+const artifacts = [installer, portable]
+if (sources) {
+  archive(source, sources)
+  artifacts.push(source)
+}
+
+const checksums = artifacts.map((name) => {
+  const contents = readFileSync(`release/${name}`)
+  console.log(`${name}  ${(contents.length / 1048576).toFixed(2)} MiB`)
+  return `${createHash('sha256').update(contents).digest('hex')}  ${name}\n`
+})
+writeFileSync('release/SHA256SUMS.txt', checksums.join(''))

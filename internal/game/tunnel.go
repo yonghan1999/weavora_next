@@ -1,0 +1,77 @@
+package game
+
+import (
+	"encoding/binary"
+	"io"
+	"sync"
+)
+
+// Tunnel has one reader and supports concurrent writes. The peer address
+// must come from the authenticated room roster, never from packet contents.
+type Tunnel struct {
+	ip       address
+	pipe     io.ReadWriteCloser
+	writeMu  sync.Mutex
+	shutdown func() error
+}
+
+// Close interrupts pending I/O and releases the helper's lifetime lease.
+func (t *Tunnel) Close() error { return t.shutdown() }
+
+func (t *Tunnel) Read() ([]byte, error) {
+	packet, err := readFrame(t.pipe)
+	if err != nil {
+		return nil, err
+	}
+	if !t.ip.valid(packet, false) {
+		return nil, ErrPacket
+	}
+	return packet, nil
+}
+
+func (t *Tunnel) Write(peerIP string, packet []byte) error {
+	peer, err := parseIP(peerIP)
+	if err != nil {
+		return ErrPacket
+	}
+	return t.writeFrom(peer, packet)
+}
+
+func (t *Tunnel) writeFrom(peer address, packet []byte) error {
+	if !t.ip.valid(packet, true) || address(packet[12:16]) != peer {
+		return ErrPacket
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	return writeFrame(t.pipe, packet)
+}
+
+// The pipe is byte-oriented. Startup uses the same bounded frame format
+// as the packet stream, with zero length denoting a successful startup.
+func readFrame(r io.Reader) ([]byte, error) {
+	var n [2]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return nil, err
+	}
+	size := int(binary.BigEndian.Uint16(n[:]))
+	if size > mtu {
+		return nil, ErrPacket
+	}
+	data := make([]byte, size)
+	_, err := io.ReadFull(r, data)
+	return data, err
+}
+
+func writeFrame(w io.Writer, data []byte) error {
+	if len(data) > mtu {
+		return ErrPacket
+	}
+	b := make([]byte, 2+len(data))
+	binary.BigEndian.PutUint16(b, uint16(len(data)))
+	copy(b[2:], data)
+	n, err := w.Write(b)
+	if err == nil && n != len(b) {
+		return io.ErrShortWrite
+	}
+	return err
+}

@@ -1,0 +1,144 @@
+// Weavora Lite serves embedded UI assets only on loopback. LAN rendezvous
+// runs on a separate listener with no access to desktop or game commands.
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"runtime"
+	"sync"
+	"time"
+
+	"weavora/internal/desktop"
+	"weavora/internal/game"
+	"weavora/internal/signal"
+)
+
+//go:embed dist
+var files embed.FS
+
+// Keep the origin stable across launches for local device keys and preferences.
+const address = "127.0.0.1:38261"
+
+type localNetwork struct {
+	mu  sync.Mutex
+	lan *signal.LAN
+}
+
+func (n *localNetwork) stop() {
+	if n.lan != nil {
+		n.lan.Close()
+		n.lan = nil
+	}
+}
+func (n *localNetwork) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch r.URL.Path {
+	case "/lan/state":
+		if n.lan == nil {
+			l, err := signal.StartLAN()
+			if err != nil {
+				http.Error(w, "无法启动局域网", 503)
+				return
+			}
+			n.lan = l
+		}
+		warning := ""
+		if n.lan.DiscoveryError() != nil {
+			warning = "局域网发现不可用，可使用邀请直接加入"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"local": n.lan.Local(), "addresses": n.lan.Addresses(), "rooms": n.lan.Rooms(), "warning": warning})
+		return
+	case "/lan/publish":
+		var a struct{ Name, Invite string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&a) != nil {
+			http.Error(w, "无效的房间信息", 400)
+			return
+		}
+		if n.lan != nil {
+			n.lan.Publish(a.Name, a.Invite)
+		}
+	case "/lan/stop":
+		n.stop()
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
+	// Some Windows installations associate .js with text/plain in the registry.
+	mime.AddExtensionType(".js", "text/javascript")
+	mime.AddExtensionType(".css", "text/css")
+	assets, _ := fs.Sub(files, "dist")
+	public := http.FileServerFS(assets)
+	mux := http.NewServeMux()
+	mux.Handle("/desktop/", shell)
+	mux.Handle("/lan/", lan)
+	mux.HandleFunc("/game", game.Bridge)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Host != address {
+			http.Error(w, "主机无效", 403)
+			return
+		}
+		if r.Method == "GET" && r.URL.Path != "/game" {
+			public.ServeHTTP(w, r)
+			return
+		}
+		provided, expected := r.Header.Get("Authorization"), "Bearer "+key
+		if r.URL.Path == "/game" && r.Method == "GET" {
+			provided, expected = r.Header.Get("Sec-WebSocket-Protocol"), "wv-"+key
+		} else if r.Method != "POST" || r.URL.Path == "/game" {
+			http.Error(w, "请求无效", 405)
+			return
+		}
+		if r.Header.Get("Origin") != "http://"+address || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			http.Error(w, "本机请求未通过验证", 403)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func run() error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	l, err := net.Listen("tcp4", address)
+	if err != nil {
+		return errors.New("无法启动织界，请检查是否已在运行，或本机端口 38261 是否被占用。")
+	}
+	defer l.Close()
+	var nonce [32]byte
+	rand.Read(nonce[:])
+	key := hex.EncodeToString(nonce[:])
+	shell := desktop.New()
+	lan := &localNetwork{}
+	defer func() { lan.mu.Lock(); defer lan.mu.Unlock(); lan.stop() }()
+	server := &http.Server{Handler: bridge(key, shell, lan), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	defer server.Close()
+	go server.Serve(l)
+	return shell.Run("http://" + address + "/#native=" + key)
+}
+func main() {
+	if game.RunHelper() {
+		return
+	}
+	if err := run(); err != nil {
+		desktop.Alert(err.Error())
+	}
+}
