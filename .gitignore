@@ -15,3 +15,5 @@ registration/
 nodes.json
 nodes.tmp
 admin.sock
+
+__pycache__/

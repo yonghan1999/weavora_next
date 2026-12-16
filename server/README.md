@@ -1,16 +1,27 @@
-# 织界 1.2.0 信令服务
+# 织界 1.2.1 信令服务
 
 同一个 Rust 程序可以充当独立信令节点，也能同时运行公共节点目录和九位房间号服务。
 
 | 目标 | 部署方式 |
 | --- | --- |
-| 在指定的固定公网 IP 上运行官方入口 | [无 Docker 部署中心](#固定-ip-部署中心) |
-| 自建信令，分享 HTTPS 邀请链接 | [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose)，两者默认只运行普通信令 |
+| 在指定的固定公网 IP 上运行官方入口 | [一键部署](INSTALL.md)选 1，或[手工部署中心](#固定-ip-部署中心) |
+| 自建信令，分享 HTTPS 邀请链接 | [一键部署](INSTALL.md)选 2，也可使用 [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose) |
 | 将普通节点接入公共目录，或审核、撤销节点 | [注册和审核指南](REGISTRY.md) |
 
-1.2.0 客户端默认连接的中心为 `101.42.1.164`。这个地址必须实际部署并持有匹配的受信任证书，才能提供自动选点和房间号。自行架设其他地址的中心不会改变客户端默认入口。自建普通节点可使用自有域名或公网 IP，邀请链接的页面和 WSS 由同一节点提供。仅连接自己信任的运营者。
+1.2.1 客户端默认连接的中心为 `101.42.1.164`。这个地址必须实际部署并持有匹配的受信任证书，才能提供自动选点和房间号。自行架设其他地址的中心不会改变客户端默认入口。自建普通节点可使用自有域名或公网 IP，邀请链接的页面和 WSS 由同一节点提供。仅连接自己信任的运营者。
 
 客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。没有 TURN 中继，网络阻断 UDP 时仍可能无法直连。
+
+## 一键部署
+
+在专用 Debian 或 Ubuntu 服务器上，放通 TCP 80 和 443，解压可信的 Linux 构建附件后进入该目录。校验通过后运行安装器，无需 Docker。
+
+```sh
+sha256sum -c SHA256SUMS.txt
+sudo bash install.sh
+```
+
+选 `1` 部署中心或 `2` 部署普通节点，按提示填写地址和证书邮箱。安装后使用 `sudo weavora` 管理。普通节点需要加入公共目录时再选 `3`。安装器使用独立的代理、证书和 systemd 服务。详见[一键部署、更新和回滚](INSTALL.md)。已使用安装器的主机无需执行下方手工安装步骤。
 
 ## 估算内存
 
@@ -18,7 +29,7 @@
 
 ## 固定 IP 部署中心
 
-以下步骤供拥有目标 IP 的管理员在专用 Linux 主机上执行。无需域名或 Docker。先验证下载包的 SHA-256、解压并进入目录。示例使用 systemd、Caddy 2.11 官方软件包（服务与运行用户均为 `caddy`）和 Certbot 5.4 或更新版本。请校准时间，允许公网入站 TCP 80 和 443，确保端口没有其他站点占用。不要对公网开放 8765。
+以下是手工部署方案，供拥有目标 IP 的管理员在专用 Linux 主机上执行。无需域名或 Docker。先验证下载包的 SHA-256、解压并进入目录。示例使用 systemd、Caddy 2.11 官方软件包（服务与运行用户均为 `caddy`）和 Certbot 5.4 或更新版本。请校准时间，允许公网入站 TCP 80 和 443，确保端口没有其他站点占用。不要对公网开放 8765。
 
 ### 1. 安装中心
 
@@ -81,7 +92,7 @@ openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164
 
 适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 
-内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.0-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.0-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
+内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.1-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.1-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
 
 ```sh
 export WEAVORA_DOMAIN=join.example.org
@@ -132,13 +143,17 @@ caddy run --config Caddyfile
 
 ## 更新与回退
 
-更新前记录源码版本或保留上一个二进制包。Docker 部署切换到目标版本的源码后在相同目录执行 `docker compose up -d --build`，回退时用先前版本重复该步骤。保留 Caddy 的持久卷和域名设置。使用独立程序时先停旧进程再替换二进制，确认健康检查和新建房间都成功。
+使用安装器时运行 `sudo weavora update` 或 `sudo weavora rollback`，再用 `sudo weavora status` 检查。
 
-中心更新前一并备份服务单元和 `/var/lib/weavora/nodes.json`（如已生成）。该文件含节点审核状态与心跳凭据的 SHA-256 摘要，请保护备份。停止 `weavora-center` 后替换程序，再启动并检查健康、节点目录、发号与入房。回退时同步恢复对应的程序和单元，确认可读取登记数据并保留最新的审核和撤销状态。第三方节点需等下一次心跳才恢复在线。重启后请房主重新核对并分享新号码。
+手工更新前记录源码版本或保留上一个二进制包。Docker 部署切换到目标版本的源码后在相同目录执行 `docker compose up -d --build`，回退时用先前版本重复该步骤。保留 Caddy 的持久卷和域名设置。使用独立程序时先停旧进程再替换二进制，确认健康检查和新建房间都成功。
+
+手工部署的中心更新前一并备份服务单元和 `/var/lib/weavora/nodes.json`（如已生成）。该文件含节点审核状态与心跳凭据的 SHA-256 摘要，请保护备份。停止 `weavora-center` 后替换程序，再启动并检查健康、节点目录、发号与入房。回退时同步恢复对应的程序和单元，确认可读取登记数据并保留最新的审核和撤销状态。第三方节点需等下一次心跳才恢复在线。重启后请房主重新核对并分享新号码。
 
 仅需自建 WSS 时，也可按 [Go 服务指南](https://github.com/yonghan1999/weavora_next/blob/main/cmd/signald/README.md) 部署支持直接配置 TLS 的独立程序。Go 服务通过完整 WSS 邀请入房，代理后使用共享的 IP 限额，不提供 HTTPS 邀请页、目录或九位号码。服务不可用时，可使用 WV1 手动邀请。
 
 ## 从源码构建与验证
+
+安装器只用 Python 标准库和 Bash。修改 `server/installer/*.py` 后，运行 `node scripts/package-server.mjs --refresh-installer` 同步启动器中的模块摘要，否则打包会失败。在仓库根目录运行 `python3 -B -m unittest discover -s server/check -p 'test_*.py'` 和 `bash server/install.sh install-center --dry-run`。将 `CADDY` 和 `CERTBOT` 指向本机 Caddy 2.11.9 与虚拟环境中的 Certbot 5.4.0 可额外运行真实代理轮换和参数解析测试。
 
 在仓库根目录执行。构建只需 Rust stable，开发时启用 rustfmt 和 Clippy。协议检查需要 Node.js 24，Go 对照需要项目指定的 Go 工具链。以下示例假设未覆盖 Cargo 的构建输出目录。
 

@@ -6,19 +6,19 @@
 
 ## 下载与启动
 
-登录 GitHub，打开 [构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml)，选择 main 最近一次成功的 1.2.0 构建。在页面底部的 Artifacts 下载对应附件。附件有保留期限，过期后可从源码构建。客户端与安装程序未签名，请从可信来源获取，解压附件并核对其中的 SHA-256。无需关闭 Windows 安全防护。
+登录 GitHub，打开 [构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml)，选择 main 上与所需版本对应的成功构建。在页面底部的 Artifacts 下载对应附件。附件有保留期限，过期后可从源码构建。客户端与安装程序未签名，请从可信来源获取，解压附件并核对其中的 SHA-256。无需关闭 Windows 安全防护。
 
 | 附件 | 用途 |
 | --- | --- |
 | `WeavoraLite-Windows-x64` | 安装程序、便携包、源码和校验清单。安装版可从浏览器唤起，便携版需解压完整目录再运行 `WeavoraLite.exe` |
-| `Weavora-signald-Linux` | 可选的 Rust 信令服务，内含 AMD64、ARM64 两种压缩包、部署示例和校验清单 |
+| `Weavora-signald-Linux` | 可选的 Rust 信令服务，内含 AMD64、ARM64 两种压缩包、[一键安装脚本](server/INSTALL.md)和校验清单 |
 | `Weavora-UDP-Check-Windows-x64` | 独立测试虚拟网卡的双向 UDP 通信，使用端口 45319 |
 
 首次启动需要 [Microsoft Edge WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/)。输入昵称后进入大厅，麦克风首次默认关闭。跨网是默认模式，点击「检测跨网条件」可检查公网 IPv4 和 IPv6 候选。默认启用小米、芒果 TV 和哔哩哔哩三个 STUN 节点，可自定义列表，最多 6 个。
 
 ## 九位房间号加入
 
-1.2.0 的默认中心是 `101.42.1.164`。**管理员需要先完成[固定 IP 部署](server/README.md#固定-ip-部署中心)**，包括可信 IP 证书和自动续期。内置地址不代表服务已经上线。中心不可用时，可用自建 WSS 邀请或下方的 WV1 手动交换。
+1.2.1 Alpha 的默认中心是 `101.42.1.164`。管理员需先完成[一键部署](server/INSTALL.md)。在专用 Debian 或 Ubuntu 服务器上解压 Linux 附件后，运行 `sudo bash install.sh`，选择 `1` 安装中心和证书续期服务。内置地址不代表服务已经上线。中心不可用时，可用自建 WSS 邀请或下方的 WV1 手动交换。
 
 1. 房主直接建房，点「邀请队友 → 自动邀请」，把九位号码告诉朋友。每三位间的空格可以省略。
 2. 队友在大厅输入号码。如有房间密码，单独填写后点「确认加入」。客户端向中心申请，显示本次信令节点和六位校验码。
@@ -132,6 +132,6 @@ npm run dev
 
 ## 验收范围
 
-详见 [1.2.0 验收记录](docs/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/verification-1.1.0.md)。
+一键部署的安装、更新和回滚见[部署指南](server/INSTALL.md)。历史验证详见 [1.2.0 验收记录](docs/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/verification-1.1.0.md)。
 
 自动化测试覆盖 Linux 本机多端连接、回环 UDP STUN、两个浏览器进程经模拟 NAT 双向打洞和单侧可达时的反向连接，以及 Windows 构建和静默安装卸载。Windows 窗口交互、真实声卡、跨地区 NAT、Wintun 权限与清理、游戏兼容性、冷启动和资源目标仍需在目标系统上确认。请在两台不同网络的 Windows 电脑上依次验证邀请、双向文字和语音、长时间通话、断网恢复、实际进入同一局游戏和退出后路由清理。

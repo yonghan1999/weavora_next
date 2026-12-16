@@ -1,0 +1,606 @@
+"""Weavora single-host deployment. Run through install.sh or /usr/local/sbin/weavora."""
+import argparse
+import contextlib
+import fcntl
+import grp
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bundle
+import tls
+
+OFFICIAL = "101.42.1.164"
+APP = Path("/opt/weavora")
+ETC = Path("/etc/weavora")
+STATE = Path("/var/lib/weavora")
+PROXY_STATE = Path("/var/lib/weavora-proxy")
+UNITS = Path("/etc/systemd/system")
+COMMAND = Path("/usr/local/sbin/weavora")
+SIGNAL = "weavora-signald.service"
+PROXY = "weavora-proxy.service"
+RENEW = "weavora-renew.timer"
+HEART = "weavora-heartbeat.service"
+SERVICES = [HEART, RENEW, "weavora-renew.service", PROXY, SIGNAL]
+ACTIONS = {
+    "install-center": "安装中心服务器",
+    "install-node": "安装普通信令节点",
+    "register": "注册到官方中心并启用心跳",
+    "update": "更新信令服务",
+    "rollback": "回滚信令服务",
+    "status": "查看状态和检查连接",
+    "logs": "查看最近日志",
+    "uninstall": "卸载并保留数据与证书",
+}
+
+
+def arch_name():
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+    if platform.system() != "Linux" or platform.machine().lower() not in arch:
+        raise ValueError("请使用 x86_64 或 ARM64 Linux")
+    return arch[platform.machine().lower()]
+
+
+def public_host(value):
+    """Canonical host for Caddy, ACME and the registry. No paths or ports."""
+    value = value.strip().lower()
+    if value.startswith("[") and value.endswith("]") and ":" in value:
+        value = value[1:-1]
+    if ":" in value or re.fullmatch(r"[0-9.]+", value):
+        ip = ipaddress.ip_address(value)
+        if (not ip.is_global or ip.is_multicast or "%" in value
+                or (ip.version == 6 and ip not in ipaddress.ip_network("2000::/3"))
+                or (ip.version == 6 and any(ip in ipaddress.ip_network(net)
+                                             for net in ("2001::/23", "2002::/16", "3fff::/20")))
+                or (ip.version == 4 and ip in ipaddress.ip_network("192.0.0.0/24"))
+                or (ip.version == 4 and ip in ipaddress.ip_network("192.88.99.0/24"))):
+            raise ValueError("需要公网 IP 地址")
+        return str(ip)
+    if (len(value) > 253 or not re.search(r"\.[a-z]+$", value)
+            or value.endswith((".localhost", ".local", ".lan", ".home.arpa"))
+            or not all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s)
+                       for s in value.split("."))):
+        raise ValueError("请填写公网 IP 或域名，不含协议、路径和端口")
+    return value
+
+
+def authority(host):
+    return f"[{host}]" if ":" in host else host
+
+
+def endpoint(host):
+    return "wss://" + authority(host) + "/ws"
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, **kwargs)
+
+
+def system(*args):
+    run("systemctl", *args)
+
+
+def unit(host, role, heartbeat=False):
+    start = f"{APP}/current/weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1"
+    if role == "center":
+        start += f" -registry {STATE} -public {endpoint(host)}"
+    if heartbeat:
+        start = f"{APP}/current/register-node.sh run {STATE}/registration"
+    return f"""[Unit]
+Description=Weavora {'node heartbeat' if heartbeat else 'signaling ' + role}
+After={'network-online.target ' + SIGNAL if heartbeat else 'network.target'}
+
+[Service]
+User=weavora
+Group=weavora
+StateDirectory=weavora
+StateDirectoryMode=0700
+UMask=0077
+ExecStart={start}
+Restart={'on-abnormal' if heartbeat else 'on-failure'}
+RestartSec=3
+LimitNOFILE=4096
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def write(path, content, mode=0o644):
+    """Atomic publication in a root-controlled directory."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        f.write(content.encode())
+        os.fchmod(f.fileno(), mode)
+    try:
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save(cfg):
+    write(ETC / "install.json", json.dumps(cfg, sort_keys=True) + "\n", 0o600)
+
+
+def config():
+    path = ETC / "install.json"
+    if ETC.is_symlink() or path.is_symlink() or (ETC.exists() and (
+            ETC.stat().st_uid != os.geteuid() or ETC.stat().st_mode & 0o022)):
+        raise RuntimeError("安装目录权限不安全，请检查 /etc/weavora")
+    if not path.exists():
+        return None
+    cfg = json.loads(path.read_text())
+    if (cfg.get("role") not in ("center", "node") or public_host(cfg["host"]) != cfg["host"]
+            or cfg.get("status") not in ("installing", "installed", "removed")):
+        raise ValueError("安装记录损坏，请检查 /etc/weavora/install.json")
+    return cfg
+
+
+def check_ports():
+    for port in (80, 443, 8765):
+        for family, host in [(socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")]:
+            try:
+                with socket.socket(family) as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    sock.bind((host, port))
+            except OSError as exc:
+                if family == socket.AF_INET6 and exc.errno in (97, 99):
+                    continue
+                raise RuntimeError(f"无法监听 TCP {port}，请检查是否已有其他服务占用。不会停用现有服务。") from exc
+
+
+def health(cfg, attempts=1):
+    """Probe local Rust and HTTPS using the real hostname and system CA.
+    Route TLS to loopback even when a cloud provider uses 1:1 NAT.
+    """
+    host = cfg["host"]
+    for n in range(attempts):
+        try:
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)) as conn:
+                conn.request("GET", "/healthz")
+                if conn.getresponse().status != 204:
+                    raise ValueError("本机健康接口未返回 204")
+            for path in ["/healthz"] + (["/v1/nodes"] if cfg["role"] == "center" else []):
+                with contextlib.closing(http.client.HTTPSConnection(host, 443, timeout=3)) as conn:
+                    with socket.create_connection(("127.0.0.1", 443), timeout=3) as sock:
+                        conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                        conn.request("GET", path)
+                        res = conn.getresponse()
+                        if path == "/healthz" and res.status != 204:
+                            raise ValueError("HTTPS 健康接口未返回 204")
+                        if path == "/v1/nodes":
+                            nodes = json.loads(res.read(65536))["nodes"]
+                            if (res.status != 200 or not nodes or not nodes[0]["official"]
+                                    or nodes[0]["url"] != endpoint(host)):
+                                raise ValueError("中心目录与配置不匹配")
+            print("本机及 TLS 健康检查通过，公网可达性请从外网另行验证。")
+            return
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+            if n + 1 == attempts:
+                raise RuntimeError(f"健康检查失败，{exc}") from exc
+            time.sleep(1)
+
+
+def preflight(cfg, host, role):
+    if cfg and cfg["status"] != "removed":
+        raise RuntimeError("已安装或上次安装中断。请查看状态，使用 update 或先执行 uninstall。")
+    if cfg and not cfg.get("failed") and (cfg["host"], cfg["role"]) != (host, role):
+        raise RuntimeError("保留的数据属于其他角色或地址，请先检查并备份 /etc/weavora 和 /var/lib/weavora。")
+    paths = [APP, COMMAND, ETC / "Caddyfile", ETC / "tls"]
+    for directory in [UNITS, Path("/run/systemd/system"), Path("/usr/lib/systemd/system"),
+                      Path("/usr/local/lib/systemd/system"), Path("/lib/systemd/system")]:
+        for name in SERVICES:
+            paths.extend([directory / name, directory / (name + ".d")])
+    if not cfg:
+        paths.extend([ETC, STATE, PROXY_STATE])
+    elif STATE.is_symlink() or PROXY_STATE.is_symlink():
+        raise RuntimeError("服务数据目录不能是符号链接")
+    for path in paths:
+        if os.path.lexists(path):
+            raise RuntimeError(f"已有文件或服务 {path}，不会覆盖，请先核对。")
+    for user in ["weavora", "weavora-proxy"]:
+        try:
+            group = grp.getgrnam(user)
+        except KeyError:
+            group = None
+        try:
+            item = pwd.getpwnam(user)
+        except KeyError:
+            if group is not None or Path("/var/lib", user).exists():
+                raise RuntimeError(f"已有同名用户组或数据 {user}，请先核对。")
+            continue
+        if (not cfg or item.pw_uid == 0 or item.pw_dir != f"/var/lib/{user}"
+                or item.pw_shell != "/usr/sbin/nologin" or not group
+                or group.gr_gid != item.pw_gid or group.gr_mem):
+            raise RuntimeError(f"已有同名账号 {user}，请先核对。")
+    check_ports()
+
+
+def prepare():
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    run("apt-get", "update", env=env)
+    run("apt-get", "install", "-y", "--no-install-recommends",
+        "ca-certificates", "python3-venv", "curl", "openssl", "util-linux", "passwd", env=env)
+    for user in ["weavora", "weavora-proxy"]:
+        try:
+            pwd.getpwnam(user)
+        except KeyError:
+            run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir",
+                f"/var/lib/{user}", "--shell", "/usr/sbin/nologin", user)
+
+
+def staged_files(dest, arch, source):
+    # A single extracted Linux tarball also includes an inner manifest.
+    if source and source.is_dir() and (source / "SIGNAL-SHA256SUMS.txt").is_file():
+        manifest = bundle.read_file(source / "SIGNAL-SHA256SUMS.txt", 16384).decode("ascii").splitlines()
+        for name in ("VERSION", "weavora-signald", "register-node.sh"):
+            data = bundle.read_file(source / name, 128 if name == "VERSION" else 8 << 20)
+            if f"{hashlib.sha256(data).hexdigest()}  {name}" not in manifest:
+                raise ValueError(f"{name} SHA-256 校验失败")
+            if name == "VERSION":
+                version = data.decode("ascii").strip()
+                if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                    raise ValueError("服务版本号无效")
+                continue
+            if name == "weavora-signald":
+                bundle.check_elf(data, arch)
+            elif not data.startswith(b"#!/bin/sh\n"):
+                raise ValueError("注册脚本格式异常")
+            (dest / name).write_bytes(data)
+            (dest / name).chmod(0o755)
+        return version
+    return bundle.obtain(dest, arch, source)
+
+
+def build_id(directory, version):
+    digest = hashlib.sha256()
+    for name in ("weavora-signald", "register-node.sh"):
+        data = bundle.read_file(directory / name, 8 << 20)
+        digest.update(hashlib.sha256(data).digest())
+    return f"{version}-{digest.hexdigest()[:16]}"
+
+
+@contextlib.contextmanager
+def verified(arch, source, current="1.2.1"):
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        version = staged_files(directory, arch, source)
+        os.environ.pop("GH_TOKEN", None)
+        if not source and tuple(map(int, version.split("."))) < tuple(map(int, current.split("-")[0].split("."))):
+            raise ValueError("最新成功构建的版本偏旧，已停止自动安装。请用 --bundle 指定同版构建。")
+        build = build_id(directory, version)
+        print(f"已验证信令服务 {build} ({arch})")
+        yield directory, build
+
+
+def store(directory, build):
+    releases = APP / "releases"
+    releases.mkdir(mode=0o755, exist_ok=True)
+    releases.chmod(0o755)
+    if not (releases / build).exists():
+        with tempfile.TemporaryDirectory(dir=releases) as tmp:
+            release = Path(tmp) / build
+            shutil.copytree(directory, release)
+            release.chmod(0o755)
+            release.rename(releases / build)
+
+
+def check_build(build):
+    if not re.fullmatch(r"\d+\.\d+\.\d+-[0-9a-f]{16}", build):
+        raise ValueError("构建编号无效")
+    release = APP / "releases" / build
+    if release.is_symlink() or build_id(release, build.split("-")[0]) != build:
+        raise ValueError("已保存的构建校验失败")
+    return release
+
+
+def activate(build):
+    release = check_build(build)
+    tmp = APP / ".next"
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(release)
+    tmp.replace(APP / "current")
+
+
+def uninstall(cfg):
+    # The ACME account and registration state are intentionally left intact.
+    for name in SERVICES:
+        if (UNITS / name).is_file():
+            if name != "weavora-renew.service":
+                system("disable", "--now", name)
+            else:
+                system("stop", name)
+            (UNITS / name).unlink()
+    system("daemon-reload")
+    COMMAND.unlink(missing_ok=True)
+    (ETC / "Caddyfile").unlink(missing_ok=True)
+    for path in (ETC / "tls", APP):
+        if path.exists():
+            shutil.rmtree(path)
+    save({"status": "removed", "host": cfg["host"], "role": cfg["role"],
+          "failed": cfg["status"] == "installing" and cfg.get("first", False)})
+    print("已停用并删除托管程序。保留系统用户、证书、审核和注册数据，重新注册前请先核对原申请。")
+
+
+def install(host, role, email, arch, source):
+    with verified(arch, source) as (folder, build):
+        deploy(host, role, email, arch, folder, build)
+
+
+def deploy(host, role, email, arch, folder, build):
+    prior = config()
+    cfg = {"status": "installing", "host": host, "role": role,
+           "first": not prior or prior.get("failed", False)}
+    ETC.mkdir(mode=0o755, exist_ok=True)
+    ETC.chmod(0o755)
+    save(cfg)
+    try:
+        APP.mkdir()
+        APP.chmod(0o755)
+        store(folder, build)
+        activate(build)
+        prepare()
+        for name in ("tls.py", "bundle.py", "manage.py"):
+            write(APP / name, (HERE / name).read_text())
+        tls.install_tools(arch)
+        tls.provision(host, email)
+        units = tls.units()
+        units[SIGNAL] = unit(host, role)
+        if role == "node":
+            units[HEART] = unit(host, role, True)
+        for name, contents in units.items():
+            write(UNITS / name, contents)
+        system("daemon-reload")
+        system("enable", "--now", SIGNAL, PROXY, RENEW)
+        health(cfg, 12)
+        COMMAND.parent.mkdir(parents=True, exist_ok=True)
+        write(COMMAND, f'#!/bin/sh\nexec /usr/bin/python3 -IB {APP}/manage.py "$@"\n', 0o755)
+        cfg.pop("first")
+        cfg.update(status="installed", active=build)
+        save(cfg)
+    except (Exception, KeyboardInterrupt):
+        print("安装未完成，正在清理本次托管的服务。", file=sys.stderr)
+        uninstall(cfg)
+        raise
+    print(f"安装完成。信令地址 {endpoint(host)}，以后运行 sudo weavora 管理。")
+    if role == "node":
+        print("如需加入公共目录，请执行 sudo weavora register。管理员批准后才会上线。")
+
+
+def register(cfg):
+    # Read the saved addresses as the unprivileged service user. Never
+    # process its writable credential files as root.
+    folder = STATE / "registration"
+    center = "https://" + OFFICIAL
+    node = endpoint(cfg["host"])
+    prefix = ("runuser", "-u", "weavora", "--")
+    if os.path.lexists(folder):
+        for name, expected in [("center", center), ("node", node)]:
+            result = run(*prefix, "head", "-c", "512", folder / name, capture_output=True)
+            if result.stdout != (expected + "\n").encode():
+                raise RuntimeError("注册目录与当前节点不匹配，保留原凭据，请核对。")
+        ident = run(*prefix, "head", "-c", "32", folder / "id", capture_output=True).stdout
+        if not re.fullmatch(rb"[a-f0-9]{16}\n", ident):
+            raise RuntimeError("申请记录损坏，请核对原凭据。")
+        run(*prefix, "test", "-s", folder / "header")
+        print("复用已有凭据，申请 ID", ident.decode("ascii").strip())
+    else:
+        run(*prefix, APP / "current/register-node.sh", "apply", center, node, folder)
+    system("enable", "--now", HEART)
+    print("已启用心跳。请向中心管理员提供申请 ID 和公开地址，不要发送凭据文件。")
+
+
+def heartbeat_enabled(cfg):
+    return (cfg["role"] == "node" and subprocess.run(
+        ["systemctl", "is-enabled", "--quiet", HEART]).returncode == 0)
+
+
+def restart(cfg):
+    system("restart", SIGNAL)
+    health(cfg, 12)
+    if heartbeat_enabled(cfg):
+        system("try-restart", HEART)
+
+
+def restore(cfg):
+    print("切换未完成，正在恢复原程序。", file=sys.stderr)
+    activate(cfg["active"])
+    restart(cfg)
+    save({k: v for k, v in cfg.items() if k != "pending"})
+
+
+def switch(cfg, build):
+    old = cfg["active"]
+    check_build(old)
+    if (APP / "current").resolve(strict=True) != APP / "releases" / old:
+        raise RuntimeError("当前程序与安装记录不一致，请先检查 /opt/weavora/current")
+    if build == old:
+        print("当前已是同一构建，无需重启。")
+        return
+    check_build(build)
+    # If interrupted between rename and health verification, rollback can
+    # always restore the last known-good target from the durable record.
+    save(dict(cfg, pending=build))
+    try:
+        activate(build)
+        restart(cfg)
+        save(dict(cfg, active=build, previous=old))
+    except (Exception, KeyboardInterrupt):
+        restore(cfg)
+        raise
+    print(f"已切换到 {build}，回滚目标 {old}。请房主重新分享邀请。")
+
+
+def status(cfg):
+    print(cfg["role"], endpoint(cfg["host"]), cfg["active"])
+    if cfg.get("previous"):
+        print("备选版本", cfg["previous"])
+    if (APP / "current").resolve(strict=True) != check_build(cfg["active"]):
+        raise RuntimeError("当前程序与安装记录不一致，请检查 /opt/weavora/current")
+    required = [SIGNAL, PROXY, RENEW]
+    if heartbeat_enabled(cfg):
+        required.append(HEART)
+    failed = []
+    for name in required:
+        print(name, flush=True)
+        if subprocess.run(["systemctl", "is-active", name]).returncode != 0:
+            failed.append(name)
+    if subprocess.run(["systemctl", "is-failed", "--quiet", "weavora-renew.service"]).returncode == 0:
+        failed.append("weavora-renew.service")
+    if failed:
+        raise RuntimeError("服务异常 " + ", ".join(failed))
+    health(cfg)
+
+
+def options():
+    p = argparse.ArgumentParser(description="织界信令服务 · 无 Docker 部署和管理，省略命令进入菜单")
+    p.add_argument("action", nargs="?", choices=list(ACTIONS))
+    p.add_argument("--host", help="本机公网 IP 或域名，中心默认 " + OFFICIAL)
+    p.add_argument("--email", help="Let's Encrypt 账户联系邮箱")
+    p.add_argument("--bundle", type=Path, help="本地 Linux 附件 ZIP、带校验清单的目录或 tar.gz")
+    p.add_argument("--dry-run", action="store_true", help="预览操作和校验本地包，不联网、不修改系统")
+    p.add_argument("--yes", action="store_true", help="确认操作，安装时同时表示同意 Let's Encrypt 服务条款")
+    args = p.parse_args()
+    if not args.action:
+        for i, label in enumerate(ACTIONS.values(), 1):
+            print(f"  {i}. {label}")
+        number = input("请选择操作 [0 退出] ").strip()
+        if number in ("", "0"):
+            sys.exit(0)
+        if number not in [str(i) for i in range(1, len(ACTIONS) + 1)]:
+            p.error("菜单选项无效")
+        args.action = list(ACTIONS)[int(number) - 1]
+    installing = args.action.startswith("install-")
+    if not installing and (args.email or args.host):
+        p.error("--host 和 --email 仅用于安装")
+    if args.bundle and not installing and args.action != "update":
+        p.error("--bundle 仅用于安装或更新")
+    return args
+
+
+def main():
+    args = options()
+    action = args.action
+    arch = arch_name()
+    source = args.bundle
+    if source or action not in ("install-center", "install-node", "update"):
+        os.environ.pop("GH_TOKEN", None)
+    installing = action.startswith("install-")
+    print(f"织界 · {ACTIONS[action]} · Linux {arch}")
+    if installing:
+        role = action.split("-")[1]
+        default = OFFICIAL if role == "center" else ""
+        host = args.host or default
+        if not args.host and not args.yes and not args.dry_run:
+            host = input(f"公网 IP 或域名 [{default}] ").strip() or default
+        host = public_host(host)
+        email = args.email
+        if not email and not args.yes and not args.dry_run:
+            email = input("证书联系邮箱 ").strip()
+        if (email or not args.dry_run) and not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]+", email or ""):
+            raise ValueError("请用 --email 填写有效的联系邮箱")
+        if source is None and os.environ.get("WEAVORA_INPUT_DIR"):
+            directory = Path(os.environ["WEAVORA_INPUT_DIR"])
+            if any((directory / n).is_file() for n in ("SHA256SUMS.txt", "SIGNAL-SHA256SUMS.txt")):
+                if not args.dry_run and directory.stat().st_mode & 0o022:
+                    raise ValueError("请将附件解压到私有目录或用 --bundle 指定可信文件")
+                source = directory
+        print(f"服务地址 {endpoint(host)}。使用专用主机，公网需放通 TCP 80、443，8765 仅供回环访问。")
+        print("将安装依赖和专用代理，申请可信证书并启用自动续期，创建 systemd 服务。")
+        print("继续安装表示同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/")
+    elif action == "register":
+        print(f"将向中心 {OFFICIAL} 公开本节点地址、提交申请并启用持续心跳。")
+    elif action == "uninstall":
+        print("将停用托管服务并删除程序，保留证书、账号和注册数据。")
+    elif action in ("update", "rollback"):
+        print("切换服务会中断信令并使房间号失效，保留审核与注册记录。")
+    if installing or action == "update":
+        print("服务包来源", source or "GitHub Actions 最近成功的 main 构建")
+    if args.dry_run:
+        if source:
+            with tempfile.TemporaryDirectory() as dest:
+                print("信令包校验通过", staged_files(Path(dest), arch, source))
+        print("预览结束，未安装、申请证书或修改系统。")
+        return
+    if os.geteuid() != 0:
+        raise RuntimeError("请使用 sudo 执行，或用 --dry-run 预览")
+    if not Path("/run/systemd/system").is_dir():
+        raise RuntimeError("需要运行 systemd 的 Linux 主机")
+    if installing and (not shutil.which("apt-get") or sys.version_info < (3, 10)):
+        raise RuntimeError("自动安装需要 apt 和 Python 3.10+，推荐 Debian 12/13 或 Ubuntu 22.04/24.04")
+    if action not in ("status", "logs") and not args.yes:
+        prompt = "确认执行并同意上述条款" if installing else "确认执行"
+        if input(f"{prompt}？[y/N] ").strip().lower() not in ("y", "yes"):
+            print("已取消。")
+            return
+
+    with open("/run/weavora-install.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("已有管理操作在进行") from None
+        cfg = config()
+        if installing:
+            preflight(cfg, host, role)
+            install(host, role, email, arch, source)
+            return
+        if not cfg or cfg["status"] == "removed":
+            raise RuntimeError("未安装由本脚本管理的服务")
+        if action == "uninstall":
+            uninstall(cfg)
+        elif action == "logs":
+            run("journalctl", "--no-pager", "-n", "100", *[v for s in SERVICES for v in ("-u", s)])
+        elif cfg["status"] != "installed":
+            raise RuntimeError("安装中断，请先核对日志并运行卸载")
+        elif cfg.get("pending"):
+            if action != "rollback":
+                raise RuntimeError("上次切换中断，请用 sudo weavora rollback 恢复原程序")
+            restore(cfg)
+        elif action == "update":
+            with verified(arch, source, cfg["active"]) as (folder, build):
+                store(folder, build)
+                switch(cfg, build)
+        elif action == "rollback":
+            if not cfg.get("previous"):
+                raise RuntimeError("没有可回滚的版本")
+            switch(cfg, cfg["previous"])
+        elif action == "register":
+            if cfg["role"] != "node":
+                raise RuntimeError("只有普通节点需要申请注册")
+            health(cfg)
+            register(cfg)
+        elif action == "status":
+            status(cfg)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C.UTF-8")
+    try:
+        main()
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError, http.client.HTTPException) as error:
+        sys.exit(f"操作失败，{error}")
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("操作已取消。")

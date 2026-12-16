@@ -14,6 +14,26 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+const checksums = (dir, files) => files.map((file) => `${sha256(join(dir, file))}  ${file}\n`).join('')
+const modules = ['manage.py', 'bundle.py', 'tls.py']
+const launcher = 'server/install.sh'
+const source = readFileSync(launcher, 'utf8')
+const missing = new Set(modules)
+const pinned = source.replace(/^    '(\w+\.py)': '[^'\r\n]+',$/gm, (_, file) => {
+  if (!missing.delete(file)) throw new Error(`Unexpected or duplicate installer module: ${file}`)
+  return `    '${file}': '${sha256(join('server/installer', file))}',`
+})
+if (missing.size) throw new Error(`Missing installer pins: ${[...missing].join(', ')}`)
+if (source.match(/^payload=''$/gm)?.length !== 1) throw new Error('Expected one empty installer payload')
+if (process.argv[2] === '--refresh-installer') {
+  writeFileSync(launcher, pinned)
+  process.exit(0)
+}
+if (source !== pinned) {
+  throw new Error('Stale installer hashes. Run node scripts/package-server.mjs --refresh-installer')
+}
+
 const manifest = ['--manifest-path', 'server/Cargo.toml', '--locked']
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric x.y.z version')
@@ -48,7 +68,22 @@ execFileSync(
     },
   },
 )
-const sums = []
+// Only embed the pinned files, with stable metadata independent of the build host.
+const payload = execFileSync('tar', [
+  '-czf',
+  '-',
+  '--owner=0',
+  '--group=0',
+  '--mode=0644',
+  '--mtime=@0',
+  '-C',
+  'server/installer',
+  ...modules,
+]).toString('base64')
+const installer = join(out, 'install.sh')
+writeFileSync(installer, source.replace(/^payload=''$/m, `payload='${payload}'`))
+chmodSync(installer, 0o755)
+const artifacts = ['install.sh']
 for (const [arch, target] of Object.entries(targets)) {
   const meta = JSON.parse(
     run('cargo', ['metadata', ...manifest, '--format-version=1', '--filter-platform', target]),
@@ -62,8 +97,10 @@ for (const [arch, target] of Object.entries(targets)) {
     mkdirSync(dir)
     copyFileSync(join(meta.target_directory, target, 'release', pkg.name), join(dir, pkg.name))
     copyFileSync('LICENSE', join(dir, 'LICENSE'))
+    copyFileSync(installer, join(dir, 'install.sh'))
     for (const file of [
       'README.md',
+      'INSTALL.md',
       'REGISTRY.md',
       'register-node.sh',
       'weavora-center.service',
@@ -75,6 +112,11 @@ for (const [arch, target] of Object.entries(targets)) {
       copyFileSync(join('server', file), join(dir, file))
       if (file.endsWith('.sh')) chmodSync(join(dir, file), 0o755)
     }
+    writeFileSync(join(dir, 'VERSION'), `${version}\n`)
+    writeFileSync(
+      join(dir, 'SIGNAL-SHA256SUMS.txt'),
+      checksums(dir, ['VERSION', pkg.name, 'register-node.sh']),
+    )
     copyFileSync('build/signald.Dockerfile', join(dir, 'Dockerfile'))
     writeFileSync(
       join(dir, '.dockerignore'),
@@ -85,11 +127,10 @@ for (const [arch, target] of Object.entries(targets)) {
     const file = name + '.tar.gz'
     const path = join(out, file)
     run('tar', ['-czf', path, '--owner=0', '--group=0', '--mode=u+rwX,go+rX', '-C', temp, name])
-    const hash = createHash('sha256').update(readFileSync(path)).digest('hex')
-    sums.push(`${hash}  ${file}\n`)
+    artifacts.push(file)
     console.log(path)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
 }
-writeFileSync(join(out, 'SHA256SUMS.txt'), sums.join(''))
+writeFileSync(join(out, 'SHA256SUMS.txt'), checksums(out, artifacts))

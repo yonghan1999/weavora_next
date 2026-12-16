@@ -13,7 +13,11 @@ Get-Content release/SHA256SUMS.txt | ForEach-Object {
 $portable = Join-Path $env:RUNNER_TEMP 'portable'
 Expand-Archive -Path release/*-Portable.zip -DestinationPath $portable
 Expand-Archive -Path release/*-Source.zip -DestinationPath "$env:RUNNER_TEMP/source"
-foreach ($file in @('main.go', 'server/Cargo.lock', 'server/src/main.rs', 'server/public/index.html', 'server/compose.yaml', 'scripts/package-server.mjs')) {
+foreach ($file in @(
+    'main.go', 'server/Cargo.lock', 'server/src/main.rs', 'server/public/index.html',
+    'server/compose.yaml', 'scripts/package-server.mjs', 'server/INSTALL.md', 'server/install.sh',
+    'server/installer/manage.py', 'server/installer/bundle.py', 'server/installer/tls.py'
+)) {
     if (!(Test-Path "$env:RUNNER_TEMP/source/$file")) { throw "Missing source file: $file" }
 }
 $setup = (Get-Item release/*-Setup.exe).FullName
