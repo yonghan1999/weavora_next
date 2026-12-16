@@ -3,8 +3,9 @@ import { Camera, Check, Copy, Dices, Minus, Square, X } from 'lucide-react'
 import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
-import { defaultStun } from './stun'
-import type { SignalMode } from './directory'
+import { defaultStun, internetEndpoint, parseServers } from './stun'
+import { publicNode, type SignalMode } from './directory'
+import { endpoint } from './rtcSignal'
 
 export const defaults = {
   ...audioDefaults,
@@ -12,35 +13,76 @@ export const defaults = {
   name: '',
   avatar: '',
   stun: defaultStun,
-  stunDisabled: false,
   signalMode: 'auto' as SignalMode,
   server: '',
   tray: false,
   startup: false,
   hotkey: 'KeyV',
   theme: 'iris',
-  // Older versions saved discover:true even when the user never opted in.
   lanMode: false,
 }
 export type Settings = typeof defaults
 export type Patch = (v: Partial<Settings>) => void
 export type Notice = (v: string) => void
+export const hotkeys = [
+  'Space',
+  'Mouse4',
+  'Mouse5',
+  'ShiftLeft',
+  'ControlLeft',
+  ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (x) => 'Key' + x),
+  ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
+]
+
+export function validateSignalServer({ lanMode, signalMode, server }: Settings) {
+  if (lanMode || signalMode === 'auto' || signalMode === 'off') return ''
+  if (signalMode === 'node') {
+    if (!publicNode(server)) throw Error('请重新选择公共信令节点')
+    return server
+  }
+  if (!server.trim()) throw Error('请填入自定义 WSS 地址，或选择自动节点或关闭信令')
+  const url = endpoint(server.trim())
+  if (!internetEndpoint(url)) throw Error('请填写双方可达的公网信令地址')
+  return url
+}
+
 export function readSettings(): Settings {
+  const settings = { ...defaults }
   try {
     const saved = JSON.parse(localStorage.getItem('weavora') || '{}')
-    const settings = { ...defaults, ...saved }
-    // 1.1.0 stored only a WSS address. Preserve existing operators and respect
-    // explicit opt-out even though both auto and off use an empty server field.
-    if (!['auto', 'node', 'custom', 'off'].includes(saved?.signalMode))
-      settings.signalMode = settings.server ? 'custom' : 'auto'
-    if (settings.signalMode === 'auto' || settings.signalMode === 'off') settings.server = ''
-    // Before 1.0.3 an empty list was the default; there was no opt-out marker.
-    if (settings.stunDisabled) settings.stun = ''
-    else if (!settings.stun?.trim()) settings.stun = defaultStun
-    return settings
+    for (const [key, fallback] of Object.entries(defaults)) {
+      const value = saved?.[key]
+      if (typeof value === typeof fallback) Object.assign(settings, { [key]: value })
+    }
   } catch {
-    return defaults
+    return settings
   }
+  for (const key of ['gain', 'volume'] as const) {
+    if (settings[key] < 0 || settings[key] > 100) settings[key] = defaults[key]
+  }
+  if (!hotkeys.includes(settings.hotkey)) settings.hotkey = defaults.hotkey
+  if (settings.theme !== 'blue') settings.theme = defaults.theme
+  if (!['auto', 'node', 'custom', 'off'].includes(settings.signalMode))
+    settings.signalMode = defaults.signalMode
+
+  if (settings.lanMode) {
+    settings.stun = ''
+    if (settings.signalMode !== 'off') settings.signalMode = 'auto'
+  } else if (settings.stun !== '') {
+    try {
+      settings.stun = parseServers(settings.stun).join('\n') || defaultStun
+    } catch {
+      settings.stun = defaultStun
+    }
+  }
+  try {
+    settings.server = validateSignalServer(settings)
+  } catch {
+    // A broken explicit selection must not switch the user to another service.
+    settings.signalMode = 'off'
+    settings.server = ''
+  }
+  return settings
 }
 export function err(e: unknown) {
   return e instanceof Error ? e.message : '操作失败，请重试'

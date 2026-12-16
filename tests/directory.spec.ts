@@ -5,21 +5,21 @@ const official = { name: '101.42.1.164', url: 'wss://101.42.1.164/ws', official:
 const approved = { name: 'node.example.org', url: 'wss://node.example.org/ws', official: false }
 const headers = { 'Access-Control-Allow-Origin': '*' }
 
-test('upgrade empty profiles to automatic selection and keep custom, local and opt-out settings', async ({
-  page,
-}) => {
+test('signaling follows the selected mode and only keeps a valid explicit server', async ({ page }) => {
   await page.goto('/mark.svg')
   const profiles = await page.evaluate(async () => {
     const path = '/src/shared.tsx'
     const { readSettings }: typeof import('../src/shared') = await import(path)
     return [
       {},
-      { server: '' },
       { server: 'wss://self.example.org/custom' },
-      { lanMode: true, server: '', stunDisabled: true },
-      { signalMode: 'off', server: '' },
-    ].map((old) => {
-      localStorage.setItem('weavora', JSON.stringify(old))
+      { signalMode: 'custom', server: 'wss://self.example.org/custom' },
+      { signalMode: 'custom', server: 'ws://self.example.org/ws' },
+      { signalMode: 'node', server: 'wss://self.example.org/custom' },
+      { lanMode: true, server: '', stun: '' },
+      { signalMode: 'off', server: 'wss://self.example.org/ws' },
+    ].map((saved) => {
+      localStorage.setItem('weavora', JSON.stringify(saved))
       const { server, signalMode, lanMode } = readSettings()
       return { server, signalMode, lanMode }
     })
@@ -28,6 +28,8 @@ test('upgrade empty profiles to automatic selection and keep custom, local and o
     { signalMode: 'auto', server: '', lanMode: false },
     { signalMode: 'auto', server: '', lanMode: false },
     { signalMode: 'custom', server: 'wss://self.example.org/custom', lanMode: false },
+    { signalMode: 'off', server: '', lanMode: false },
+    { signalMode: 'off', server: '', lanMode: false },
     { signalMode: 'auto', server: '', lanMode: true },
     { signalMode: 'off', server: '', lanMode: false },
   ])
@@ -141,7 +143,7 @@ for (const unavailable of [false, true]) {
       : 'a published room stays on its selected node through reconnect and invitation renewal',
     async ({ page }) => {
       await page.addInitScript(() => {
-        localStorage.setItem('weavora', JSON.stringify({ name: '房主', stunDisabled: true, server: '' }))
+        localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '', server: '' }))
         Math.random = () => 0.75 // Pick the second of two nodes. Keys still use Web Crypto.
       })
       let refreshes = 0
@@ -175,25 +177,23 @@ for (const unavailable of [false, true]) {
       const expected = unavailable ? official.url : approved.url
       await expect.poll(() => published).toEqual([expected])
       await click('邀请队友')
-      const code = page.getByLabel('短码', { exact: true })
-      const original = await code.inputValue()
       if (unavailable) {
         expect(created).toEqual([approved.url, official.url])
         await expect(page.getByLabel('邀请链接', { exact: true })).toHaveValue(
-          'https://101.42.1.164/#' + original,
+          /^https:\/\/101\.42\.1\.164\/#[\w-]{22}$/,
         )
       } else {
         // A third-party landing page must not be given the invitation secret.
         await expect(page.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
-        await expect(page.getByRole('textbox', { name: /^(完整)?邀请$/ })).toHaveValue(
-          approved.url + '#' + original,
-        )
+        const invitation = page.getByLabel('邀请', { exact: true })
+        const original = await invitation.inputValue()
+        expect(original).toMatch(/^wss:\/\/node\.example\.org\/ws#[\w-]{22}$/)
         await active!.close()
         await expect.poll(() => published.length).toBe(2)
-        await expect(code).toHaveValue(original)
+        await expect(invitation).toHaveValue(original)
         await click('撤销全部邀请')
         await expect.poll(() => published.length).toBe(3)
-        await expect(code).not.toHaveValue(original)
+        await expect(invitation).not.toHaveValue(original)
         expect(created).toEqual([approved.url, approved.url, approved.url])
         expect(published).toEqual(created)
       }
@@ -205,10 +205,7 @@ for (const unavailable of [false, true]) {
 
 test('a withdrawn selection stays offline even after a manual invitation is generated', async ({ page }) => {
   await page.addInitScript((server) => {
-    localStorage.setItem(
-      'weavora',
-      JSON.stringify({ name: '房主', stunDisabled: true, server, signalMode: 'node' }),
-    )
+    localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '', server, signalMode: 'node' }))
   }, approved.url)
   await page.route(directory, (route) => route.fulfill({ headers, json: { nodes: [official] } }))
   const attempts: string[] = []

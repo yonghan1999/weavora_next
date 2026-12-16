@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { test as base } from '@playwright/test'
 
-// The same browser suite can exercise the Go fallback or the Rust service.
+// The same browser suite can exercise the standalone Go or Rust service.
 // Read whole lines, since a single eprintln! can span several stderr chunks.
 export const test = base.extend<{ signald: { url: string; stop(): Promise<void> } }>({
   signald: async ({}, use, info) => {

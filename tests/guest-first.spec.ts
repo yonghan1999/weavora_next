@@ -53,8 +53,7 @@ test('manual internet invitation supports a guest offer and reopening the confir
     [guest, '星野'],
   ] as const) {
     await page.addInitScript(
-      (name) =>
-        localStorage.setItem('weavora', JSON.stringify({ name, stunDisabled: true, signalMode: 'off' })),
+      (name) => localStorage.setItem('weavora', JSON.stringify({ name, stun: '', signalMode: 'off' })),
       name,
     )
     await page.goto('/')
@@ -66,7 +65,7 @@ test('manual internet invitation supports a guest offer and reopening the confir
   await button(host, '创建并进入').click()
   await button(host, '邀请队友').click()
   const invite = await host.getByLabel('邀请', { exact: true }).inputValue()
-  await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+  await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
   await button(guest, '加入').click()
   const toggle = guest.getByRole('switch', { name: '由我发起连接' })
   await expect(toggle).not.toBeChecked()
@@ -94,7 +93,7 @@ async function setup(page: Page) {
     const rtc = '/src/rtc.ts'
     const identity = '/src/rtcIdentity.ts'
     const { Room }: typeof import('../src/rtc') = await import(rtc)
-    const { verify, sign }: typeof import('../src/rtcIdentity') = await import(identity)
+    const { verify, sign, nonce }: typeof import('../src/rtcIdentity') = await import(identity)
     const audio = new AudioContext()
     const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
     const room = (name: string, allowLocal = false) =>
@@ -120,6 +119,7 @@ async function setup(page: Page) {
       request,
       verify,
       sign,
+      nonce,
       applied,
       cleared: () =>
         !guest.state.guestRequest &&
@@ -139,8 +139,9 @@ test('guest-first admission still checks the password and discards denied links'
     const answer = await verify(response)
     await guest.accept(response)
     return {
-      guestOffer: offer.type === 'offer' && offer.direction === 'guest' && offer.to === host.state.me,
-      hostAnswer: answer.type === 'answer' && !answer.direction && answer.from === host.state.me,
+      guestOffer:
+        offer.type === 'offer' && offer.mode === 'manual' && offer.to === host.state.me && !!offer.confirmBy,
+      hostAnswer: answer.type === 'answer' && answer.mode === 'manual' && answer.from === host.state.me,
       leaked: JSON.stringify([offer, answer]).includes('口令'),
     }
   })
@@ -257,34 +258,93 @@ test('an unanswered confirmation expires and releases both pending transports', 
   expect(await peers.evaluate((p) => p.cleared())).toBe(true)
 })
 
-test('guest-first requests require an opted-in internet invitation', async ({ page }) => {
+test('signed manual invitations require the current network mode and an explicit transport', async ({
+  page,
+}) => {
   const peers = await setup(page)
-  const result = await peers.evaluate(async ({ host, room, verify, sign }) => {
-    const { direction, key, ...legacy } = await verify(await host.offer())
+  const result = await peers.evaluate(async ({ host, room, verify, sign, applied }) => {
+    const { key, ...offer } = await verify(await host.offer())
     const lan = room('Local', true)
     lan.create('Local', 2)
-    const local = await verify(await lan.offer())
-    const disabled = async (invite: string, allowLocal: boolean) => {
+    const local = await lan.offer()
+    const disabled = async (invite: string, allowLocal = false, reverse = false) => {
       const peer = room('Other', allowLocal)
-      const error = await peer.join(invite, '', true).then(
-        () => '',
-        (e) => e.message,
-      )
-      return /跨网手动邀请/.test(error) && !peer.state.guestRequest && peer.state.phase === 'closed'
+      await peer.join(invite, '', reverse).catch(() => {})
+      return !peer.state.guestRequest && !peer.state.answer && peer.state.phase === 'closed'
+    }
+    const without = (field: keyof typeof offer) => {
+      const partial: Partial<typeof offer> = { ...offer }
+      delete partial[field]
+      return sign(partial as typeof offer)
     }
     return {
-      capability: direction,
-      localCapability: !!local.direction,
-      legacyBlocked: await disabled(await sign(legacy), false),
-      lanBlocked: await disabled(host.state.invite, true),
+      mode: offer.mode,
+      local: offer.local,
+      ipv6: offer.ipv6,
+      missingMode: await disabled(await without('mode')),
+      missingScope: await disabled(await without('local'), false, true),
+      missingTransport: await disabled(await without('ipv6')),
+      lanReverse: await disabled(local, true, true),
+      wanInLan: await disabled(host.state.invite, true),
+      lanInWan: await disabled(local),
+      applied: applied(),
     }
   })
   expect(result).toEqual({
-    capability: 'either',
-    localCapability: false,
-    legacyBlocked: true,
-    lanBlocked: true,
+    mode: 'manual',
+    local: false,
+    ipv6: null,
+    missingMode: true,
+    missingScope: true,
+    missingTransport: true,
+    lanReverse: true,
+    wanInLan: true,
+    lanInWan: true,
+    applied: 0,
   })
+})
+
+test('misdirected or incomplete requests leave the manual invitation usable', async ({ page }) => {
+  const peers = await setup(page)
+  const result = await peers.evaluate(async ({ host, request, verify, sign, applied }) => {
+    const packet = await request()
+    const { key, confirmBy, ...body } = await verify(packet)
+    for (const invalid of [
+      await sign(body),
+      await sign({ ...body, mode: 'mesh' }),
+      await sign({ ...body, confirmBy, to: body.from }),
+      await sign({ ...body, confirmBy, round: 1 }),
+    ]) {
+      await host.accept(invalid).catch(() => {})
+      if (!host.state.invite || applied()) return false
+    }
+    await host.accept(packet)
+    return !!host.state.hostResponse
+  })
+  expect(result).toBe(true)
+})
+
+test('automatic WAN answers require a signed round and retries bind the previous call', async ({ page }) => {
+  const peers = await setup(page)
+  const result = await peers.evaluate(async ({ host, guest, verify, sign, nonce }) => {
+    await guest.join(await host.offer())
+    const { key, ...answer } = await verify(guest.state.answer)
+    const accepts = async (changes: Partial<typeof answer>) => {
+      const packet = await sign({ ...answer, mode: 'signal', ...changes })
+      return verify(packet).then(
+        () => true,
+        () => false,
+      )
+    }
+    return {
+      missing: await accepts({}),
+      first: await accepts({ round: 1 }),
+      unbound: await accepts({ round: 2 }),
+      reused: await accepts({ round: 2, previous: answer.call }),
+      retry: await accepts({ round: 2, previous: answer.call, call: nonce() }),
+    }
+  })
+  expect(result).toEqual({ missing: false, first: true, unbound: false, reused: false, retry: true })
 })
 
 test('automatic invitations stop before ICE retries for full rooms and removed devices', async ({
@@ -326,15 +386,15 @@ test('automatic invitations stop before ICE retries for full rooms and removed d
       host.create('Games', 2)
       await wait(() => !!host.state.code)
       const first = host.state.code
-      await member.join(first)
+      await member.join(server + '#' + first)
       await wait(() => member.state.phase === 'connected')
       const before = network.connections.length
-      await full.join(first)
+      await full.join(server + '#' + first)
       await wait(() => full.state.phase === 'closed')
       host.kick(member.state.me)
       await wait(() => !!host.state.code && host.state.code !== first)
       // The next client has the same persisted browser device key as Member.
-      await banned.join(host.state.code)
+      await banned.join(server + '#' + host.state.code)
       await wait(() => banned.state.phase === 'closed')
       host.leave()
       await audio.close()

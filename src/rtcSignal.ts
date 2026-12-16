@@ -2,15 +2,11 @@ import { mailbox } from './rtcIdentity'
 
 export function endpoint(input: string, direct = false) {
   try {
+    // URL.search and URL.hash omit empty delimiters that would still
+    // appear in href and corrupt the invitation fragment.
+    if (!/^wss?:\/\/[^/?#\\\s][^?#\\\s]*$/i.test(input)) throw Error()
     const url = new URL(input)
-    if (
-      (url.protocol !== 'ws:' && url.protocol !== 'wss:') ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      throw Error()
+    if (url.username || url.password || url.port === '0') throw Error()
     if (!direct && url.protocol === 'ws:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
       throw Error()
     if (url.pathname === '/') url.pathname = '/ws'

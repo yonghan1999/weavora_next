@@ -15,14 +15,21 @@ export function servers(value: string): string[] {
   return [...new Set(value.trim().toLowerCase().split(/\s+/).filter(Boolean))]
 }
 
-export function validateServers(value: string) {
+export function parseServers(value: string) {
   const urls = servers(value)
   if (urls.length > MAX_STUN) throw Error('最多可配置 ' + MAX_STUN + ' 个不同的 STUN 节点')
   for (const url of urls) {
     const parts = /^stun:(\[[\da-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(url)
     if (!parts || (parts[2] && (+parts[2] < 1 || +parts[2] > 65535)))
       throw Error('请检查 STUN 地址和端口，例如 stun:stun.miwifi.com:3478')
-    if (typeof RTCPeerConnection !== 'undefined') {
+  }
+  return urls
+}
+
+export function validateServers(value: string) {
+  const urls = parseServers(value)
+  if (typeof RTCPeerConnection !== 'undefined') {
+    for (const url of urls) {
       try {
         new RTCPeerConnection({ iceServers: [{ urls: url }] }).close()
       } catch {
@@ -169,9 +176,7 @@ export async function webAddresses(signal: AbortSignal) {
 // UDP candidates in the signed WebRTC offer. Do not resolve names here.
 export function endpointScope(input: string) {
   try {
-    const raw = input.trim().split('#', 1)[0]
-    if (!raw.includes('://') && !raw.includes(':')) return
-    const url = new URL(raw.includes('://') ? raw : 'ws://' + raw)
+    const url = new URL(input.trim())
     if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return
     const host = url.hostname.replace(/^\[|\]$|\.$/g, '')
     if (host === 'localhost' || host.endsWith('.localhost')) return 'local'

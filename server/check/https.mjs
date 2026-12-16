@@ -145,10 +145,7 @@ function simulatedClient({ name, server, dual, signalMode, official, center, dom
     }
   }
   if (server !== undefined)
-    localStorage.setItem(
-      'weavora',
-      JSON.stringify({ name, server, signalMode, muted: false, stunDisabled: true }),
-    )
+    localStorage.setItem('weavora', JSON.stringify({ name, server, signalMode, muted: false, stun: '' }))
   const pcs = []
   window.microphones = 0
   const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
@@ -309,7 +306,8 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   await button(h, '邀请队友').click()
   await expect(numberField(h)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
   const number = await numberField(h).inputValue()
-  const code = await h.getByLabel('短码', { exact: true }).inputValue()
+  const field = h.getByLabel(expectedNode === official ? '邀请链接' : '邀请', { exact: true })
+  const code = new URL(await field.inputValue()).hash.slice(1)
   assert.match(code, /^[\w-]{22}$/)
   assert.deepEqual(host.connections, [signal, numbers])
   if (expectedNode === official) {
@@ -455,7 +453,7 @@ try {
   const web = await browser.newPage()
   await web.goto(origin + '/#broken')
   await expect(web.locator('#open')).toBeHidden()
-  const a = await client('甲', 'wss://' + authority + '/ws', true)
+  const a = await client('甲', 'wss://' + authority + '/ws', true, undefined, 'custom')
   await button(a.p, '创建房间').click()
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
   await button(a.p, '创建并进入').click()
@@ -476,7 +474,7 @@ try {
   console.log('PASS local CA, HTTPS landing, protocol target and clipboard fallback')
   const b = await client('乙', '', false, invitation)
   const c = await client('丙', '', true)
-  await c.p.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invitation)
+  await c.p.getByPlaceholder('粘贴完整邀请').fill(invitation)
   await button(c.p, '加入').click()
   for (const { p } of [b, c]) {
     await expect(p.locator('.invite-origin b')).toHaveText(authority)
@@ -530,7 +528,7 @@ try {
   const d = await client('丁', '', false, invitation)
   await button(d.p, '确认加入').click()
   await button(d.p, '改用手动邀请').click()
-  await expect(d.p.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue('')
+  await expect(d.p.getByPlaceholder('房主发来的邀请')).toHaveValue('')
   const recovered = serve()
   await button(a.p, '邀请队友').click()
   await button(a.p, '自动邀请').click()
@@ -540,7 +538,7 @@ try {
   await expect(link).toHaveValue(/^https:\/\/.+\/#[\w-]{22}$/)
   assert.notEqual(await link.inputValue(), invitation)
   await button(a.p, '关闭弹窗').click()
-  await d.p.getByPlaceholder('邀请、短码或 地址:端口#短码').fill(invitation)
+  await d.p.getByPlaceholder('房主发来的邀请').fill(invitation)
   await button(d.p, '确认加入').click()
   await expect(d.p.getByRole('status')).toContainText('邀请可能已失效')
   for (const { p } of peers) await expect(p.locator('.roster .person')).toHaveCount(3)

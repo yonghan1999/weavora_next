@@ -13,7 +13,7 @@ async function desktop(page: Page, firstInvite?: string, name = '') {
     ({ name }) => {
       localStorage.setItem(
         'weavora',
-        JSON.stringify({ name, server: 'wss://own.example.org/ws', stunDisabled: true }),
+        JSON.stringify({ name, signalMode: 'custom', server: 'wss://own.example.org/ws', stun: '' }),
       )
     },
     { name },
@@ -154,29 +154,33 @@ test('a running host stays in the current room and can revoke a single shared li
   await expect(page.locator('dialog')).toHaveCount(0)
   await button(page, '邀请队友').click()
   const field = page.getByLabel('邀请链接', { exact: true })
-  const short = page.getByLabel('短码', { exact: true })
-  const first = await short.inputValue()
-  await expect(field).toHaveValue('https://own.example.org/#' + first)
-  await page.getByText('使用旧版客户端的好友').click()
-  await expect(page.getByLabel('完整邀请', { exact: true })).toHaveValue('wss://own.example.org/ws#' + first)
+  const first = await field.inputValue()
+  expect(first).toMatch(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
+  await expect(page.getByLabel('短码', { exact: true })).toHaveCount(0)
   await button(page, '撤销全部邀请').click()
   await expect(field).toHaveValue(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
-  expect(await short.inputValue()).not.toBe(first)
+  await expect(field).not.toHaveValue(first)
   await button(page, '关闭弹窗').click()
   await expect(button(page, '解散房间')).toBeVisible()
 })
 
-test('portable paste rejects malformed and local HTTPS invitations with no network request', async ({
-  page,
-}) => {
+test('incomplete invitations and invalid HTTPS links cannot initiate a connection', async ({ page }) => {
   const hosts: string[] = []
   page.on('websocket', (ws) => hosts.push(ws.url()))
   await page.goto('/')
   await page.getByPlaceholder('输入你的昵称').fill('测试')
   await button(page, '进入大厅').click()
   await button(page, '加入房间').click()
-  const field = page.getByPlaceholder('邀请、短码或 地址:端口#短码')
+  const field = page.getByPlaceholder('房主发来的邀请')
   for (const input of [
+    code,
+    '#' + code,
+    'signal.example.org:8675#' + code,
+    url + '#bad',
+    url + '##' + code,
+    url + '?#' + code,
+    'wss://signal.example.org:0/ws#' + code,
+    'wss://user@signal.example.org/ws#' + code,
     'https://10.0.0.1/#' + code,
     'https://join.example/#bad',
     'http://join.example/#' + code,
@@ -208,7 +212,7 @@ test('an unavailable signaling service offers manual entry and stops retrying af
   await expect(page.getByText('信令连接中断')).toBeVisible()
   await button(page, '改用手动邀请').click()
   const count = attempts
-  await expect(page.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue('')
+  await expect(page.getByPlaceholder('房主发来的邀请')).toHaveValue('')
   await expect(page.locator('dialog')).toHaveCount(1)
   await page.clock.fastForward(15000)
   expect(attempts).toBe(count)

@@ -96,16 +96,35 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   await expect(page.locator('.internet')).toContainText('已配置 3 个 STUN 节点')
 })
 
-test('legacy empty profiles use all default nodes and can change them in the room', async ({ page }) => {
+test('saved STUN settings distinguish an explicit opt-out from missing or damaged data', async ({ page }) => {
+  await page.goto('/mark.svg')
+  const profiles = await page.evaluate(async () => {
+    const path = '/src/shared.tsx'
+    const { readSettings }: typeof import('../src/shared') = await import(path)
+    return [undefined, '', 'stun:custom.example:3478', null, 'invalid'].map((stun) => {
+      localStorage.setItem(
+        'weavora',
+        JSON.stringify({ stun, unknown: true, name: '队友', strongNoise: true }),
+      )
+      const settings = readSettings()
+      return [settings.stun, settings.name, settings.strongNoise, 'unknown' in settings]
+    })
+  })
+  const defaults = cn.join('\n')
+  expect(profiles).toEqual(
+    [defaults, '', 'stun:custom.example:3478', defaults, defaults].map((stun) => [stun, '队友', true, false]),
+  )
+})
+
+test('new profiles use all default nodes and can change them in the room', async ({ page }) => {
   // Record the actual offer configuration, but keep the browser on local ICE.
   // Independent loopback UDP tests cover real public and private mappings.
-  // Exercise an upgraded empty profile without contacting the public service.
   await page.route('https://101.42.1.164/v1/nodes', (route) => route.abort())
   await page.routeWebSocket('wss://101.42.1.164/ws', () => {})
   const offers: string[][] = []
   await page.exposeFunction('recordServers', (urls: string[]) => offers.push(urls))
   await page.addInitScript(() => {
-    localStorage.setItem('weavora', JSON.stringify({ name: '旧版用户', stun: '' }))
+    localStorage.setItem('weavora', JSON.stringify({ name: '玩家' }))
     const Original = RTCPeerConnection
     window.RTCPeerConnection = class extends Original {
       constructor(config: RTCConfiguration = {}) {
@@ -145,7 +164,6 @@ test('legacy empty profiles use all default nodes and can change them in the roo
   await expect(answer).toHaveValue('')
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
     stun: cn.join('\n'),
-    stunDisabled: false,
   })
 })
 
@@ -198,12 +216,12 @@ test('private invitation addresses are distinguished from public signaling and m
   await page.getByPlaceholder('输入你的昵称').fill('晴空')
   await page.getByRole('button', { name: '进入大厅' }).click()
   const invite = 'ws://192.168.1.12:4567/ws#abcdefghijklmnopqrstuv'
-  await page.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+  await page.getByPlaceholder('粘贴完整邀请').fill(invite)
   await page.getByRole('button', { name: '加入', exact: true }).click()
   await expect(page.getByText(/这是内网地址/)).toBeVisible()
   const confirm = page.getByRole('button', { name: '确认加入' })
   await expect(confirm).toBeDisabled()
-  const field = page.getByPlaceholder('邀请、短码或 地址:端口#短码')
+  const field = page.getByPlaceholder('房主发来的邀请')
   await field.fill('wss://signal.example.org/ws#abcdefghijklmnopqrstuv')
   await expect(confirm).toBeEnabled()
   await expect(page.getByText(/队友需要能访问信令服务/)).toBeVisible()
@@ -214,7 +232,7 @@ test('private invitation addresses are distinguished from public signaling and m
     const { endpointScope, hasPublicCandidate }: typeof import('../src/stun') = await import(path)
     const scopes = [
       'ws://127.0.0.1:8888',
-      '10.1.1.2:9999#code',
+      'ws://10.1.1.2:9999/ws#code',
       'ws://100.64.1.1:1234/ws',
       'ws://[fd42::1]:3187/ws',
       'ws://[2400:3200::1]:1381/ws',
@@ -296,17 +314,17 @@ test('internet mode refuses private listener invites and fails promptly without 
       )
     const host = room('Host'),
       guest = room('Guest'),
-      legacy = room('Legacy'),
+      privateHost = room('Private address'),
       insecure = room('Plain WS'),
       lanOnly = room('Local', true)
     try {
       host.create('test', 2)
       await lanOnly.join('wss://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await insecure.join('ws://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
-      await legacy.join('ws://192.168.2.1:1234/ws#abcdefghijklmnopqrstuv').catch(() => {})
+      await privateHost.join('ws://192.168.2.1:1234/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await guest.join(await host.offer()).catch(() => {})
       return {
-        privateError: legacy.state.error,
+        privateError: privateHost.state.error,
         plainError: insecure.state.error,
         localError: lanOnly.state.error,
         phase: guest.state.phase,
@@ -315,17 +333,47 @@ test('internet mode refuses private listener invites and fails promptly without 
         lanCode: host.state.lanCode,
       }
     } finally {
-      for (const peer of [host, guest, legacy, insecure, lanOnly]) peer.leave()
+      for (const peer of [host, guest, privateHost, insecure, lanOnly]) peer.leave()
       await audio.close()
     }
   })
   expect(result.localError).toContain('切回跨网联机')
   expect(result.plainError).toContain('WSS')
-  expect(result.privateError).toContain('此地址无法用于跨网联机')
+  expect(result.privateError).toContain('这是内网地址，跨网无法使用')
   expect(result.phase).toEqual('closed')
   expect(result.error).toContain('双方都没有可用的公网候选地址')
   expect(result.answer).toBe('')
   expect(result.lanCode).toBe('')
+})
+
+test('LAN invitations offer only private network addresses on dual-stack desktops', async ({ page }) => {
+  const local = 'ws://127.0.0.1:3456/ws'
+  const privateAddress = 'ws://192.168.1.12:3456/ws'
+  const addresses = ['ws://[2400:3200::1]:3456/ws', privateAddress]
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: '主机', lanMode: true, stun: '' }))
+  })
+  await page.route('**/desktop/**', (route) => route.fulfill({ status: 204 }))
+  await page.route('**/lan/**', (route) =>
+    route.fulfill({ json: { local, addresses, rooms: [], warning: '' } }),
+  )
+  await page.routeWebSocket(local, (ws) => {
+    ws.onMessage((message) => {
+      const { room } = JSON.parse(String(message))
+      ws.send(JSON.stringify({ type: 'created', room, owner: 'owner' }))
+    })
+  })
+  await page.goto('/#native=' + 'a'.repeat(64))
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await click('创建房间')
+  await expect(page.getByText('向局域网公开房间')).toBeVisible()
+  await click('创建并进入')
+  await click('邀请队友')
+  await click('局域网直连')
+  await expect(page.getByLabel('连接地址').locator('option')).toHaveText([privateAddress])
+  await expect(page.getByLabel('邀请', { exact: true })).toHaveValue(
+    /^ws:\/\/192\.168\.1\.12:3456\/ws#[\w-]{22}$/,
+  )
 })
 
 test('automatic internet invitations use the configured WSS address and never fall back to LAN', async ({
@@ -333,7 +381,7 @@ test('automatic internet invitations use the configured WSS address and never fa
 }) => {
   const url = 'wss://signal.example.org/ws'
   await page.addInitScript(() => {
-    localStorage.setItem('weavora', JSON.stringify({ name: '甲', discover: true, stunDisabled: true }))
+    localStorage.setItem('weavora', JSON.stringify({ name: '甲', stun: '' }))
   })
   let disconnect: (() => Promise<void>) | undefined
   await page.routeWebSocket(url, (ws) => {
@@ -353,6 +401,11 @@ test('automatic internet invitations use the configured WSS address and never fa
   await server.fill('wss://10.1.0.2/ws')
   await click('完成')
   await expect(page.getByRole('status')).toContainText('公网信令地址')
+  for (const invalid of [url + '?', url + '#', 'wss://signal.example.org:0/ws']) {
+    await server.fill(invalid)
+    await click('完成')
+    await expect(page.getByRole('status')).toContainText('信令地址格式无效')
+  }
   await server.fill(url)
   await click('完成')
   await click('创建房间')
@@ -360,9 +413,7 @@ test('automatic internet invitations use the configured WSS address and never fa
   await click('创建并进入')
   await click('邀请队友')
   const invite = page.getByLabel('邀请', { exact: true })
-  const code = await page.getByLabel('短码', { exact: true }).inputValue()
-  expect(code).toHaveLength(22)
-  await expect(invite).toHaveValue(url + '#' + code)
+  await expect(invite).toHaveValue(/^wss:\/\/signal\.example\.org\/ws#[\w-]{22}$/)
   await disconnect!()
   await expect(invite).toHaveCount(0)
   await expect(page.getByText('局域网直连')).toHaveCount(0)
@@ -380,7 +431,7 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   for (const client of [page, guest]) {
     await client.clock.install()
     await client.addInitScript(() => {
-      localStorage.setItem('weavora', JSON.stringify({ name: '测试', stunDisabled: true, signalMode: 'off' }))
+      localStorage.setItem('weavora', JSON.stringify({ name: '测试', stun: '', signalMode: 'off' }))
       window.RTCPeerConnection = class extends RTCPeerConnection {
         get localDescription() {
           const desc = super.localDescription
@@ -409,7 +460,7 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   await click('邀请队友')
   const offer = page.getByLabel('邀请', { exact: true })
   const invite = await offer.inputValue({ timeout: 7000 })
-  await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+  await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
   await guest.getByRole('button', { name: '加入', exact: true }).click()
   await guest.getByRole('button', { name: '确认加入' }).click()
   const answer = await guest.getByLabel('应答', { exact: true }).inputValue({ timeout: 7000 })
@@ -428,5 +479,5 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   await expect(offer).toHaveValue(/^WV1\./)
   expect(await offer.inputValue()).not.toBe(invite)
   await guest.getByRole('button', { name: '粘贴新邀请' }).click()
-  await expect(guest.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue('')
+  await expect(guest.getByPlaceholder('房主发来的邀请')).toHaveValue('')
 })

@@ -1174,11 +1174,6 @@ header .network {
   user-select: text;
   overflow-wrap: anywhere;
 }
-.legacy-invite summary {
-  cursor: pointer;
-  color: var(--tint);
-  margin: 16px 0 8px;
-}
 .room-number {
   margin: 14px 0;
   padding: 14px;

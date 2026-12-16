@@ -62,7 +62,7 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
       )}
       {error && <small role="alert">{error}</small>}
       {result?.received === 0 && (
-        <small>请确认双方都使用 1.1.0 或更新版本，并检查防火墙是否允许织界收发 UDP 数据。</small>
+        <small>请确认双方使用同一构建的客户端，并检查防火墙是否允许织界收发 UDP 数据。</small>
       )}
     </section>
   )

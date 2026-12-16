@@ -13,6 +13,8 @@
 
 ## 1.2.0 · 已在隔离环境完成
 
+以下结果对应 `4926895`。之后的 Alpha 构建已移除旧设置迁移和跨版本邀请，当前要求见[交接记录](STATUS.md)。
+
 - [x] 官方单节点和无 Docker 部署样例。全新客户端建房，IPv4 与双栈队友加入，旧用户的自建服务、关闭选项和本地模式保留。见[服务联调](../server/check/https.mjs)和[偏好测试](../tests/directory.spec.ts)。
 - [x] 注册、审核、心跳、离线与撤销。未批准或失效节点不在公共目录。见[注册测试](../server/check/registry.mjs)和[号码测试](../server/check/numbers.mjs)。
 - [x] 房主选定节点，成员本次跟随，保留个人设置。中心掉线不打断已建立的直连。见[多端联调](../server/check/https.mjs)。

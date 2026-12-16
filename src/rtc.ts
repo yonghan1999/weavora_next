@@ -1,6 +1,6 @@
 import type { ConnectionIssue, Flags, Member, Network, Profile, RoomEngine, RoomState } from './contract'
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
-import { parseJoinLink } from './inviteLink'
+import { parseSignalInvite } from './inviteLink'
 import { Link } from './rtcLink'
 import { explainFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
@@ -63,21 +63,6 @@ function initial(): RoomState {
     progress: '',
     error: '',
   }
-}
-function direct(input: string, server: string, allowLocal?: boolean): Invitation {
-  if (/^https?:/i.test(input)) {
-    if (allowLocal) throw Error('请先在大厅切回跨网联机，再打开邀请链接')
-    const invite = parseJoinLink(input)
-    if (!invite) throw Error('请使用包含公网服务地址和完整短码的 HTTPS 邀请链接')
-    return invite
-  }
-  const parts = input.split('#')
-  const code = parts.pop()!
-  if (parts.length > 1 || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw Error('请粘贴完整邀请或区分大小写的短码')
-  const address = parts[0] || server
-  if (!address) throw Error('请先在网络设置中填写与房主相同的信令地址')
-  const scheme = allowLocal ? 'ws://' : 'wss://'
-  return { url: endpoint(address.includes('://') ? address : scheme + address, true), code }
 }
 function reason(error: unknown) {
   return error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : failed
@@ -209,7 +194,7 @@ export class Room implements RoomEngine {
     const link = (this.manual = this.link())
     link.timeout(600_000, () => this.discard(link))
     try {
-      const invite = await this.description(link)
+      const invite = await this.description('manual', link)
       if (link.closed) throw Error('邀请已取消')
       this.update({
         invite,
@@ -228,9 +213,9 @@ export class Room implements RoomEngine {
   async accept(input: string) {
     const link = this.manual ?? this.request
     if (!link || (this.hosting && !this.state.invite)) throw Error('没有生效的邀请，请先生成并分享邀请')
-    const packet = await verify(input.trim())
-    if (packet.direction === 'guest') {
-      if (!this.hosting || this.options.allowLocal || link !== this.manual || link.peer)
+    const packet = await this.packet('manual', input.trim())
+    if (packet.type === 'offer') {
+      if (!this.hosting || !packet.to || link !== this.manual || link.peer)
         throw Error('连接请求不属于当前邀请')
       this.checkReply(link, packet)
       return this.confirmRequest(link, packet)
@@ -277,7 +262,7 @@ export class Room implements RoomEngine {
     })
     link.timeout(deadline - Date.now(), () => this.discard(link))
     try {
-      const hostResponse = await this.description(link, request)
+      const hostResponse = await this.description('manual', link, request)
       if (link.closed || deadline <= Date.now()) throw Error('连接请求已取消或过期')
       const answerDeadline = this.waitForCopy(link, deadline)
       this.update({ hostResponse, answerDeadline, progress: '等待队友确认连接…' })
@@ -294,7 +279,7 @@ export class Room implements RoomEngine {
       this.start()
       const invite = input.trim()
       if (invite.startsWith('WV1.')) {
-        const parsed = await verify(invite)
+        const parsed = await this.packet('manual', invite)
         const { packet: reply } = await this.reply(parsed, guestFirst)
         if (!this.done)
           this.update({
@@ -306,13 +291,9 @@ export class Room implements RoomEngine {
           })
       } else {
         if (guestFirst) throw Error('请使用房主生成的 WV1. 跨网手动邀请')
-        this.route = direct(invite, this.options.server, this.options.allowLocal)
-        if (this.options.allowLocal && internetEndpoint(this.route.url))
-          throw Error('请先在大厅切回跨网联机，再使用公网邀请')
-        if (!this.options.allowLocal && !internetEndpoint(this.route.url))
-          throw Error('此地址无法用于跨网联机，请房主发送 WV1. 邀请或公网信令邀请')
-        if (!this.options.allowLocal && !this.route.url.startsWith('wss://'))
-          throw Error('跨网邀请需要加密的 WSS 地址，请房主重新发送邀请')
+        const route = parseSignalInvite(invite, this.options.allowLocal)
+        if (typeof route === 'string') throw Error(route)
+        this.route = route
         this.connect()
       }
     } catch (e) {
@@ -326,7 +307,13 @@ export class Room implements RoomEngine {
   private exchanged(sdp: string) {
     return this.options.allowLocal ? sdp : internetSDP(sdp)
   }
-  private async description(link: Link, offer?: Verified, salt?: string) {
+  private async packet(mode: Verified['mode'], input: string) {
+    const data = await verify(input)
+    if (data.mode !== mode || data.local !== !!this.options.allowLocal)
+      throw Error('邀请或应答与当前联机方式不符，请确认双方的网络设置')
+    return data
+  }
+  private async description(mode: Verified['mode'], link: Link, offer?: Verified, salt?: string) {
     const remote = offer && this.exchanged(offer.sdp)
     const sdp = this.exchanged(await link.describe(remote, offer?.ipv6))
     if (
@@ -341,11 +328,12 @@ export class Room implements RoomEngine {
         answerStatus: link.inviteStatus,
         hostHasPublicCandidate: !!link.remoteCandidates.families.length,
       })
-    const request = !offer && link.guestFirst
     return sign({
+      mode,
+      local: !!this.options.allowLocal,
       type: offer ? 'answer' : 'offer',
       sdp,
-      ipv6: link.ipv6SDP,
+      ipv6: link.ipv6SDP ?? null,
       room: this.room,
       call: link.call,
       round: link.round,
@@ -354,12 +342,7 @@ export class Room implements RoomEngine {
       from: this.state.me,
       to: link.peer,
       salt,
-      direction: request
-        ? 'guest'
-        : !offer && link === this.manual && !this.options.allowLocal
-          ? 'either'
-          : undefined,
-      confirmBy: request ? this.waitForCopy(link) : undefined,
+      confirmBy: !offer && link.guestFirst ? this.waitForCopy(link) : undefined,
     })
   }
   private waitForCopy(link: Link, limit = link.expires) {
@@ -374,10 +357,9 @@ export class Room implements RoomEngine {
   }
   private async reply(offer: Verified, guestFirst = false) {
     const route = this.route
-    if (offer.type !== 'offer' || offer.to || offer.from === this.state.me || (!route && offer.round))
+    if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
       throw Error('请使用房主生成的邀请')
-    if (guestFirst && (this.options.allowLocal || route || offer.direction !== 'either'))
-      throw Error('请双方升级至 1.0.7 或更高版本，并使用跨网手动邀请。也可以取消「由我发起连接」再加入。')
+    if (guestFirst && offer.local) throw Error('由队友发起连接仅适用于跨网手动邀请')
     const host = this.state.host
     if (host && (host !== offer.from || this.room !== offer.room || this.keys.get(host) !== offer.key))
       throw Error('房主身份已变更，请重新加入')
@@ -397,12 +379,12 @@ export class Room implements RoomEngine {
       // Use the host's initial families as a gathering hint only. Never
       // install that offer on the guest's newly created offer transport.
       link.remoteCandidates = candidateSummary(this.exchanged(offer.sdp))
-      const request = await this.description(link)
+      const request = await this.description('manual', link)
       if (link.closed) throw Error('邀请已取消或过期')
       this.update({ answerDeadline: link.manualDeadline })
       return { link, packet: request }
     }
-    const answer = await this.description(link, offer)
+    const answer = await this.description(offer.mode, link, offer)
     if (!route && !this.options.allowLocal && !link.closed)
       this.update({ answerDeadline: this.waitForCopy(link) })
     return { link, packet: answer }
@@ -414,8 +396,9 @@ export class Room implements RoomEngine {
       link.pc.signalingState !== 'have-local-offer' ||
       answer.to !== this.state.me ||
       answer.call !== link.call ||
-      (answer.round !== link.round && !(link.round === 1 && !answer.round)) ||
+      answer.round !== link.round ||
       answer.previous !== link.previous ||
+      (answer.type === 'answer' && answer.ipv6 !== null && !link.ipv6SDP) ||
       answer.room !== this.room ||
       answer.expires !== link.expires ||
       answer.from === this.state.me ||
@@ -428,9 +411,6 @@ export class Room implements RoomEngine {
   private async acceptFor(link: Link, answer: Verified, attempt?: HostAttempt) {
     if (answer.type !== 'answer') throw Error('应答不属于当前邀请')
     this.checkReply(link, answer)
-    // A 1.0.x guest ignores the optional capability. Preserve its deadlines
-    // and the old rule that it may leave WSS as soon as its channel opens.
-    link.round = answer.round
     // The IPv4 offer remains pending during the IPv6 attempt. Consume
     // the signed answer exactly once even if verification races a replay.
     link.answerAccepted = true
@@ -474,7 +454,6 @@ export class Room implements RoomEngine {
       link.manualDeadline = undefined
       if (peer === this.state.host) {
         if (link === this.request) this.request = undefined
-        if (!link.round) this.guest?.stop()
         clearTimeout(this.joinTimer)
         if (!link.send({ type: 'hello', user: this.me, password: this.password })) return this.failed(link)
         link.timeout(admissionMs, () => this.failed(link))
@@ -782,7 +761,7 @@ export class Room implements RoomEngine {
     this.links.set(id, link)
     link.timeout(25_000, () => this.failed(link))
     try {
-      const text = await this.description(link)
+      const text = await this.description('mesh', link)
       if (link.closed) return
       if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text })) return this.failed(link)
       // Start the remote gathering/response deadline after the offer was sent.
@@ -794,11 +773,9 @@ export class Room implements RoomEngine {
   private async mesh(id: string, text: string) {
     if (this.state.phase !== 'connected') return
     const epoch = this.meshEpoch
-    const sdp = await verify(text)
+    const sdp = await this.packet('mesh', text)
     if (
       epoch !== this.meshEpoch ||
-      sdp.direction ||
-      sdp.round ||
       this.done ||
       this.keys.get(id) !== sdp.key ||
       sdp.room !== this.room ||
@@ -817,7 +794,7 @@ export class Room implements RoomEngine {
     link.expires = sdp.expires
     link.timeout(25_000, () => this.failed(link))
     try {
-      const answer = await this.description(link, sdp)
+      const answer = await this.description('mesh', link, sdp)
       if (link.closed) return
       if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text: answer })) return this.failed(link)
       link.timeout(25_000, () => this.failed(link))
@@ -880,7 +857,7 @@ export class Room implements RoomEngine {
   private async signalReply(attempts: Map<string, HostAttempt>, signal: Signal, id: string, packet: string) {
     const attempt = attempts.get(id)
     if (!attempt) return
-    const remote = await verify(packet)
+    const remote = await this.packet('signal', packet)
     const { link, proof, deadline } = attempt
     if (attempts.get(id) !== attempt || link?.channelOpened || deadline <= Date.now()) return
     const retry = () => {
@@ -904,7 +881,7 @@ export class Room implements RoomEngine {
         link.answerAccepted
       )
         return
-      if (link.round && remote.round === 1) {
+      if (link.round) {
         const full = !this.member(remote.from) && this.state.members.length >= this.state.max
         if (full || this.banned.has(remote.key)) {
           // The encrypted mailbox permits only the host to reply. This
@@ -943,7 +920,7 @@ export class Room implements RoomEngine {
       next.previous = remote.previous
       next.expires = remote.expires
       next.timeout(deadline - Date.now(), () => this.discard(next))
-      const answer = await this.description(next, remote)
+      const answer = await this.description('signal', next, remote)
       if (!next.closed) await signal.send(id, answer)
     } catch {
       return retry()
@@ -960,9 +937,7 @@ export class Room implements RoomEngine {
       const drop = (id: string) => {
         const link = attempts.get(id)?.link
         attempts.delete(id)
-        // Legacy guests stop WSS on opening their own data channel, which
-        // can precede our open event. New guests wait for admission.
-        if (link && !link.channelOpened && (!link.peer || link.round)) this.discard(link)
+        if (link && !link.channelOpened) this.discard(link)
       }
       const signal = new Signal(endpoint(url), code, true, {
         ready: (link) => {
@@ -992,7 +967,7 @@ export class Room implements RoomEngine {
           link.timeout(40_000, () => this.discard(link))
           const attempt: HostAttempt = { link, deadline: Date.now() + 40_000 }
           attempts.set(id, attempt)
-          void this.description(link, undefined, salt)
+          void this.description('signal', link, undefined, salt)
             .then((text) => {
               if (link.closed) return
               if (link.round) {
@@ -1050,7 +1025,7 @@ export class Room implements RoomEngine {
         current?.inviteStatus && !this.options.allowLocal ? explainFailure(current, false, false) : undefined
       const timeout = deadline
         ? '建立直连超时，请检查信令服务和双方网络后重试。'
-        : '未收到房主的邀请，请检查短码和房主在线状态。'
+        : '未收到房主的邀请，请确认邀请有效且房主在线。'
       this.close(issue?.title ?? (this.state.error || timeout), issue)
     }
     this.joinTimer = window.setTimeout(expire, signalWaitMs)
@@ -1075,7 +1050,7 @@ export class Room implements RoomEngine {
             ? `直连未通，正在改由你发起连接（${attempts}/3）…`
             : '正在刷新公网候选并重试（3/3）…',
       })
-      const offer = await this.description(next)
+      const offer = await this.description('signal', next)
       if (next.closed) return
       arm(id, next)
       await signal.send(id, offer)
@@ -1109,7 +1084,7 @@ export class Room implements RoomEngine {
             return this.close('房主未能完成连接协商，请双方检查网络后重新邀请')
           }
           if (link.round === 1 || link.answerAccepted) return
-          void verify(text)
+          void this.packet('signal', text)
             .then(async (answer) => {
               if (link !== current || link.closed || link.answerAccepted || answer.call !== link.call) return
               await this.acceptFor(link, answer)
@@ -1122,7 +1097,7 @@ export class Room implements RoomEngine {
         }
         started = true
         const token = epoch
-        void verify(text)
+        void this.packet('signal', text)
           .then(async (offer) => {
             if (!offer.salt || (await codeFor(offer.salt, offer.key)) !== route.code)
               throw Error('邀请与房主身份不匹配')

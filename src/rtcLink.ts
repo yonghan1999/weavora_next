@@ -164,7 +164,7 @@ export class Link {
     if (!this.closed) this.timer = window.setTimeout(expired, ms)
   }
 
-  async describe(offer?: string, ipv6?: string) {
+  async describe(offer?: string, ipv6?: string | null) {
     if (offer) this.remoteCandidates = candidateSummary(offer)
     const remote = this.remoteCandidates.families
     const hold = this.internet && offer && remote.length === 2
@@ -180,10 +180,10 @@ export class Link {
     // A manual answer can sit in a messenger for many seconds. Isolate
     // IPv6 on separate ICE credentials so a peer-reflexive IPv4 check
     // cannot win before the offerer has even pasted the answer.
-    if (dual && (!offer ? remote.length !== 1 : hold && ipv6 && hasPublicCandidate(ipv6, false, 'IPv6'))) {
+    if (dual && (offer ? ipv6 : remote.length !== 1)) {
       try {
         const path = (this.v6 = this.transport())
-        const extra = await path.describe(ipv6 && internetSDP(ipv6, 'IPv6'), 'IPv6')
+        const extra = await path.describe(ipv6 ? internetSDP(ipv6, 'IPv6') : undefined, 'IPv6')
         if (hasPublicCandidate(extra, false, 'IPv6')) this.ipv6SDP = internetSDP(extra, 'IPv6')
         else this.dropIPv6()
       } catch {
@@ -198,8 +198,6 @@ export class Link {
         // copied. The offerer will not start IPv4 until IPv6 times out.
         this.scheduleIPv4(() => this.primary.add(offer, 'IPv4'))
       } else if (dual) {
-        // A legacy peer supplied one SDP. Stage its verified candidates
-        // on that connection, keeping both local sockets available.
         await this.addByPreference(offer)
       } else {
         // With no public mapping, allow one-sided peer-reflexive checks.
@@ -209,6 +207,9 @@ export class Link {
     return sdp
   }
 
+  // A second socket can fail to gather its own IPv6 mapping. When both
+  // peers are dual-stack and one signs ipv6: null, keep IPv6 first on
+  // the primary socket, then add its IPv4 candidates after the same delay.
   private async addByPreference(sdp: string) {
     try {
       await this.primary.add(sdp, 'IPv6')
@@ -219,12 +220,11 @@ export class Link {
     this.scheduleIPv4(() => this.primary.add(sdp, 'IPv4'))
   }
 
-  async accept(sdp: string, ipv6?: string) {
+  async accept(sdp: string, ipv6?: string | null) {
     const local = this.localCandidates.families
     const remote = this.remoteCandidates.families
-    const dual = this.internet && remote.length === 2 && local.length === 2
     const main = (answer: string) => this.primary.pc.setRemoteDescription({ type: 'answer', sdp: answer })
-    if (dual && this.v6 && ipv6 && hasPublicCandidate(ipv6, false, 'IPv6')) {
+    if (this.v6 && ipv6) {
       this.choosing = 'offerer'
       // A slow IPv6 handshake may be our only working route. Give it
       // a head start and retire the unused path only after one opens.
@@ -237,7 +237,7 @@ export class Link {
       return
     }
     this.dropIPv6()
-    if (dual) {
+    if (this.internet && remote.length === 2 && local.length === 2) {
       await main(withoutCandidates(sdp))
       await this.addByPreference(sdp)
     } else if (this.internet && remote.length === 2 && local.length === 1) {

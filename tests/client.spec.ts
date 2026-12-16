@@ -6,15 +6,15 @@ async function start(page: Page, nickname: string) {
   // diagnostics. Leave the app's saved settings untouched on reload.
   await page.addInitScript(() => {
     if (!localStorage.getItem('weavora'))
-      localStorage.setItem('weavora', JSON.stringify({ lanMode: true, stun: '', stunDisabled: true }))
+      localStorage.setItem('weavora', JSON.stringify({ lanMode: true, stun: '' }))
   })
   await page.goto('/')
   await page.getByPlaceholder('输入你的昵称').fill(nickname)
   await click(page, '进入大厅')
   await expect(page.getByText('房间大厅')).toBeVisible()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
+    lanMode: true,
     stun: '',
-    stunDisabled: true,
   })
 }
 
@@ -33,7 +33,7 @@ test('two separate profiles exchange an invite, chat, toggle audio and disband',
     await click(host, '邀请队友')
     const invite = await host.getByLabel('邀请', { exact: true }).inputValue({ timeout: 12000 })
     expect(invite).toMatch(/^WV1\./)
-    await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+    await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
     await click(guest, '加入')
     await guest.getByLabel('房间密码').fill('一起种地')
     await click(guest, '确认加入')
@@ -75,7 +75,7 @@ test('settings persist, failed invitations do not enter rooms', async ({ page })
   await expect(page.locator('main')).toHaveClass('blue')
   await expect(page.getByText('雪山')).toBeVisible()
   await click(page, '加入房间')
-  await page.getByPlaceholder('邀请、短码或 地址:端口#短码').fill('WV1.invalid')
+  await page.getByPlaceholder('房主发来的邀请').fill('WV1.invalid')
   await click(page, '确认加入')
   await expect(page.getByRole('status')).toContainText('无效')
   await expect(page.getByText('房间大厅')).toBeVisible()
@@ -99,7 +99,7 @@ test('the scan dialog decodes a real invite QR image and lets the user confirm',
     mimeType: 'image/png',
     buffer: Buffer.from(uri!.split(',')[1], 'base64'),
   })
-  await expect(page.getByPlaceholder('邀请、短码或 地址:端口#短码')).toHaveValue(invite)
+  await expect(page.getByPlaceholder('房主发来的邀请')).toHaveValue(invite)
 })
 
 test('noise profiles switch during microphone monitoring and persist', async ({ page }) => {

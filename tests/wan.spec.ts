@@ -213,9 +213,10 @@ async function peer(
             .split('\r\n')
             .map((line) => {
               if (!line.startsWith('a=candidate:')) return line
-              // Simulate a failed candidate gathering only on the host's
-              // second connection. Its third connection must still work.
-              if (fault === 'round 2 gathering failure' && this === nativePCs[1]) return ''
+              // Only fail the second socket. Keep the primary and any
+              // subsequent retry available for real ICE traffic.
+              if (this === nativePCs[1] && (fault === 'round 2 gathering failure' || fault === 'secondary'))
+                return ''
               const parts = line.split(/\s+/)
               if (parts[7] === 'host') {
                 sawHost = true
@@ -385,15 +386,15 @@ async function peer(
             receivedBytes: ip?.bytesReceived,
           }
         },
-        async signed(packet: string) {
+        async signed(packet: string, independentIPv6 = true) {
           if (!sawHost || !packet.startsWith('WV1.'))
             throw Error('Missing host candidates or signed envelope')
           const { sdp, ipv6 } = await verify(packet)
           const signed = candidates(sdp).map((line) => checkCandidate(line, own))
           if (own.some((endpoint) => !signed.includes(endpoint))) throw Error('Missing signed mapping')
           if (local.delayFirst && !sawIPv6First) throw Error('Expected early IPv6 mapping')
-          if (local6 && remote6 && local.alias && remote.alias && !ipv6)
-            throw Error('Missing signed IPv6 transport')
+          if (local6 && remote6 && local.alias && remote.alias && (ipv6 !== null) !== independentIPv6)
+            throw Error('Unexpected signed IPv6 transport choice')
           if (ipv6) {
             const lines = candidates(ipv6)
             if (!local6 || lines.length !== 1 || iceKey(ipv6) === iceKey(sdp))
@@ -511,12 +512,16 @@ const scenarios = {
   slow6: 'over slow IPv6 when IPv4 is blocked',
   late6: 'over IPv6 despite copying the answer after the fallback interval',
   fallback4: 'over IPv4 after both IPv6 routes drop connectivity checks',
+  primary6: 'over IPv6 on the primary socket when the host cannot gather its second mapping',
+  primary4: 'over IPv4 after IPv6 is blocked and the guest cannot gather its second mapping',
 }
 for (const [scenario, description] of Object.entries(scenarios)) {
   const bothMapped = scenario !== 'peerReflexive'
-  const prefer6 = ['prefer6', 'late6', 'slow6', 'guest6', 'only6'].includes(scenario)
+  const prefer6 = ['prefer6', 'late6', 'slow6', 'guest6', 'only6', 'primary6'].includes(scenario)
   const guestFirst = scenario === 'guestOffer' || scenario === 'guest6'
-  const sharedIPv6 = prefer6 || scenario === 'fallback4'
+  const sharedIPv6 = prefer6 || scenario === 'fallback4' || scenario === 'primary4'
+  const hostFault = scenario === 'primary6' ? 'secondary' : undefined
+  const guestFault = scenario === 'primary4' ? 'secondary' : undefined
   test(
     'signed WAN invitation, two-way chat, Opus and game packets ' + description,
     async ({ page, launchOptions, baseURL }) => {
@@ -543,12 +548,21 @@ for (const [scenario, description] of Object.entries(scenarios)) {
       const hostRoute = prefer6 ? a6! : a
       const guestRoute = prefer6 ? b6! : b
       try {
-        const host = await peer(page, 'Host', a, b, a6, b6)
-        const guest = await peer(await second.newPage({ baseURL }), 'Guest', b, a, b6, a6)
-        const invite = await host.evaluate(async (p) => {
+        const host = await peer(page, 'Host', a, b, a6, b6, undefined, hostFault)
+        const guest = await peer(
+          await second.newPage({ baseURL }),
+          'Guest',
+          b,
+          a,
+          b6,
+          a6,
+          undefined,
+          guestFault,
+        )
+        const invite = await host.evaluate(async (p, independent) => {
           p.room.create('WAN', 2, 'access')
-          return p.signed(await p.room.offer())
-        })
+          return p.signed(await p.room.offer(), independent)
+        }, !hostFault)
         const hostId = await host.evaluate((p) => p.room.state.me)
         expect(await host.evaluate((p) => p.room.state.inviteStatus)).toBe(bothMapped ? 'public' : 'off')
         expect(await host.evaluate((p) => p.room.state.inviteFamilies)).toEqual([
@@ -583,10 +597,13 @@ for (const [scenario, description] of Object.entries(scenarios)) {
             { invite, response },
           )
         } else {
-          const answer = await guest.evaluate(async (p, invite) => {
-            await p.join(invite, 'access')
-            return p.signed(p.room.state.answer)
-          }, invite)
+          const answer = await guest.evaluate(
+            async (p, { invite, independent }) => {
+              await p.join(invite, 'access')
+              return p.signed(p.room.state.answer, independent)
+            },
+            { invite, independent: !hostFault && !guestFault },
+          )
           expect(await guest.evaluate((p) => p.room.state.answerStatus)).toBe('public')
           expect(await guest.evaluate((p) => p.room.state.hostHasPublicCandidate)).toBe(bothMapped)
           if (bothMapped) await expect.poll(() => (sharedIPv6 ? a6! : a).blocked).toBeGreaterThan(0)
@@ -641,7 +658,7 @@ for (const [scenario, description] of Object.entries(scenarios)) {
               local: expected(local),
               remote: expected(remote),
             })
-          if (prefer6 && scenario !== 'only6')
+          if (prefer6 && scenario !== 'only6' && !hostFault)
             expect(await peer.evaluate((p) => p.signedIPv6Port())).toBe(expected(local).port)
           expect(await peer.evaluate((p) => p.openTransports())).toBe(1)
         }
@@ -653,6 +670,7 @@ for (const [scenario, description] of Object.entries(scenarios)) {
           expect(a6!.firstCheck).toBeGreaterThan(0)
           expect(b6!.firstCheck).toBeGreaterThan(0)
           if (scenario === 'slow6') expect(a.firstCheck).toBeGreaterThan(0)
+          if (scenario === 'primary6') expect(a.firstCheck + b.firstCheck).toBe(0)
           if (prefer6) expect(a.records + b.records).toBe(0)
           else {
             expect(a6!.records + b6!.records).toBe(0)

@@ -22,11 +22,11 @@ import {
 import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
-import { parseJoinLink } from './inviteLink'
+import { parseJoinLink, parseSignalInvite } from './inviteLink'
 import { OFFICIAL } from './directory'
 import { NumberApproval, NumberJoin, roomNumber } from './NumberInvite'
 import { InternetPanel } from './InternetPanel'
-import { defaultStun, servers, diagnose, endpointScope, internetEndpoint } from './stun'
+import { defaultStun, servers, diagnose } from './stun'
 import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
@@ -63,10 +63,14 @@ function App() {
   const [incoming, setIncoming] = useState('')
   const [joinMuted, setJoinMuted] = useState(false)
   const effective = joinMuted ? { ...p, muted: true } : p
-  const webInvite = /^https?:/i.test(joinText.trim())
-  const target = webInvite ? parseJoinLink(joinText) : undefined
-  const manualWAN = !p.lanMode && joinText.trim().startsWith('WV1.')
+  const manual = joinText.trim().startsWith('WV1.')
+  const manualWAN = !p.lanMode && manual
   const number = roomNumber(joinText)
+  const target =
+    panel === 'join' && joinText.trim() && !manual && !number
+      ? parseSignalInvite(joinText, p.lanMode)
+      : undefined
+  const invalidInvite = typeof target === 'string' || (!!number && p.lanMode)
   const publicSignals = !p.lanMode && (p.signalMode === 'auto' || p.signalMode === 'node')
   const server = p.lanMode || p.signalMode === 'off' ? '' : p.signalMode === 'auto' ? OFFICIAL : p.server
   const [name, setName] = useState(''),
@@ -97,11 +101,7 @@ function App() {
   function patch(v: Partial<Settings>) {
     if ('muted' in v) setJoinMuted(false)
     const next = { ...p, ...v }
-    if (v.stun !== undefined) {
-      const urls = servers(v.stun)
-      next.stunDisabled = !urls.length
-      session?.room.setStun(urls)
-    }
+    if (v.stun !== undefined) session?.room.setStun(servers(v.stun))
     if ('name' in v || 'avatar' in v) session?.room.profile(next)
     save(next)
     try {
@@ -134,7 +134,7 @@ function App() {
     let voice: Voice | undefined
     try {
       // Cross-network automatic invitations never inherit an open microphone.
-      if (!host && webInvite && (!target || p.lanMode)) return
+      if (!host && invalidInvite) return
       if (approved && p.lanMode) return
       const mute = !host && !p.lanMode && !manualWAN
       voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
@@ -232,10 +232,6 @@ function App() {
     return () => probe.abort()
   }, [p.lanMode, p.stun, online, inside])
   const discovery = native && p.lanMode && !first
-  const insecure = !p.lanMode && /^ws:\/\//i.test(joinText.trim())
-  const outsideLAN = p.lanMode && joinText.includes('#') && internetEndpoint(joinText)
-  const localAddress =
-    !p.lanMode && joinText.includes('#') && ['private', 'local'].includes(endpointScope(joinText) ?? '')
   function refresh() {
     return post<LAN>('lan/state')
       .then(setLan)
@@ -450,9 +446,7 @@ function App() {
             <input
               value={joinText}
               onChange={(e) => setJoin(e.target.value)}
-              placeholder={
-                p.lanMode ? '粘贴邀请信息、短码或连接地址' : '输入九位房间号，或粘贴邀请信息、短码或连接地址'
-              }
+              placeholder={p.lanMode ? '粘贴完整邀请' : '输入九位房间号或粘贴完整邀请'}
               maxLength={64000}
             />
             <button type="button" className="icon" title="扫描邀请" onClick={() => open('scan')}>
@@ -586,9 +580,7 @@ function App() {
                     rows={3}
                     autoFocus
                     required
-                    placeholder={
-                      p.lanMode ? '邀请、短码或 地址:端口#短码' : '九位房间号、邀请、短码或 地址:端口#短码'
-                    }
+                    placeholder={p.lanMode ? '粘贴房主发来的邀请' : '九位房间号或房主发来的邀请'}
                     maxLength={64000}
                     value={joinText}
                     onChange={(e) => editInvite(e.target.value)}
@@ -600,18 +592,19 @@ function App() {
                     <b>{number}</b>
                     <small>会向官方中心申请加入，并临时使用房主节点。请和房主核对校验码。</small>
                   </div>
-                ) : webInvite ? (
-                  target ? (
-                    <div className="invite-origin">
-                      <span>本次信令服务</span>
-                      <b dir="ltr">{target.host}</b>
-                      <small>确认后仅本次连接该服务。加入时麦克风和游戏联机均关闭。</small>
-                    </div>
-                  ) : (
-                    <p className="diagnostic-error">请粘贴包含公网服务地址和完整短码的 HTTPS 邀请链接。</p>
-                  )
+                ) : typeof target === 'string' ? (
+                  <p className="diagnostic-error">{target}</p>
                 ) : (
-                  joinText.includes('#') && <AddressHint value={joinText} allowLocal={p.lanMode} />
+                  target && (
+                    <>
+                      <div className="invite-origin">
+                        <span>本次信令服务</span>
+                        <b dir="ltr">{target.host}</b>
+                        {!p.lanMode && <small>确认后仅本次连接该服务。加入时麦克风和游戏联机均关闭。</small>}
+                      </div>
+                      <AddressHint value={target.url} />
+                    </>
+                  )
                 )}
                 <button type="button" className="link" onClick={() => open('scan')}>
                   <ScanLine />
@@ -623,7 +616,7 @@ function App() {
                     <small>
                       自己建房能连、加入却失败时可尝试。房主不变。
                       <br />
-                      双方需使用 1.0.7 或更高版本，房主需额外发回确认码。
+                      房主需额外发回确认码。
                     </small>
                   </>
                 )}
@@ -666,15 +659,7 @@ function App() {
             )}
             <button
               className="primary btn full large"
-              disabled={
-                !(panel === 'create' ? name : joinText).trim() ||
-                (panel === 'join' &&
-                  (outsideLAN ||
-                    insecure ||
-                    localAddress ||
-                    (!!number && p.lanMode) ||
-                    (webInvite && (!target || p.lanMode))))
-              }
+              disabled={panel === 'create' ? !name.trim() : !joinText.trim() || invalidInvite}
             >
               {panel === 'create' ? '创建并进入' : '确认加入'}
               <ArrowRight />

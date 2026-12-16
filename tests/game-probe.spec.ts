@@ -7,7 +7,7 @@ const click = (page: Page, name: string) => page.getByRole('button', { name, exa
 // The Go probe tests exercise UDP sockets separately.
 async function desktop(page: Page, name: string) {
   await page.addInitScript((name) => {
-    localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stunDisabled: true }))
+    localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
   }, name)
   await page.route('**/desktop/**', (route) => route.fulfill({ status: 204 }))
   await page.route('**/lan/**', (route) =>
@@ -36,7 +36,7 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     await click(host, '创建并进入')
     await click(host, '邀请队友')
     const invite = await host.getByLabel('邀请', { exact: true }).inputValue({ timeout: 12000 })
-    await guest.getByPlaceholder('粘贴邀请信息、短码或连接地址').fill(invite)
+    await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
     await click(guest, '加入')
     await click(guest, '确认加入')
     const answer = await guest.getByLabel('应答', { exact: true }).inputValue({ timeout: 12000 })

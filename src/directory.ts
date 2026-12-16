@@ -7,7 +7,7 @@ const directory = 'https://' + center + '/v1/nodes'
 
 export type SignalMode = 'auto' | 'node' | 'custom' | 'off'
 
-// Public nodes use one canonical WSS path. Legacy custom paths are handled
+// Public nodes use one canonical WSS path. Custom paths are handled
 // separately and never become part of the automatic selection pool.
 export function publicNode(value: unknown, path: '/ws' | '/numbers' = '/ws'): value is string {
   if (typeof value !== 'string' || value.length > 265 + path.length || !value.startsWith('wss://'))

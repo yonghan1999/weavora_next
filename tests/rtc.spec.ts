@@ -156,10 +156,39 @@ test('manual SDP admission, password, full mesh, IP datagrams, eviction and clea
   expect(result.tracks).toBe(0)
 })
 
-test('short invitation, direct address, reconnection and chat after signald exits', async ({
+test('the room engine rejects credentials without an explicit node before opening a socket', async ({
   page,
-  signald,
 }) => {
+  const sockets: string[] = []
+  await page.routeWebSocket(/^wss:/, (socket) => {
+    sockets.push(socket.url())
+  })
+  const rejected = await page.evaluate(async () => {
+    const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const code = 'abcdefghijklmnopqrstuv'
+    const failures = []
+    for (const text of [code, '#' + code, 'host.example.org:1234#' + code]) {
+      const guest = new Room(
+        { name: '访客', avatar: '' },
+        { server: 'wss://configured.example.org/ws', stun: [], lan: '', track },
+        () => {},
+        () => {},
+        () => {},
+      )
+      await guest.join(text).catch(() => {})
+      failures.push(guest.state.phase === 'closed' && guest.state.error.includes('完整邀请'))
+      guest.leave()
+    }
+    await audio.close()
+    return failures
+  })
+  expect(rejected).toEqual([true, true, true])
+  expect(sockets).toEqual([])
+})
+
+test('full invitations, reconnection and chat after signald exits', async ({ page, signald }) => {
   await page.goto('/mark.svg')
   test.setTimeout(90_000)
   await page.exposeFunction('stopSignal', signald.stop)
@@ -196,7 +225,10 @@ test('short invitation, direct address, reconnection and chat after signald exit
     host.create('Signal test', 4, 'test')
     await wait(() => !!host.state.code && !!host.state.lanCode)
     const first = host.state.code
-    await Promise.all([a.join(first, 'test'), b.join(server + '#' + host.state.lanCode, 'test')])
+    await Promise.all([
+      a.join(server + '#' + first, 'test'),
+      b.join(server + '#' + host.state.lanCode, 'test'),
+    ])
     const complete = () =>
       [host, a, b].every(
         (r) => r.state.members.length === 3 && r.state.members.every((m) => m.status === 'connected'),

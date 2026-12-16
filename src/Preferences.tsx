@@ -2,13 +2,22 @@ import { useEffect, useState } from 'react'
 import { AudioLines, Globe, Headphones, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
 import { Voice } from './audio'
 import { deviceId } from './rtc'
-import { internetEndpoint, validateServers } from './stun'
+import { validateServers } from './stun'
 import { NetworkSettings } from './NetworkSettings'
-import { endpoint } from './rtcSignal'
-import { publicNode } from './directory'
 import { native } from './platform'
 import { version } from '../package.json'
-import { type Settings, type Patch, type Notice, Toggle, Range, ProfileField, Modal, err } from './shared'
+import {
+  type Settings,
+  type Patch,
+  type Notice,
+  Toggle,
+  Range,
+  ProfileField,
+  Modal,
+  err,
+  hotkeys,
+  validateSignalServer,
+} from './shared'
 
 const sections = ['个人资料', '语音与音频', '网络连接', '通用设置']
 const icons = [UserRound, Headphones, Globe, SlidersHorizontal]
@@ -80,15 +89,7 @@ export function Preferences({
       if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('请填写有效昵称')
       const urls = validateServers(draft.stun)
       const { signalMode, lanMode } = draft
-      let server = ''
-      if (!lanMode && signalMode === 'node') {
-        if (!publicNode(draft.server)) throw Error('请重新选择公共信令节点')
-        server = draft.server
-      } else if (!lanMode && signalMode === 'custom') {
-        if (!draft.server.trim()) throw Error('请填入自定义 WSS 地址，或选择自动节点或关闭信令')
-        server = endpoint(draft.server.trim())
-        if (!internetEndpoint(server)) throw Error('请填写双方可达的公网信令地址')
-      }
+      const server = validateSignalServer(draft)
       patch({ name, avatar: draft.avatar, server, signalMode, stun: urls.join('\n'), lanMode })
       close()
     } catch (e) {
@@ -177,15 +178,7 @@ export function Preferences({
                 <label className="field">
                   按住以下按键发言
                   <select value={p.hotkey} onChange={(e) => patch({ hotkey: e.target.value })}>
-                    {[
-                      'Space',
-                      'Mouse4',
-                      'Mouse5',
-                      'ShiftLeft',
-                      'ControlLeft',
-                      ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (x) => 'Key' + x),
-                      ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
-                    ].map((code) => (
+                    {hotkeys.map((code) => (
                       <option value={code} key={code}>
                         {code.replace('Key', '')}
                       </option>

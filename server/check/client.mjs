@@ -84,12 +84,10 @@ try {
   await host.evaluate((r) => r.create('Local test', 4, 'test'))
   await until('room creation', () => host.evaluate((r) => !!r.state.code))
   const code = await host.evaluate((r) => r.state.code)
-  await Promise.all([
-    a.evaluate((r, c) => r.join(c, 'test'), code),
-    b.evaluate((r, c) => r.join(c, 'test'), url + '#' + code),
-  ])
+  const invitation = url + '#' + code
+  await Promise.all([a, b].map((peer) => peer.evaluate((r, invite) => r.join(invite, 'test'), invitation)))
   await until('all three RTC peers', connected)
-  console.log('PASS short code, full invitation, password and three peer connections')
+  console.log('PASS full invitation, password and three peer connections')
   await host.evaluate((r) => r.revoke())
   await until('code rotation', () => host.evaluate((r, c) => !!r.state.code && r.state.code !== c, code))
   await host.evaluate((r) => r.send('rotate'))

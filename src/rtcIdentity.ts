@@ -1,6 +1,7 @@
 // Sign the *compressed* SDP so malformed, unsigned data cannot reach the
 // inflater. Non-extractable ECDSA identity persists only in the local profile.
 import { deflateSync, inflateSync } from 'fflate'
+import { candidateSummary, hasPublicCandidate } from './stun'
 
 const curve = { name: 'ECDSA', namedCurve: 'P-256' }
 const signing = { name: 'ECDSA', hash: 'SHA-256' }
@@ -59,21 +60,21 @@ export async function deviceId() {
 }
 
 export interface Description {
+  mode: 'manual' | 'signal' | 'mesh'
+  local: boolean
   type: 'offer' | 'answer'
   sdp: string
-  ipv6?: string // optional independent IPv6 transport, covered by the same signature
+  ipv6: string | null // null explicitly selects the primary transport only
   call: string
   from: string
   to: string
   room: string
   expires: number
   salt?: string
-  // The first WSS offer advertises support. Each new attempt signs the
-  // previous call nonce as well as its fresh nonce and ICE credentials.
+  // Every automatic WAN message signs its round. Retries bind both calls.
   round?: 1 | 2 | 3
   previous?: string
   confirmBy?: number // shared copy/paste deadline on the guest's request
-  direction?: 'either' | 'guest' // manual invitation capability or a directed guest offer
 }
 export interface Verified extends Description {
   key: string
@@ -90,6 +91,40 @@ export async function sign(description: Description) {
   return 'WV1.' + encode(packed)
 }
 
+function token(value: unknown) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value)
+}
+
+function validate(data: Description) {
+  const offer = data.type === 'offer'
+  const retry = data.round === 2 || data.round === 3
+  const initial = data.mode === 'signal' && offer && !retry
+  const request = data.mode === 'manual' && offer && data.to !== ''
+  if (
+    !['manual', 'signal', 'mesh'].includes(data.mode) ||
+    typeof data.local !== 'boolean' ||
+    (!offer && data.type !== 'answer') ||
+    ![data.call, data.from, data.room].every(token) ||
+    (!offer || data.mode === 'mesh' || request || retry ? !token(data.to) : data.to !== '') ||
+    (data.mode === 'signal' && !data.local ? data.round !== 1 && !retry : data.round !== undefined) ||
+    (retry ? !token(data.previous) || data.previous === data.call : data.previous !== undefined) ||
+    (initial ? !token(data.salt) : data.salt !== undefined) ||
+    (request
+      ? data.local || !Number.isSafeInteger(data.confirmBy) || data.confirmBy! > data.expires
+      : data.confirmBy !== undefined) ||
+    !Number.isSafeInteger(data.expires) ||
+    typeof data.sdp !== 'string' ||
+    !data.sdp.includes('a=fingerprint:sha-256 ') ||
+    (data.ipv6 !== null &&
+      (data.local ||
+        typeof data.ipv6 !== 'string' ||
+        !data.ipv6.includes('a=fingerprint:sha-256 ') ||
+        candidateSummary(data.sdp).families.length !== 2 ||
+        !hasPublicCandidate(data.ipv6, false, 'IPv6')))
+  )
+    throw Error()
+}
+
 export async function verify(input: string): Promise<Verified> {
   let data: Description
   let key: string
@@ -104,36 +139,7 @@ export async function verify(input: string): Promise<Verified> {
     const bytes = inflateSync(body, { out: new Uint8Array(65537) })
     if (bytes.length > 65536) throw Error()
     data = JSON.parse(decoder.decode(bytes))
-    if (
-      (data.type !== 'offer' && data.type !== 'answer') ||
-      (data.round !== undefined &&
-        (data.direction !== undefined ||
-          ![1, 2, 3].includes(data.round) ||
-          (data.round === 1 && data.type === 'offer'
-            ? !!data.to || typeof data.salt !== 'string'
-            : !data.to || data.salt !== undefined))) ||
-      (data.round === 2 || data.round === 3
-        ? typeof data.previous !== 'string' ||
-          !/^[A-Za-z0-9_-]{22}$/.test(data.previous) ||
-          data.previous === data.call
-        : data.previous !== undefined) ||
-      (data.direction !== undefined &&
-        (data.type !== 'offer' ||
-          data.salt !== undefined ||
-          data.direction !== (data.to ? 'guest' : 'either'))) ||
-      (data.direction === 'guest'
-        ? !Number.isSafeInteger(data.confirmBy) || data.confirmBy! > data.expires
-        : data.confirmBy !== undefined) ||
-      typeof data.sdp !== 'string' ||
-      !data.sdp.includes('a=fingerprint:sha-256 ') ||
-      (data.ipv6 !== undefined &&
-        (typeof data.ipv6 !== 'string' || !data.ipv6.includes('a=fingerprint:sha-256 '))) ||
-      !Number.isSafeInteger(data.expires) ||
-      ![data.call, data.from, data.room, ...(data.to === '' ? [] : [data.to])].every(
-        (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value),
-      )
-    )
-      throw Error()
+    validate(data)
   } catch {
     throw Error('邀请或应答无效，请完整复制并确认来源')
   }
