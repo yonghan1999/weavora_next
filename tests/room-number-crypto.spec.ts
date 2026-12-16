@@ -1,8 +1,9 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import type { NumberRequest, publishNumber } from '../src/roomNumber'
 
-const center = 'wss://center.example.test/numbers'
+const secureCenter = 'wss://center.example.test/numbers'
 const url = 'wss://node.example.test/ws'
+const plainNode = 'ws://node.example.test/ws'
 const number = '123456789'
 const code = 'abcdefghijklmnopqrstuv'
 const id = 'c'.repeat(32)
@@ -24,7 +25,7 @@ declare global {
 
 // Mock just the coordinator. Both roles use the same browser APIs and real
 // Web Crypto as production. These are deliberately separate from TLS tests.
-async function start(page: Page) {
+async function start(page: Page, center = secureCenter, node = url) {
   await page.goto('/mark.svg')
   const frames: { type: string; key: string; data?: string; id?: string }[] = []
   const sockets: WebSocketRoute[] = []
@@ -41,7 +42,7 @@ async function start(page: Page) {
         Object.assign(window.numberState, { published, requests, error })
       })
     },
-    { center, url, code },
+    { center, url: node, code },
   )
   await expect.poll(() => frames[0]?.type).toBe('publish')
   const host = sockets[0]
@@ -73,7 +74,7 @@ async function start(page: Page) {
       JSON.stringify({
         type: 'waiting',
         id: request.id,
-        url: options.node || url,
+        url: options.node || node,
         key: options.reflected ? request.key : frames[0].key,
       }),
     )
@@ -91,6 +92,42 @@ async function start(page: Page) {
     )
   return { frames, host, join, state, answer, reply }
 }
+
+test('a WS center can relay an encrypted approval bound to a WS node', async ({ page }) => {
+  const { frames, host, join, state, answer, reply } = await start(
+    page,
+    'ws://center.example.test/numbers',
+    plainNode,
+  )
+  const { request, guest } = await join()
+  host.send(JSON.stringify(request))
+  await expect.poll(async () => (await state()).requests[0]?.check).toMatch(/^\d{6}$/)
+  await expect.poll(async () => (await state()).check).toBe((await state()).requests[0].check)
+  await reply(true)
+  await expect.poll(() => frames[2]?.type).toBe('accept')
+  expect(JSON.stringify(frames)).not.toContain(code)
+  guest.send(JSON.stringify(frames[2]))
+  expect(await answer()).toEqual({ code, url: plainNode })
+})
+
+test('a WSS center cannot publish a WS target or return one to a guest', async ({ page }) => {
+  const { join, answer, state, frames } = await start(page)
+  await join({ node: plainNode })
+  expect(await answer()).toContain('当前中心只接受 WSS')
+  expect((await state()).check).toBeUndefined()
+  await page.evaluate(
+    async ({ center, node, code }) => {
+      const path = '/src/roomNumber.ts'
+      const { publishNumber }: typeof import('../src/roomNumber') = await import(path)
+      publishNumber(center, node, code, (_number, _requests, error) => {
+        window.numberState.error = error
+      })
+    },
+    { center: secureCenter, node: plainNode, code },
+  )
+  await expect.poll(async () => (await state()).error).toBeTruthy()
+  expect(frames.map((frame) => frame.type)).toEqual(['publish', 'request'])
+})
 
 test('only a single explicit approval releases a sealed invitation after matching check digits', async ({
   page,
@@ -142,12 +179,7 @@ for (const mode of ['tampered data', 'changed target', 'rejection']) {
 
 test('malformed node, reflected key or canceled request cannot yield the invitation', async ({ page }) => {
   const { host, join, frames, state, answer } = await start(page)
-  for (const node of [
-    'ws://node.example.test/ws',
-    'wss://127.0.0.1/ws',
-    url + '?bad',
-    'wss://a@b.example/ws',
-  ]) {
+  for (const node of ['wss://127.0.0.1/ws', url + '?bad', 'wss://a@b.example/ws']) {
     await join({ node })
     expect(await answer()).toContain('无法验证')
   }

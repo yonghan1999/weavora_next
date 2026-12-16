@@ -9,17 +9,23 @@ fail() {
 }
 
 usage() {
-    fail "Usage: $0 apply https://CENTER wss://NODE/ws /absolute/NEW_DIR | $0 run /absolute/DIR | $0 once /absolute/DIR"
+    fail "Usage: $0 apply https://CENTER {ws|wss}://NODE/ws /absolute/NEW_DIR | $0 run /absolute/DIR | $0 once /absolute/DIR"
 }
 
 request() {
-    curl -q --globoff --silent --show-error --max-time 12 --proto '=https' "$@"
+    protocol=$1
+    shift
+    curl -q --globoff --silent --show-error --max-time 12 --proto "=$protocol" "$@"
 }
 
 check_urls() {
     case "$center" in https://*) ;; *) usage ;; esac
-    case "$node" in wss://*/ws) ;; *) usage ;; esac
-    host=${node#wss://}
+    case "$node" in
+        ws://*/ws) health_protocol=http ;;
+        wss://*/ws) health_protocol=https ;;
+        *) usage ;;
+    esac
+    host=${node#*://}
     host=${host%/ws}
     for authority in "${center#https://}" "$host"; do
         case "$authority" in ''|*[!][a-z0-9.:-]*) usage ;; esac
@@ -46,7 +52,7 @@ case "${1-}" in
         fi
         mkdir -m 700 "$dir" || fail "Choose a new private directory"
         trap 'rm -f "$dir/reply"; rmdir "$dir" 2>/dev/null || :' EXIT
-        status=$(request --max-filesize 1024 -o "$dir/reply" -w '%{http_code}' \
+        status=$(request https --max-filesize 1024 -o "$dir/reply" -w '%{http_code}' \
             -H 'Content-Type: text/plain' --data-raw "$node" "$center/v1/register")
         [ "$status" = 201 ] || fail "Registration failed (HTTP $status)"
         # The registry sends one compact JSON object. Only extract exact hex fields.
@@ -75,10 +81,10 @@ case "${1-}" in
 esac
 
 heartbeat() {
-    # Confirm the operator's HTTPS reverse proxy still reaches the local Rust service.
-    health=$(request -o /dev/null -w '%{http_code}' "https://$host/healthz") || return 1
+    # Only the credential-free node probe may use HTTP. Never follow redirects.
+    health=$(request "$health_protocol" -o /dev/null -w '%{http_code}' "$health_protocol://$host/healthz") || return 1
     [ "$health" = 204 ] || { echo "Node health check failed (HTTP $health)" >&2; return 1; }
-    status=$(request -o /dev/null -w '%{http_code}' -H "@$dir/header" -X POST "$center/v1/heartbeat") || return 1
+    status=$(request https -o /dev/null -w '%{http_code}' -H "@$dir/header" -X POST "$center/v1/heartbeat") || return 1
     case "$status" in
         204) echo online ;;
         202) echo pending ;;

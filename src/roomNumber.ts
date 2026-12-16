@@ -1,4 +1,4 @@
-import { publicNode } from './directory'
+import { permittedNode, publicNode } from './directory'
 
 export type NumberRequest = { id: string; check: string }
 
@@ -215,7 +215,7 @@ export function publishNumber(
   const channel = connect(
     center,
     (key) => {
-      if (!publicNode(url) || typeof code !== 'string' || !codePattern.test(code)) throw Error()
+      if (!permittedNode(center, url) || typeof code !== 'string' || !codePattern.test(code)) throw Error()
       return { type: 'publish', url, key }
     },
     receive,
@@ -280,6 +280,8 @@ export function requestNumber(
       if (!requestId(msg.id)) throw Error()
       if (!approval) {
         if (msg.type !== 'waiting' || typeof msg.key !== 'string' || !publicNode(msg.url)) throw Error()
+        if (!permittedNode(center, msg.url))
+          return fail('房主使用明文 WS，当前中心只接受 WSS。请房主改用 WSS 节点重新建房。')
         id = msg.id
         url = msg.url
         channel.deadline(approvalMs, timeout)

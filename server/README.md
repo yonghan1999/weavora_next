@@ -1,27 +1,28 @@
-# 织界 1.2.1 信令服务
+# 织界 1.2.2 信令服务
 
 同一个 Rust 程序可以充当独立信令节点，也能同时运行公共节点目录和九位房间号服务。
 
 | 目标 | 部署方式 |
 | --- | --- |
-| 在指定的固定公网 IP 上运行官方入口 | [一键部署](INSTALL.md)选 1，或[手工部署中心](#固定-ip-部署中心) |
+| 已有 Nginx，使用固定 IP 明文、域名加密或两者并行 | [一键部署](INSTALL.md)选 10 |
+| 用固定公网 IP 和可信证书运行中心 | [一键部署](INSTALL.md)选 1、9 或[手工部署中心](#固定-ip-部署中心) |
 | 自建信令，分享 HTTPS 邀请链接 | [一键部署](INSTALL.md)选 2，也可使用 [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose) |
 | 将普通节点接入公共目录，或审核、撤销节点 | [注册和审核指南](REGISTRY.md) |
 
-1.2.1 客户端默认连接的中心为 `101.42.1.164`。这个地址必须实际部署并持有匹配的受信任证书，才能提供自动选点和房间号。自行架设其他地址的中心不会改变客户端默认入口。自建普通节点可使用自有域名或公网 IP，邀请链接的页面和 WSS 由同一节点提供。仅连接自己信任的运营者。
+1.2.2 Alpha 默认中心是 `ws://101.42.1.164/ws`。用户可以在高级网络设置填写其他中心。IP 和域名都能使用 WS 或 WSS。明文 HTTP / WS 无法验证服务器身份，可能被窃听或篡改。下文的手工 Caddy 部署仅提供可信 TLS，请把客户端中心也设置为对应的 `wss://主机/ws`。域名证书不能直接用于 IP。使用双入口时见[宿主 Nginx 部署](INSTALL.md#使用已有的宿主-nginx)。
 
 客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。没有 TURN 中继，网络阻断 UDP 时仍可能无法直连。
 
 ## 一键部署
 
-在专用 Linux 服务器上放通 TCP 80 和 443，解压可信的 Linux 构建附件后进入该目录。校验通过后运行安装器。
+在 Linux 主机上解压可信的 Linux 构建附件后进入该目录。校验通过后运行安装器。
 
 ```sh
 sha256sum -c SHA256SUMS.txt
 sudo bash install.sh
 ```
 
-有 Docker Engine 和 Compose v2 时，选 `9`，再选 `1` 部署中心或 `2` 部署普通节点。也可以直接选 `1` 或 `2` 使用 systemd。按提示填写地址和证书邮箱。安装后使用 `sudo weavora` 管理。普通节点需要加入公共目录时再选 `3`。Docker 模式由 Caddy 容器管理证书，直接安装使用 Certbot 和 systemd。详见[一键部署、更新和回滚](INSTALL.md)。已使用安装器的主机无需执行下方手工安装步骤。
+已有宿主 Nginx 时使用 `10`，根据提示将所需片段加入自己的站点，证书仍由站点管理员管理。需要安装器接管 80、443 时，有 Docker Engine 和 Compose v2 可选 `9`，再选 `1` 部署中心或 `2` 部署普通节点。也可以直接选 `1` 或 `2` 使用 systemd。按提示填写地址和证书邮箱。安装后使用 `sudo weavora` 管理。普通节点需要加入公共目录时再选 `3`。菜单 9 由 Caddy 容器管理证书，直接安装使用 Certbot 和 systemd。详见[一键部署、更新和回滚](INSTALL.md)。已使用安装器的主机无需执行下方手工安装步骤。
 
 ## 估算内存
 
@@ -94,7 +95,7 @@ openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164
 
 适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 
-内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.1-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.1-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
+内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.2-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.2-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
 
 ```sh
 export WEAVORA_DOMAIN=join.example.org
@@ -125,12 +126,12 @@ caddy validate --config Caddyfile
 caddy run --config Caddyfile
 ```
 
-默认监听地址为 `127.0.0.1:8765`，仅允许回环地址。直接在本机测试明文 WS 时省略 `-trusted-proxy`。跨网客户端使用受信任证书的 WSS。
+默认监听地址为 `127.0.0.1:8765`，仅允许回环地址。直接在本机测试明文 WS 时省略 `-trusted-proxy`。跨网使用公网反向代理。WS 明文传输可能泄露连接元数据和恢复凭据，推荐配置可信证书并使用 WSS。
 
 ## 验收与排错
 
 1. 访问 `https://join.example.org/`。没有邀请码时页面会提示链接不完整，这表示根路径已正确转发。
-2. 房主使用跨网联机，在网络设置的「自定义 WSS 地址」填写 `wss://join.example.org/ws`，随后建房。Rust 服务在创建房间的回复中声明支持邀请链接。自定义 WebSocket 路径使用完整 WSS 邀请。
+2. 房主使用跨网联机，在网络设置的「自定义 WS / WSS 地址」填写 `wss://join.example.org/ws`，随后建房。Rust 服务在创建房间的回复中声明支持邀请链接。自定义 WebSocket 路径使用完整 WSS 邀请。
 3. 分享客户端生成的完整 HTTPS 邀请。队友确认域名后可通过安装版打开，浏览器拒绝唤起或使用便携版时，复制整个链接到大厅。请与队友使用同一次构建，更新后重建房间。
 4. 若健康检查成功但建房失败，确认代理保留了 WebSocket Upgrade，访问路径确为 `/ws`，且空闲超时至少 60 秒。HTTP 400 可能是转发来源格式错误，429 表示触发限流或已达连接上限。502 时检查 Rust 进程、监听端口与代理网络。
 5. 若提示信令在线但打洞超时，检查双方「检测跨网条件」及 UDP 连通性。信令服务机的地址不能代替玩家自己的公网候选。
@@ -182,6 +183,8 @@ npx playwright install chromium
 node server/check/client.mjs "$bin"
 npm run build
 node server/check/https.mjs "$bin" "$(command -v caddy)"
+# 已安装 Nginx 和 Docker 并缓存安装器指定镜像时，使用打包生成的静态二进制，示例为 AMD64
+python3 -B server/check/nginx_install.py server/target/x86_64-unknown-linux-musl/release/weavora-signald
 ```
 
 生命周期测试约 45 秒，检查连接上限、注册超时和心跳。代理测试使用隔离的临时 CA，验证 HTTPS、WSS、伪造转发头覆盖和独立来源配额。浏览器测试覆盖三端加入、凭据轮换、断线恢复及信令离线后的点对点通信。内存与持续运行测试见 [基准说明](https://github.com/yonghan1999/weavora_next/blob/main/server/bench/README.md)。

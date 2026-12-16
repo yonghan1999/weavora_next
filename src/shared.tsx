@@ -4,7 +4,7 @@ import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
 import { defaultStun, internetEndpoint, parseServers } from './stun'
-import { publicNode, type SignalMode } from './directory'
+import { OFFICIAL, permittedNode, publicNode, type SignalMode } from './directory'
 import { endpoint } from './rtcSignal'
 
 export const defaults = {
@@ -14,6 +14,7 @@ export const defaults = {
   avatar: '',
   stun: defaultStun,
   signalMode: 'auto' as SignalMode,
+  center: OFFICIAL,
   server: '',
   tray: false,
   startup: false,
@@ -34,13 +35,19 @@ export const hotkeys = [
   ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
 ]
 
-export function validateSignalServer({ lanMode, signalMode, server }: Settings) {
+export function validateCenter(value: string) {
+  const center = endpoint(value.trim().replace(/^http/i, 'ws'))
+  if (!publicNode(center)) throw Error('中心服务器需要公网 IP 或域名，路径为 /ws')
+  return center
+}
+
+export function validateSignalServer({ lanMode, signalMode, server, center }: Settings) {
   if (lanMode || signalMode === 'auto' || signalMode === 'off') return ''
   if (signalMode === 'node') {
-    if (!publicNode(server)) throw Error('请重新选择公共信令节点')
+    if (!permittedNode(center, server)) throw Error('请重新选择公共信令节点')
     return server
   }
-  if (!server.trim()) throw Error('请填入自定义 WSS 地址，或选择自动节点或关闭信令')
+  if (!server.trim()) throw Error('请填入自定义 WS 或 WSS 地址，或选择自动节点或关闭信令')
   const url = endpoint(server.trim())
   if (!internetEndpoint(url)) throw Error('请填写双方可达的公网信令地址')
   return url
@@ -76,9 +83,11 @@ export function readSettings(): Settings {
     }
   }
   try {
+    settings.center = validateCenter(settings.center)
     settings.server = validateSignalServer(settings)
   } catch {
     // A broken explicit selection must not switch the user to another service.
+    if (!publicNode(settings.center)) settings.center = ''
     settings.signalMode = 'off'
     settings.server = ''
   }

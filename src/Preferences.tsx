@@ -17,6 +17,7 @@ import {
   err,
   hotkeys,
   validateSignalServer,
+  validateCenter,
 } from './shared'
 
 const sections = ['个人资料', '语音与音频', '网络连接', '通用设置']
@@ -89,8 +90,9 @@ export function Preferences({
       if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('请填写有效昵称')
       const urls = validateServers(draft.stun)
       const { signalMode, lanMode } = draft
-      const server = validateSignalServer(draft)
-      patch({ name, avatar: draft.avatar, server, signalMode, stun: urls.join('\n'), lanMode })
+      const center = validateCenter(draft.center)
+      const server = validateSignalServer({ ...draft, center })
+      patch({ name, avatar: draft.avatar, server, center, signalMode, stun: urls.join('\n'), lanMode })
       close()
     } catch (e) {
       notice(err(e))

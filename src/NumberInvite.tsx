@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LoaderCircle, ShieldCheck } from 'lucide-react'
-import { NUMBER_CENTER } from './directory'
+import { numberCenter } from './directory'
 import { requestNumber, type NumberRequest } from './roomNumber'
 import { CopyButton, Modal, err, type Notice } from './shared'
 
@@ -79,11 +79,13 @@ export function NumberApproval({
 // Don't construct a Room, send a password or start ICE until both players
 // have explicitly confirmed. The invitation stays out of URLs and storage.
 export function NumberJoin({
+  center,
   number,
   close,
   retry,
   join,
 }: {
+  center: string
   number: string
   close: () => void
   retry: () => void
@@ -98,11 +100,11 @@ export function NumberJoin({
     const { signal } = controller
     let timer: number | undefined
     void requestNumber(
-      NUMBER_CENTER,
+      numberCenter(center),
       number,
       (check, url) => {
         setCheck(check)
-        setNode(new URL(url).host)
+        setNode(url)
       },
       signal,
     ).then(
@@ -122,7 +124,7 @@ export function NumberJoin({
       controller.abort()
       clearTimeout(timer)
     }
-  }, [number])
+  }, [center, number])
   return (
     <Modal title={'加入 ' + grouped(number)} close={close}>
       {error ? (
@@ -134,7 +136,10 @@ export function NumberJoin({
           {check && <Check check={check} />}
           {node && (
             <div className="invite-origin">
-              本次信令服务<b dir="ltr">{node}</b>
+              本次信令服务<b dir="ltr">{new URL(node).host}</b>
+              {node.startsWith('ws:') && (
+                <small className="diagnostic-error">信令使用明文 WS。请核对校验码。</small>
+              )}
               <small>不会更改常用节点。加入时麦克风和游戏联机均关闭。</small>
             </div>
           )}

@@ -23,7 +23,6 @@ import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
 import { parseJoinLink, parseSignalInvite } from './inviteLink'
-import { OFFICIAL } from './directory'
 import { NumberApproval, NumberJoin, roomNumber } from './NumberInvite'
 import { InternetPanel } from './InternetPanel'
 import { defaultStun, servers, diagnose } from './stun'
@@ -70,9 +69,9 @@ function App() {
     panel === 'join' && joinText.trim() && !manual && !number
       ? parseSignalInvite(joinText, p.lanMode)
       : undefined
-  const invalidInvite = typeof target === 'string' || (!!number && p.lanMode)
+  const invalidInvite = typeof target === 'string' || (!!number && (p.lanMode || !p.center))
   const publicSignals = !p.lanMode && (p.signalMode === 'auto' || p.signalMode === 'node')
-  const server = p.lanMode || p.signalMode === 'off' ? '' : p.signalMode === 'auto' ? OFFICIAL : p.server
+  const server = p.lanMode || p.signalMode === 'off' ? '' : p.signalMode === 'auto' ? p.center : p.server
   const [name, setName] = useState(''),
     [max, setMax] = useState(4),
     [broadcast, publish] = useState(false)
@@ -128,7 +127,7 @@ function App() {
   function begin(host: boolean, approved?: string) {
     if (current.current) return
     if (!host && number && !approved) {
-      if (!p.lanMode) open('number')
+      if (!invalidInvite) open('number')
       return
     }
     let voice: Voice | undefined
@@ -146,6 +145,7 @@ function App() {
         {
           stun: p.lanMode ? [] : servers(p.stun),
           server,
+          center: p.center,
           directory: host && publicSignals ? (p.signalMode === 'node' ? 'node' : 'auto') : undefined,
           lan: discovery ? lan.local : '',
           allowLocal: p.lanMode,
@@ -590,7 +590,12 @@ function App() {
                   <div className="invite-origin">
                     <span>九位房间号</span>
                     <b>{number}</b>
-                    <small>会向官方中心申请加入，并临时使用房主节点。请和房主核对校验码。</small>
+                    <small>
+                      {p.center ? '房间号中心 · ' + p.center : '请先在网络设置中检查中心服务器地址'}
+                    </small>
+                    <small>
+                      {p.center.startsWith('ws:') && '中心连接为明文 WS。'}请和房主核对六位校验码。
+                    </small>
                   </div>
                 ) : typeof target === 'string' ? (
                   <p className="diagnostic-error">{target}</p>
@@ -600,6 +605,9 @@ function App() {
                       <div className="invite-origin">
                         <span>本次信令服务</span>
                         <b dir="ltr">{target.host}</b>
+                        {!p.lanMode && target.url.startsWith('ws:') && (
+                          <small className="diagnostic-error">明文 WS，连接信息可能被截获或篡改。</small>
+                        )}
                         {!p.lanMode && <small>确认后仅本次连接该服务。加入时麦克风和游戏联机均关闭。</small>}
                       </div>
                       <AddressHint value={target.url} />
@@ -638,10 +646,14 @@ function App() {
               P2P 直连可能向其他成员暴露公网 IP。仅与信任的人组队。
             </div>
             {panel === 'create' && publicSignals && (
-              <small>
-                建房会联系官方中心和选定的公共节点，用于分配房间号及交换邀请。可在网络设置中关闭。
-              </small>
+              <small>建房会联系中心和选定节点，用于分配房间号及交换邀请。可在网络设置中关闭。</small>
             )}
+            {panel === 'create' &&
+              (server.startsWith('ws:') || (publicSignals && p.center.startsWith('ws:'))) && (
+                <small className="diagnostic-error">
+                  使用明文 WS，连接信息可能被截获或篡改。{publicSignals && '请核对校验码。'}
+                </small>
+              )}
             {p.lanMode ? (
               <small>仅本地直连模式。要邀请异地队友，请在大厅切回跨网联机。</small>
             ) : p.stun ? (
@@ -669,6 +681,7 @@ function App() {
       )}
       {panel === 'number' && number && (
         <NumberJoin
+          center={p.center}
           number={number}
           close={close}
           retry={() => {

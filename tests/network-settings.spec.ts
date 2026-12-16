@@ -119,8 +119,8 @@ test('saved STUN settings distinguish an explicit opt-out from missing or damage
 test('new profiles use all default nodes and can change them in the room', async ({ page }) => {
   // Record the actual offer configuration, but keep the browser on local ICE.
   // Independent loopback UDP tests cover real public and private mappings.
-  await page.route('https://101.42.1.164/v1/nodes', (route) => route.abort())
-  await page.routeWebSocket('wss://101.42.1.164/ws', () => {})
+  await page.route(/^https?:\/\/101\.42\.1\.164\//, (route) => route.abort())
+  await page.routeWebSocket(/^wss?:\/\/101\.42\.1\.164\//, () => {})
   const offers: string[][] = []
   await page.exposeFunction('recordServers', (urls: string[]) => offers.push(urls))
   await page.addInitScript(() => {
@@ -315,17 +315,14 @@ test('internet mode refuses private listener invites and fails promptly without 
     const host = room('Host'),
       guest = room('Guest'),
       privateHost = room('Private address'),
-      insecure = room('Plain WS'),
       lanOnly = room('Local', true)
     try {
       host.create('test', 2)
       await lanOnly.join('wss://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
-      await insecure.join('ws://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await privateHost.join('ws://192.168.2.1:1234/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await guest.join(await host.offer()).catch(() => {})
       return {
         privateError: privateHost.state.error,
-        plainError: insecure.state.error,
         localError: lanOnly.state.error,
         phase: guest.state.phase,
         answer: guest.state.answer,
@@ -333,12 +330,11 @@ test('internet mode refuses private listener invites and fails promptly without 
         lanCode: host.state.lanCode,
       }
     } finally {
-      for (const peer of [host, guest, privateHost, insecure, lanOnly]) peer.leave()
+      for (const peer of [host, guest, privateHost, lanOnly]) peer.leave()
       await audio.close()
     }
   })
   expect(result.localError).toContain('切回跨网联机')
-  expect(result.plainError).toContain('WSS')
   expect(result.privateError).toContain('这是内网地址，跨网无法使用')
   expect(result.phase).toEqual('closed')
   expect(result.error).toContain('双方都没有可用的公网候选地址')

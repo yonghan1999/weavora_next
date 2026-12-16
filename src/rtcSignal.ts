@@ -1,18 +1,16 @@
 import { mailbox } from './rtcIdentity'
 
-export function endpoint(input: string, direct = false) {
+export function endpoint(input: string) {
   try {
     // URL.search and URL.hash omit empty delimiters that would still
     // appear in href and corrupt the invitation fragment.
     if (!/^wss?:\/\/[^/?#\\\s][^?#\\\s]*$/i.test(input)) throw Error()
     const url = new URL(input)
-    if (url.username || url.password || url.port === '0') throw Error()
-    if (!direct && url.protocol === 'ws:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-      throw Error()
+    if (input.split('/')[2].includes('@') || url.username || url.password || url.port === '0') throw Error()
     if (url.pathname === '/') url.pathname = '/ws'
     return url.href
   } catch {
-    throw Error('信令地址格式无效，请输入 wss://域名/ws')
+    throw Error('信令地址格式无效，请填写 ws:// 或 wss:// 开头的 IP 或域名地址')
   }
 }
 

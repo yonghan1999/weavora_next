@@ -1,11 +1,69 @@
-# 织界 1.2.1 Alpha 信令服务一键部署
+# 织界 1.2.2 Alpha 信令服务一键部署
 
-由主机管理员在专用 Linux 主机上执行。支持 AMD64 和 ARM64，安装器使用 Bash、Python 3.10 以上和系统 CA，无需 Node.js 或 Rust 编译环境。
+由主机管理员在 Linux 主机上执行。支持 AMD64 和 ARM64，安装器使用 Bash、Python 3.10 以上和系统 CA，无需 Node.js 或 Rust 编译环境。
 
 - **直接安装**使用 apt 和 systemd，推荐 Debian 12 / 13 或 Ubuntu 22.04 / 24.04。
 - **Docker 安装**使用本机 Docker Engine 和 Compose v2 插件。先确认 `sudo docker info`、`sudo docker compose version` 可用，且本机套接字为 `/var/run/docker.sock`。脚本不会安装或重启 Docker 引擎。
 
-## 首次安装
+## 使用已有的宿主 Nginx
+
+适用于 Debian 宿主机的 Nginx 已经占用 80 和 443，Docker 运行信令的场景。先解压同一构建的 Linux 附件，在目录内执行 `sha256sum -c SHA256SUMS.txt`。请使用本版附带的 `install.sh`，旧脚本没有菜单 10。之前在端口预检时退出的安装可以直接重新执行。
+
+**只启用当前 Alpha 的固定 IP 明文入口**时，菜单选 `10 → 1 → 2`，副入口留空，公网 IP 保留默认值。也可以直接执行以下命令。只有控制该公网 IP 的管理员可以使用示例地址。
+
+```sh
+bash install.sh install-center --nginx --insecure --host 101.42.1.164 --dry-run
+sudo bash install.sh install-center --nginx --insecure --host 101.42.1.164
+```
+
+**同时启用固定 IP 的 WS 和独立域名的 WSS**时，改用下列安装命令。两种安装方案选一种执行。把 `join.example.org` 换成自己控制、已有证书的域名。一个中心配置两个入口，目录和九位号共用同一份数据。仅使用加密入口时去掉 `--insecure` 和 `--alias`，将 `--host` 设为证书匹配的 IP 或域名。普通节点用 `install-node`，不填 `--alias`。
+
+```sh
+sudo bash install.sh install-center --nginx --insecure --host 101.42.1.164 \
+  --alias wss://join.example.org/ws
+```
+
+`--nginx` 已包含 Docker Compose。只检查并绑定 `127.0.0.1:8765`，安装器不会接管 80、443，不启用 Caddy 代理，不修改 Nginx 站点，也不签发证书。容器沿用固定摘要的基础镜像，首次运行需能拉取或已缓存镜像。此模式仅创建项目的 `_state` 数据卷。安装成功仅代表回环后端可用。
+
+### 配置站点
+
+使用现有配置时请先备份。按需将生成的 `include` 放在对应的 `server` 块中，每个块只放一种。已有同名站点应合并，避免重复的 `server_name` 和 `location`。只用明文 IP 时可以只加以下站点，保留原有域名站点的 HTTPS 跳转。该 IP 站点不应在 `server` 级别把所有请求重定向到 HTTPS。
+
+```nginx
+server {
+    listen 80;
+    server_name 101.42.1.164;
+    include /etc/weavora/nginx-ws.conf;
+    location / { return 404; }
+}
+```
+
+使用已有域名和证书时，在该域名已有的 `listen 443 ssl` 站点内保留原证书指令，加入以下一行。使用独立域名或子域名，因为加密入口会接管精确根路径 `/` 提供邀请页。IP 加密入口需有包含对应 IP 的有效证书，并保证无 SNI 时也能返回正确证书。
+
+```nginx
+include /etc/weavora/nginx-wss.conf;
+```
+
+两份片段都代理 `/healthz`、`/ws`，中心还代理 `/numbers`、`/v1/nodes`。明文片段保留原首页，禁止另外用宽泛的反代规则把管理接口或邀请页暴露到 HTTP。仅 HTTPS 中心片段代理注册与心跳。Nginx 需能从宿主机访问回环后端，请勿开放公网 8765。
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+sudo weavora status
+curl -fsSi http://101.42.1.164/healthz
+curl -fsS http://101.42.1.164/v1/nodes
+# 开启域名入口时再测试
+curl -fsS https://join.example.org/v1/nodes
+```
+
+`status` 检查本机回环后端和主入口。请从另一网络检查每个入口，健康接口应返回 204，目录应列出已声明的中心地址。客户端「网络设置 → 高级网络设置 → 中心服务器」填写对应的 `ws://101.42.1.164/ws` 或 `wss://join.example.org/ws`，双方按同一配置测试建房、发号与加入。WSS 中心不会将访客自动转至 WS 房间。
+
+**明文风险**包括目录、房间号、连接元数据和恢复凭据可能被截获或篡改。用可信渠道独立核对六位校验码。WS 只发完整邀请或二维码，直接在客户端使用。需要 HTTPS 网页邀请或第三方注册时请启用可信 TLS 入口。只有域名具备证书时，普通节点用 `sudo weavora register --center https://join.example.org` 登记。中心地址只接受 HTTPS 站点地址，不带结尾斜杠或路径，重复登记使用原地址。
+
+卸载会保留数据和两份 Nginx 片段。请在停用前从站点移除对应 `include`，检查配置并重载 Nginx。勿把未使用的代理规则留给其他回环服务。更新只更换程序和心跳脚本。需要增减副入口时，先备份配置与数据，在维护窗口按原角色、主机和安装方式卸载并重装，复用原数据卷。
+
+## 首次安装托管 TLS 服务
+
+以下方式会占用 80 和 443，请使用专用主机。部署完成后，将客户端中心设置为证书匹配的 `wss://主机/ws`。
 
 1. 确认自己控制目标公网 IP。使用域名时，先让所有 A 和 AAAA 记录指向这台主机。校准系统时间，在云安全组及主机防火墙放通入站 TCP 80 和 443。80 用于签发和续期，443 用于 HTTPS 和 WSS。Rust 只监听 `127.0.0.1:8765`，请勿对外开放。
 2. 将可信的 `Weavora-signald-Linux.zip` 解压到自己的空目录。进入该目录执行下列命令。保留同目录的压缩包和清单，脚本会自动选架构，无需手工解开 tar 包。
@@ -26,7 +84,7 @@ curl -fsS https://101.42.1.164/v1/nodes
 
 健康接口应返回 HTTP 204，目录首项应为官方节点。中心本身也能独立提供信令。其他地址的中心不会自动改写客户端内置入口。信令只协助协商，不能保证任意网络间都能打洞。
 
-## Docker 安装
+## Docker 与 Caddy 安装
 
 解压同一份附件进入目录后，也可直接用下列命令。前两行演示预览和安装中心，第三行供另一台安装普通节点的主机使用。
 
@@ -48,21 +106,22 @@ sudo docker compose -f /opt/weavora/compose.yaml exec -T signal /weavora-signald
 
 ## 管理和更新
 
-安装后用 `sudo weavora` 重开菜单，或执行单条命令。下表的参数也可以传给 `sudo bash install.sh`。省略 `--yes` 时，变更前会请求确认。安装时使用 `--yes` 须同时提供 `--email`，并表示已同意证书服务条款。
+安装后用 `sudo weavora` 重开菜单，或执行单条命令。下表的参数也可以传给 `sudo bash install.sh`。省略 `--yes` 时，变更前会请求确认。自动申请证书时使用 `--yes` 须同时提供 `--email`，并表示已同意证书服务条款。
 
 | 菜单 | 命令 | 效果 |
 | --- | --- | --- |
 | 1 | `sudo bash install.sh install-center --email ops@example.org` | 安装中心、目录和房间号服务，可用 `--host` 改地址 |
 | 2 | `sudo bash install.sh install-node --host node.example.org --email ops@example.org` | 安装独立节点，默认不提交申请 |
-| 3 | `sudo weavora register` | 向默认中心登记公开地址，启用每 30 秒一次的心跳。再次执行复用本节点凭据 |
+| 3 | `sudo weavora register` | 向默认 HTTPS 中心登记公开地址，启用每 30 秒一次的心跳。再次执行复用本节点凭据 |
 | 4 | `sudo weavora update` | 校验并切换信令程序和心跳脚本，可用 `--bundle /路径/Weavora-signald-Linux.zip` 指定包 |
 | 5 | `sudo weavora rollback` | 回到上一次成功切换前的程序。上次切换意外中断时，恢复最后通过检查的程序 |
-| 6 | `sudo weavora status` | 查看角色、地址、版本，检查服务、回环 HTTP 和带证书校验的 HTTPS。直接安装还检查续期计时器。中心同时检查目录 |
+| 6 | `sudo weavora status` | 查看角色、地址、版本，检查服务及对应入口。直接安装还检查续期计时器。中心同时检查目录 |
 | 7 | `sudo weavora logs` | 查看最近 100 条服务日志 |
 | 8 | `sudo weavora uninstall` | 停止并删除托管服务、管理命令和程序，保留原证书与数据 |
-| 9 | `sudo bash install.sh install-center --docker` | 选择 Docker 部署，普通节点将 `install-center` 换成 `install-node` |
+| 9 | `sudo bash install.sh install-center --docker` | 使用 Docker 和 Caddy 托管 HTTPS，普通节点将 `install-center` 换成 `install-node` |
+| 10 | `sudo bash install.sh install-center --nginx` | 使用 Docker 和已有宿主 Nginx。默认 HTTPS，加 `--insecure` 使用 HTTP，可为中心指定 `--alias` |
 
-- 申请后只把申请 ID 和公开地址交给管理员。管理员核实控制权后，按[节点管理](REGISTRY.md)在中心本机审批。直接安装时管理命令使用完整路径，例如 `sudo -u weavora /opt/weavora/current/weavora-signald -registry /var/lib/weavora list`。心跳日志中 `pending` 表示待审，`online` 表示已上线。心跳会检查自己的公网 HTTPS 地址，主机也要能访问该地址。403 时应联系管理员核对登记状态。
+- 申请后只把申请 ID 和公开地址交给管理员。管理员核实控制权后，按[节点管理](REGISTRY.md)在中心本机审批。直接安装时管理命令使用完整路径，例如 `sudo -u weavora /opt/weavora/current/weavora-signald -registry /var/lib/weavora list`。心跳日志中 `pending` 表示待审，`online` 表示已上线。心跳会检查自己的公网健康地址，主机也要能访问该地址。403 时应联系管理员核对登记状态。
 - 切换前安排维护窗口。重启会断开信令，中心内存中的房间号失效，需要房主重新分享邀请。重启或健康检查失败会尝试恢复原程序。切换仅更新信令服务和心跳脚本，保留代理、管理工具、证书与审核数据。Alpha 期间客户端和服务端请使用同一构建。
 - 计划停用公开节点时，请联系中心管理员撤销登记。直接安装卸载后保留系统依赖、服务账号、`/etc/weavora/acme`、安装记录、`/var/lib/weavora` 和 `/var/lib/weavora-proxy`。备份要保护私钥和注册凭据。按原角色和地址重装，普通节点需要再次选择注册来启用心跳。中断在首次安装期间时，可用原附件中的 `sudo bash install.sh uninstall` 清理后重试。
 

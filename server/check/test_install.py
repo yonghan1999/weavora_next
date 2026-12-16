@@ -55,7 +55,7 @@ class InstallTest(unittest.TestCase):
         data[:7] = b"\x7fELF\x02\x01\x01"
         data[18] = 62
         sums = []
-        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.2.1\n"),
+        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.2.2\n"),
                               ("register-node.sh", b"#!/bin/sh\nexit 0\n")]:
             sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
             (self.src / name).write_bytes(content)
@@ -208,6 +208,130 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.service.call_args_list[-2].args[0][-4], "logs")
         self.health.side_effect = None
         self.assertEqual(self.install(docker=True)["project"], cfg["project"])
+
+    def test_nginx_menu_and_cli_preview(self):
+        for args, choices, expected in [
+            ([], ["10", "1", "", ""], ["wss://101.42.1.164/ws"]),
+            ([], ["10", "1", "2", "wss://join.example.org/ws"],
+             ["ws://101.42.1.164/ws", "wss://join.example.org/ws", "窃听"]),
+            (["install-node", "--host", "node.example.org", "--nginx"], [],
+             ["wss://node.example.org/ws"]),
+            (["install-center", "--nginx", "--insecure", "--alias", "wss://join.example.org/ws"],
+             [], ["ws://101.42.1.164/ws", "wss://join.example.org/ws"]),
+        ]:
+            out = io.StringIO()
+            with self.subTest(args=args, choices=choices), redirect_stdout(out), patch.object(
+                    sys, "argv", ["install.sh", "--dry-run", *args]), patch("builtins.input", side_effect=choices):
+                m.main()
+                for value in [*expected, "nginx-wss.conf", "nginx-ws.conf", "127.0.0.1:8765"]:
+                    self.assertIn(value, out.getvalue())
+                self.assertNotIn("Let's Encrypt", out.getvalue())
+        self.service.assert_not_called()
+        self.assertFalse(m.APP.exists() or m.ETC.exists())
+
+    def test_nginx_rejects_unrelated_flags_and_invalid_aliases(self):
+        for args in [
+            ["install-node", "--nginx", "--alias", "wss://node.example.org/ws"],
+            ["install-center", "--docker", "--insecure"],
+            ["install-center", "--nginx", "--email", "ops@example.org"],
+            ["install-center", "--alias", "ws://node.example.org/ws"],
+            ["install-node", "--center", "https://example.org"],
+            ["update", "--nginx"],
+        ]:
+            with self.subTest(args=args), patch.object(
+                    sys, "argv", ["install.sh", *args, "--dry-run"]), self.assertRaises(SystemExit):
+                m.options()
+        main = m.endpoint(m.OFFICIAL)
+        m.check_alias("ws://[2606:4700:4700::1111]:8888/ws", main)
+        m.check_alias("ws://101.42.1.164/ws", main)
+        for value in (main, "https://example.org/ws", "ws://example.org/ws?", "ws://127.0.0.1/ws",
+                      "wss://example.org:443/ws", "ws://example.org:80/ws", "ws://example.org:70000/ws",
+                      "ws://EXAMPLE.org/ws", "ws://user@example.org/ws", "wss://example.org/ws#"):
+            with self.subTest(alias=value), self.assertRaises(ValueError):
+                m.check_alias(value, main)
+
+    def test_nginx_center_retains_includes_and_never_runs_a_proxy(self):
+        alias = "wss://join.example.org/ws"
+        def install():
+            m.install(m.OFFICIAL, "center", None, "amd64", self.src,
+                      nginx=True, insecure=True, alias=alias)
+            return m.config()
+
+        cfg = install()
+        self.assertEqual(cfg["proxy"], "host-nginx")
+        self.assertEqual(cfg["alias"], alias)
+        self.assertFalse((m.APP / "Caddyfile").exists())
+        self.assertEqual(self.service.call_args.args[0][-3:], ["up", "-d", "signal"])
+        self.assertFalse(any("caddy" in event.args[0] for event in self.service.call_args_list))
+        self.prepare.assert_not_called()
+        self.system.assert_not_called()
+        self.cert.assert_not_called()
+        self.health.assert_called_once_with(cfg, 12)
+        spec = json.loads((m.APP / "compose.yaml").read_text())
+        self.assertEqual(spec["volumes"], {"state": {}})
+        self.assertEqual(set(spec["services"]), {"signal", "init"})
+        signal = spec["services"]["signal"]
+        self.assertNotIn("ports", signal)
+        self.assertEqual(signal["network_mode"], "host")
+        self.assertEqual(signal["command"], [
+            "-listen", "127.0.0.1:8765", "-trusted-proxy", "127.0.0.1",
+            "-registry", "/state", "-public", "ws://101.42.1.164/ws", "-alias", alias])
+        http, https = (m.ETC / "nginx-ws.conf").read_text(), (m.ETC / "nginx-wss.conf").read_text()
+        for text in (http, https):
+            for path in ("/ws", "/numbers", "/healthz", "/v1/nodes"):
+                self.assertIn("location = " + path + " {", text)
+            self.assertNotIn("$proxy_add_x_forwarded_for", text)
+            self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", text)
+            self.assertEqual(text.count("proxy_set_header Upgrade $http_upgrade;"), 2)
+        for path in ("/", "/v1/register", "/v1/heartbeat"):
+            self.assertNotIn("location = " + path + " {", http)
+            self.assertIn("location = " + path + " {", https)
+        m.status(cfg)
+        self.health.assert_called_with(cfg, proxy=True)
+        m.switch(cfg, self.new_release())
+        self.assertEqual(m.config()["alias"], alias)
+        m.uninstall(m.config())
+        self.assertEqual((m.ETC / "nginx-ws.conf").read_text(), http)
+        self.assertEqual(install()["project"], cfg["project"])
+        m.uninstall(m.config())
+        (m.ETC / "nginx-ws.conf").write_text("operator edit")
+        with self.assertRaisesRegex(RuntimeError, "不会覆盖"):
+            install()
+        self.assertFalse(m.APP.exists())
+        self.assertEqual((m.ETC / "nginx-ws.conf").read_text(), "operator edit")
+
+    def test_nginx_plain_node_uses_https_registration_and_keeps_existing_center(self):
+        m.install("node.example.org", "node", None, "amd64", self.src, nginx=True, insecure=True)
+        for file in ["nginx-ws.conf", "nginx-wss.conf"]:
+            text = (m.ETC / file).read_text()
+            self.assertNotIn("/numbers", text)
+            self.assertNotIn("/v1/", text)
+        m.register(m.config(), "https://join.example.org:443")
+        self.assertEqual(self.service.call_args_list[-2].args[0][-4:], [
+            "ensure", "https://join.example.org", "ws://node.example.org/ws", "/state/registration"])
+        self.assertEqual(m.config()["center"], "https://join.example.org")
+        self.service.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "原 --center"):
+            m.register(m.config())
+        self.service.assert_not_called()
+        m.register(m.config(), "https://join.example.org")
+        self.assertEqual(self.service.call_args.args[0][-1], "heartbeat")
+
+    def test_center_must_be_an_https_origin(self):
+        self.assertEqual(m.center_origin("https://[2606:4700:4700::1111]:8443"),
+                         "https://[2606:4700:4700::1111]:8443")
+        for center in ("http://join.example.org", "https://user@join.example.org",
+                       "https://join.example.org/", "https://join.example.org?",
+                       "https://join.example.org#x", "https://127.0.0.1", "https://join.example.org:0",
+                       "https://join.example.org:65536", "https://join.example.org\nx",
+                       "https://join.example.org/.well-known"):
+            with self.subTest(center=center), self.assertRaises(ValueError):
+                m.center_origin(center)
+        with patch.object(sys, "argv", ["install.sh", "register", "--dry-run",
+                                        "--center", "https://join.example.org"]):
+            m.main()
+        self.assertIn("https://join.example.org", self.output.getvalue())
+        self.service.assert_not_called()
 
     def test_bad_package_never_installs(self):
         (self.src / "VERSION").write_text("9.9.9")

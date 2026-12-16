@@ -1,21 +1,19 @@
 import { endpointScope } from './stun'
 
-const center = '101.42.1.164'
-export const OFFICIAL = 'wss://' + center + '/ws'
-export const NUMBER_CENTER = 'wss://' + center + '/numbers'
-const directory = 'https://' + center + '/v1/nodes'
+// Alpha default. The configured center determines the transport for both the
+// directory and room numbers. Never infer a fallback scheme from a failed dial.
+export const OFFICIAL = 'ws://101.42.1.164/ws'
 
 export type SignalMode = 'auto' | 'node' | 'custom' | 'off'
 
-// Public nodes use one canonical WSS path. Custom paths are handled
-// separately and never become part of the automatic selection pool.
+// A directory entry is an exact endpoint, including its scheme and port.
+// Custom paths are handled separately and never enter the public pool.
 export function publicNode(value: unknown, path: '/ws' | '/numbers' = '/ws'): value is string {
-  if (typeof value !== 'string' || value.length > 265 + path.length || !value.startsWith('wss://'))
-    return false
+  if (typeof value !== 'string' || value.length > 265 + path.length) return false
   const scope = endpointScope(value)
   if (scope !== 'public' && scope !== 'domain') return false
   const url = new URL(value)
-  if (value !== 'wss://' + url.host + path || url.port === '0') return false
+  if (value !== url.origin + path || url.port === '0') return false
   const host = url.hostname
   if (scope === 'public') return !host.startsWith('[::ffff:')
   return (
@@ -25,16 +23,27 @@ export function publicNode(value: unknown, path: '/ws' | '/numbers' = '/ws'): va
   )
 }
 
-// Only the built-in HTTPS origin is trusted to authorize nodes. Don't follow
-// redirects, use saved credentials, persist the directory, or trust display names.
-export async function loadNodes(signal?: AbortSignal): Promise<string[]> {
+export function permittedNode(center: string, value: unknown): value is string {
+  return publicNode(value) && (!center.startsWith('wss:') || value.startsWith('wss:'))
+}
+
+export function numberCenter(center = OFFICIAL) {
+  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  return new URL('/numbers', center).href
+}
+
+// An HTTP directory is unauthenticated. Never follow redirects, use saved
+// credentials, persist entries, use display names, or switch center aliases.
+export async function loadNodes(signal?: AbortSignal, center = OFFICIAL): Promise<string[]> {
+  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  const directory = new URL('/v1/nodes', center.replace(/^ws/, 'http'))
   const controller = new AbortController()
   const abort = () => controller.abort()
   const timer = window.setTimeout(abort, 2000)
   if (signal?.aborted) abort()
   else signal?.addEventListener('abort', abort, { once: true })
   try {
-    const res = await fetch(directory, {
+    const res = await fetch(directory.href, {
       signal: controller.signal,
       cache: 'no-store',
       redirect: 'error',
@@ -43,16 +52,13 @@ export async function loadNodes(signal?: AbortSignal): Promise<string[]> {
     })
     if (!res.ok) throw Error()
     const { nodes } = await res.json()
-    if (
-      !Array.isArray(nodes) ||
-      nodes.length > 65 ||
-      nodes[0]?.official !== true ||
-      nodes[0]?.url !== OFFICIAL
-    )
-      throw Error()
-    const urls = new Set([OFFICIAL])
-    for (const node of nodes.slice(1)) {
-      if (node?.official === false && publicNode(node.url)) urls.add(node.url)
+    if (!Array.isArray(nodes) || nodes.length > 65 || nodes[0]?.official !== true) throw Error()
+    const centers = nodes.slice(0, nodes[1]?.official === true ? 2 : 1).map((node) => node.url)
+    if (!centers.includes(center) || !centers.every((url) => publicNode(url))) throw Error()
+    const urls = new Set([center])
+    for (const node of nodes.slice(centers.length)) {
+      if (node?.official === false && !centers.includes(node.url) && permittedNode(center, node.url))
+        urls.add(node.url)
     }
     return [...urls]
   } catch {
@@ -65,14 +71,15 @@ export async function loadNodes(signal?: AbortSignal): Promise<string[]> {
 
 // Resolve exactly once per new room. A saved node is a preference, not proof
 // that the operator still approves it. Never move a room to another node.
-export async function chooseNode(preferred?: string): Promise<string> {
-  if (preferred === OFFICIAL) return OFFICIAL
+export async function chooseNode(preferred?: string, center = OFFICIAL): Promise<string> {
+  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  if (preferred === center) return center
   let nodes: string[]
   try {
-    nodes = await loadNodes()
+    nodes = await loadNodes(undefined, center)
   } catch (error) {
     if (preferred !== undefined) throw error
-    return OFFICIAL
+    return center
   }
   if (preferred === undefined) return nodes[Math.floor(Math.random() * nodes.length)]
   if (!nodes.includes(preferred)) throw Error('所选信令节点已离线或移出目录，请在网络设置中重新选择')

@@ -103,6 +103,38 @@ test('HTTPS links only allow the public HTTPS authority, a root path and a 128-b
   })
 })
 
+test('a pasted WS invitation warns before connecting and never opens an HTTP page', async ({ page }) => {
+  const server = 'ws://101.42.1.164/ws'
+  const attempts: string[] = []
+  const frames: string[] = []
+  await page.route(/^https?:\/\/101\.42\.1\.164\//, (route) => {
+    attempts.push(route.request().url())
+    return route.abort()
+  })
+  await page.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:)/, (ws) => {
+    attempts.push(ws.url())
+    ws.onMessage((frame) => frames.push(String(frame)))
+  })
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: '访客', stun: '' }))
+  })
+  await page.goto('/')
+  await button(page, '加入房间').click()
+  const field = page.getByPlaceholder('房主发来的邀请')
+  const confirm = button(page, '确认加入')
+  await field.fill('http://101.42.1.164/#' + code)
+  await expect(confirm).toBeDisabled()
+  await field.fill(server + '#' + code)
+  await expect(confirm).toBeEnabled()
+  await expect(page.locator('.invite-origin')).toContainText('明文 WS')
+  expect(attempts).toEqual([])
+  await confirm.click()
+  await expect.poll(() => frames.length).toBe(1)
+  expect(attempts).toEqual([server])
+  expect(JSON.parse(frames[0]).type).toBe('join')
+  expect(frames[0]).not.toContain(code)
+})
+
 test('desktop cold activation waits for onboarding, coalesces duplicates and connects only after confirmation', async ({
   page,
 }) => {

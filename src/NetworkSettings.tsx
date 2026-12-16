@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Globe, LoaderCircle } from 'lucide-react'
-import { CopyButton, err, type Settings, type Patch, type Notice } from './shared'
+import { CopyButton, err, validateCenter, type Settings, type Patch, type Notice } from './shared'
 import { loadNodes, OFFICIAL } from './directory'
 import {
   diagnose,
@@ -55,7 +55,7 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
     setBusy(true)
     setError('')
     try {
-      const entries = await loadNodes(controller.signal)
+      const entries = await loadNodes(controller.signal, validateCenter(draft.center))
       if (!controller.signal.aborted) setNodes(entries)
     } catch (e) {
       if (!controller.signal.aborted) {
@@ -66,15 +66,50 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
       if (!controller.signal.aborted) setBusy(false)
     }
   }
-  const { signalMode, server } = draft
+  const { signalMode, server, center } = draft
+  function editCenter(value: string) {
+    request.current?.abort()
+    setBusy(false)
+    setNodes(undefined)
+    setError('')
+    pref({ center: value, ...(signalMode === 'node' && { signalMode: 'auto', server: '' }) })
+  }
   function select(value: string) {
     if (value === 'auto' || value === 'custom' || value === 'off') pref({ signalMode: value, server: '' })
     else pref({ signalMode: 'node', server: value })
   }
-  const available = nodes ?? [OFFICIAL]
+  let active = ''
+  try {
+    active = validateCenter(center)
+  } catch {
+    // Allow partial addresses while typing. Refresh and save show validation errors.
+  }
+  const available = nodes ?? (active ? [active] : [])
   const saved = signalMode === 'node' && !available.includes(server)
   return (
     <>
+      <label className="field">
+        中心服务器
+        <input
+          disabled={inRoom}
+          value={center}
+          placeholder={OFFICIAL}
+          onChange={(e) => editCenter(e.target.value)}
+        />
+      </label>
+      <div className="row">
+        <small>目录和九位号共用此地址。双方需使用同一中心。</small>
+        {!inRoom && center !== OFFICIAL && (
+          <button className="link" onClick={() => editCenter(OFFICIAL)}>
+            恢复默认中心
+          </button>
+        )}
+      </div>
+      {active.startsWith('ws:') && (
+        <p className="diagnostic-error">
+          中心使用明文 HTTP / WS，目录和房间号可能被截获或篡改。请核对六位校验码。
+        </p>
+      )}
       <label className="field">
         建房信令节点
         <select
@@ -82,7 +117,7 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
           value={signalMode === 'node' ? server : signalMode}
           onChange={(e) => select(e.target.value)}
         >
-          <option value="auto">自动选择 · 官方与已审核节点</option>
+          <option value="auto">自动选择 · 中心与公共节点</option>
           <optgroup label="指定公共节点">
             {saved && (
               <option value={server} disabled>
@@ -91,11 +126,12 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
             )}
             {available.map((url) => (
               <option key={url} value={url}>
-                {url === OFFICIAL ? '官方' : '已审核'} · {new URL(url).host}
+                {url === active ? '中心' : '公共'} · {url.startsWith('wss:') ? 'WSS' : 'WS'} ·{' '}
+                {new URL(url).host}
               </option>
             ))}
           </optgroup>
-          <option value="custom">自定义 WSS 地址</option>
+          <option value="custom">自定义 WS / WSS 地址</option>
           <option value="off">关闭建房信令 · 手动交换</option>
         </select>
       </label>
@@ -105,7 +141,7 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
             {busy ? '获取中…' : '刷新公共节点'}
           </button>
           <small aria-live="polite">
-            {error || (nodes ? '目录内共 ' + nodes.length + ' 个节点' : '刷新后可指定其他审核通过的节点')}
+            {error || (nodes ? '目录内共 ' + nodes.length + ' 个节点' : '刷新后可指定其他公共节点')}
           </small>
         </div>
       )}
@@ -122,13 +158,16 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
       )}
       <p>
         {signalMode === 'auto'
-          ? '建房时从公共目录选取节点，目录不可用时尝试官方节点。填写 WSS 地址可切换到自定义服务。'
+          ? '从目录选取节点，目录不可用时尝试中心。可填写 WS 或 WSS 地址切换到自定义服务。'
           : signalMode === 'node'
             ? '建房时仅使用指定的公共节点。节点不可用时，请重新选择或切回自动。'
             : signalMode === 'custom'
-              ? '填写双方可访问的 WSS 地址。请仅使用你信任的服务。'
+              ? '支持公网 IP 和域名，例如 ws://join.example.org/ws。使用 WSS 时证书需匹配地址。'
               : '建房时不连接信令服务，手动交换邀请和应答。'}
       </p>
+      {server.trim().toLowerCase().startsWith('ws:') && (
+        <p className="diagnostic-error">该节点使用明文 WS，连接信息可能被截获或篡改。</p>
+      )}
     </>
   )
 }
@@ -144,7 +183,7 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
   const hosts = [...new Set(results.flatMap((r) => r.hosts))].filter((ip) => !mapped.includes(ip))
   const usingDefaults = draft.stun === defaultStun
   const [advanced, expand] = useState(
-    (!!configured.length && !usingDefaults) || !!draft.server || draft.lanMode,
+    (!!configured.length && !usingDefaults) || !!draft.server || draft.center !== OFFICIAL || draft.lanMode,
   )
 
   useEffect(() => () => request.current?.abort(), [])

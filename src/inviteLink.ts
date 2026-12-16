@@ -41,7 +41,7 @@ export function parseSignalInvite(input: string, allowLocal = false) {
     return allowLocal ? '请粘贴完整的局域网邀请或手动邀请' : '请输入九位房间号或粘贴房主发来的完整邀请'
   let url: string
   try {
-    url = endpoint(match[1], true)
+    url = endpoint(match[1])
   } catch {
     return '邀请中的信令地址无效，请房主重新发送'
   }
@@ -52,7 +52,6 @@ export function parseSignalInvite(input: string, allowLocal = false) {
   if (!allowLocal) {
     if (scope === 'local') return '这是本机回环地址，其他电脑无法使用。请改用手动交换。'
     if (scope === 'private') return '这是内网地址，跨网无法使用。请房主发送手动邀请或公网信令邀请。'
-    if (!url.startsWith('wss://')) return '跨网邀请需要加密的 WSS 地址，请房主重新发送邀请'
   }
   return { url, code: match[2], host: new URL(url).host }
 }

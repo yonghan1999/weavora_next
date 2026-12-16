@@ -1,35 +1,38 @@
-# 织界 1.2.1 公共信令节点管理
+# 织界 1.2.2 公共信令节点管理
 
-每台服务器都能独立提供信令和 HTTPS 邀请。只有运营公共目录和九位房间号的中心需要加上 `-registry`、`-public`。客户端内置的中心是 `101.42.1.164`，正式使用前应部署匹配该 IP 的可信 TLS 证书，并确认续期可用。自建另一个中心不会自动改变客户端信任的地址。
+每台服务器都能独立提供信令。HTTPS 入口还可提供邀请页。只有运营公共目录和九位房间号的中心需要加上 `-registry`、`-public`。Alpha 客户端默认使用 `ws://101.42.1.164/ws`。在高级网络设置中可改为其他中心。使用 TLS 时需要可信证书。
 
 ## 启动一个中心
 
-按[部署指南](README.md)配置 HTTPS/WSS 代理。中心进程也提供普通信令，所以只部署这一个节点就可以工作。使用[一键部署](INSTALL.md)时直接安装选 `1`，管理命令中的 `weavora-signald` 使用完整路径 `/opt/weavora/current/weavora-signald`。Docker 安装选 `9 → 1`，审核时用 `sudo docker compose -f /opt/weavora/compose.yaml exec -T signal /weavora-signald -registry /state list`，按下文将 `list` 换成具体命令。手工部署可用随包的 `weavora-center.service`。如手动启动，先为专用服务用户准备权限为 0700 的私有持久目录，再以该用户执行以下命令。
+按[部署指南](README.md)选择代理。已有宿主 Nginx 可选菜单 10。中心进程也提供普通信令，所以只部署这一个节点就可以工作。使用[一键部署](INSTALL.md)时直接安装选 `1`，管理命令中的 `weavora-signald` 使用完整路径 `/opt/weavora/current/weavora-signald`。Docker 安装选 `9 → 1`，审核时用 `sudo docker compose -f /opt/weavora/compose.yaml exec -T signal /weavora-signald -registry /state list`，按下文将 `list` 换成具体命令。手工部署可用随包的 `weavora-center.service`。如手动启动，先为专用服务用户准备权限为 0700 的私有持久目录，再以该用户执行以下命令。
 
 ```sh
 weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 \
-  -registry /var/lib/weavora -public wss://101.42.1.164/ws
+  -registry /var/lib/weavora -public ws://101.42.1.164/ws \
+  -alias wss://join.example.org/ws
 ```
 
-代理应转发 `/`、`/healthz` 和 `/v1/*` 的 HTTP 请求，在 `/ws` 和 `/numbers` 上支持 WebSocket 升级，并覆盖外部传来的 `X-Forwarded-For`。不要开启请求体、凭据、WebSocket 消息或响应体日志。可用 `curl -fsS https://101.42.1.164/v1/nodes` 检查目录，初次应只列出官方节点。
+示例中两条地址都必须由管理员控制，代理到同一服务。只使用一个入口时去掉 `-alias`。检查 `/v1/nodes`，主入口排第一，副入口排第二，均标为 `official: true`。客户端只选用户配置的那个中心入口，另一个不参与随机选点。通过 WSS 中心申请加入时，客户端拒绝连接明文房主节点。请使用同一协议测试。
+
+代理应转发 `/healthz` 和 `/v1/nodes`，为 `/ws` 和 `/numbers` 启用 WebSocket 升级，覆盖 `X-Forwarded-For`。仅在 HTTPS 站点转发 `/`、`/v1/register` 和 `/v1/heartbeat`。不要记录请求体、凭据、WebSocket 消息或响应体。只有明文入口时，中心可独立建房及发号，注册新节点需先开通 HTTPS。
 
 ## 第三方运营者申请
 
-使用[一键部署](INSTALL.md)时选 `2` 直接安装普通节点，或用 `9 → 2` 通过 Docker 安装普通节点，从外网验证通过后运行 `sudo weavora register`。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。直接安装的凭据保存在 `/var/lib/weavora/registration`，Docker 安装保存在项目的 `_state` 命名卷中，请勿重复手工申请。
+使用[一键部署](INSTALL.md)时选 `2` 直接安装普通节点，或用 `9 → 2` 或 `10 → 2` 通过 Docker 安装普通节点，从外网验证通过后运行 `sudo weavora register --center https://join.example.org`，换成中心真实的 HTTPS 地址。省略 `--center` 默认连接 `https://101.42.1.164`，需有效 IP 证书。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。直接安装的凭据保存在 `/var/lib/weavora/registration`，Docker 安装保存在项目的 `_state` 命名卷中，请勿重复手工申请。
 
-1. 在自己的服务器按[部署指南](README.md)运行普通的 Rust 服务及 TLS 代理。无需开启注册中心。确认 `https://node.example.org/healthz` 返回 HTTP 204，可信证书有效，`wss://node.example.org/ws` 可从公网使用。
+1. 在自己的服务器按[部署指南](README.md)运行普通的 Rust 服务及 TLS 代理。无需开启注册中心。WS 使用 HTTP 健康检查，WSS 使用 HTTPS 健康检查。以 WSS 为例，确认 `https://node.example.org/healthz` 返回 HTTP 204，可信证书有效，`wss://node.example.org/ws` 可从公网使用。
 2. 使用 Linux、POSIX shell、GNU stat、sed 和 curl 7.55 或以上版本执行下列命令。替换示例域名，准备仅运营者可写的父目录，最后一级目录须尚不存在。脚本会创建私有目录，保存节点地址和心跳凭据。不要提交此目录、复制凭据到命令行或把它放入网站根目录。
 
 ```sh
-sh register-node.sh apply https://101.42.1.164 wss://node.example.org/ws /var/lib/weavora/registration
+sh register-node.sh apply https://join.example.org wss://node.example.org/ws /var/lib/weavora/registration
 sh register-node.sh once /var/lib/weavora/registration
 sh register-node.sh run /var/lib/weavora/registration
 ```
 
 3. `apply` 输出申请 ID。将 **ID 和公开地址** 通过双方约定渠道交给中心管理员，切勿发送 `header` 文件。配合管理员证明服务器控制权。申请最多保留 7 天。
-4. `once` 用于检查单次心跳。`run` 约每 30 秒检查本节点公开的 HTTPS 健康接口，成功后才向登记时的中心发心跳。建议用系统服务托管 `run`，使用和申请时相同的用户。正常待审输出 `pending`，已批准输出 `online`。网络或证书故障时下一轮重试，HTTP 403 会退出，请核实申请是否已被拒绝、撤销或过期。停用服务器时先停掉心跳，再联系管理员撤销登记。
+4. `once` 用于检查单次心跳。`run` 约每 30 秒检查本节点公开的健康接口（WS 用 HTTP，WSS 用 HTTPS），成功后才向登记时的中心发心跳。建议用系统服务托管 `run`，使用和申请时相同的用户。正常待审输出 `pending`，已批准输出 `online`。网络或证书故障时下一轮重试，HTTP 403 会退出，请核实申请是否已被拒绝、撤销或过期。停用服务器时先停掉心跳，再联系管理员撤销登记。
 
-公共地址只接受标准小写 `wss://host/ws`，允许公网 IPv4、方括号内的规范公网 IPv6、ASCII 公网域名和非默认端口。省略 443 端口，不能带用户名、密码、查询串或片段。若地址或心跳凭据需要更换，请让管理员先撤销原记录，使用新的私有目录重新申请。
+公共地址接受标准小写 `ws://host/ws` 和 `wss://host/ws`，允许公网 IPv4、方括号内的规范公网 IPv6、ASCII 公网域名和非默认端口。省略各自默认的 80 或 443 端口，不能带用户名、密码、查询串或片段。若地址或心跳凭据需要更换，请让管理员先撤销原记录，使用新的私有目录重新申请。
 
 ## 管理员审核
 
@@ -43,13 +46,13 @@ sudo -u weavora weavora-signald -registry /var/lib/weavora revoke 23456789abcdef
 ```
 
 - `pending` 为待审，`expired` 为申请已过期，下一次成功写入时清理。批准后要有有效心跳才能从 `offline` 变成 `online`。拒绝和撤销会删除登记，使原凭据失效。管理命令不经 HTTP，不需要也不应将管理套接字暴露到公网。
-- **先核实控制权和可信度**。登记只证明有人提交了一个地址，心跳只证明其持有凭据。不同申请可以填写同一网址，核对精确的 ID。要求运营者在对应域名的 DNS TXT 或该站 HTTPS 指定路径临时发布申请 ID 和管理员刚生成的随机挑战值。确认解析到公网、可信 TLS、IPv4 可达性、WebSocket 协议、服务来源、限流和隐私做法。若可从该节点打开邀请页，页面脚本能读取 URL 片段中的凭据，审核还应检查页面源码及第三方脚本。定期复查，失去信任时立即撤销。中心不会自动访问申请者提交的网址。
+- **先核实控制权和可信度**。登记只证明有人提交了一个地址，心跳只证明其持有凭据。不同申请可以填写同一网址，核对精确的 ID。要求运营者在对应域名的 DNS TXT 或该站 HTTPS 指定路径临时发布申请 ID 和管理员刚生成的随机挑战值。确认解析到公网、WSS 的证书有效性、IPv4 可达性、WebSocket 协议、服务来源、限流和隐私做法。若可从该节点打开邀请页，页面脚本能读取 URL 片段中的凭据，审核还应检查页面源码及第三方脚本。定期复查，失去信任时立即撤销。中心不会自动访问申请者提交的网址。
 - `list` 仅表示信令节点的审核和心跳状态。成功入房的访客会断开信令，不能据此计算真实在线玩家人数。节点仅协助协商，未启用语音或游戏流量中继。
 
 ## 运行和故障边界
 
-- `GET /v1/nodes` 通过 HTTPS 返回官方节点及已批准且 90 秒内收到心跳的节点。目录允许跨源读取，响应要求不缓存，只列出公开地址、主机名和官方标记。客户端通过内置中心的 TLS 证书验证来源。上线前应确认代理未缓存响应。
-- `POST /v1/register` 接收纯文本 WSS 地址，成功以 HTTP 201 返回 `id` 和一次性展示的 `token`。心跳接口 `POST /v1/heartbeat` 只接受 `Authorization: Bearer` 头中的节点凭据。两者禁止浏览器来源请求。每个 IPv4 或 IPv6 /64 每分钟最多 240 次目录查询、6 次申请、120 次心跳。最多保留 128 个待审、64 个已批准节点，另有官方中心。
+- `GET /v1/nodes` 通过 HTTP 或 HTTPS 返回官方节点及已批准且 90 秒内收到心跳的节点。目录允许跨源读取，响应要求不缓存，只列出公开地址、主机名和官方标记。HTTPS 通过证书验证来源，HTTP 目录可能被篡改。上线前应确认代理未缓存响应。
+- `POST /v1/register` 接收纯文本 WS 或 WSS 地址，成功以 HTTP 201 返回 `id` 和一次性展示的 `token`。心跳接口 `POST /v1/heartbeat` 只接受 `Authorization: Bearer` 头中的节点凭据。两者禁止浏览器来源请求。每个 IPv4 或 IPv6 /64 每分钟最多 240 次目录查询、6 次申请、120 次心跳。最多保留 128 个待审、单入口最多 64 个已批准节点，双入口最多 63 个。官方入口不能与登记记录冲突。
 - `nodes.json` 存放申请、审核结果与 256 位随机心跳凭据的 SHA-256 摘要，使用权限 0600 和原子替换。原始凭据仅保存在节点运营者的私有目录。备份也需限制访问，避免回滚时恢复已撤销的节点。不要手工编辑运行中的文件。中心重启后第三方节点须重新发心跳。节点超时或撤销后，旧房间号不能借助同地址重新上线继续使用。
 - 号码和待处理的入房申请只在内存里，中心重启会失效。中心不可用时不能通过九位号码新加入。已有 P2P 会话不依赖中心，若房主信令节点仍可用可改用对应链接，也可使用 WV1 手动邀请。恢复后核对列表和新分配的号码。需要停用中心时，先停止服务并备份私有目录，再按普通节点模式启动。普通节点不提供目录和号码。
 

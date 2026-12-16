@@ -1,6 +1,6 @@
 //! Public node directory. Only the owner of the local Unix socket can approve
-//! changes. HTTPS between operators, clients and the center terminates at the
-//! trusted proxy. No request to an applicant-supplied URL originates here.
+//! changes. The trusted proxy handles TLS on secure endpoints. No request to
+//! an applicant-supplied URL originates here.
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, uri::Authority},
@@ -30,11 +30,12 @@ use tokio::{
 };
 
 pub const USAGE: &str = "usage: weavora-signald [-listen 127.0.0.1:8765] [-trusted-proxy 127.0.0.1] \
-    [-registry DIR -public wss://host/ws] or weavora-signald -registry DIR list|approve ID|reject ID|revoke ID";
+    [-registry DIR -public URL [-alias URL]] or weavora-signald -registry DIR list|approve ID|reject ID|revoke ID\n\
+    URL: ws://host[:port]/ws or wss://host[:port]/ws";
 const LIVE: Duration = Duration::from_secs(90);
 const ADMIN: &str = "admin.sock";
 const DATA: &str = "nodes.json";
-const MAX_NODES: usize = 64;
+const MAX_DIRECTORY_SIZE: usize = 65;
 const MAX_PENDING: usize = 128;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -67,20 +68,28 @@ struct Node<'a> {
 }
 
 fn node(url: &str, official: bool) -> Node<'_> {
+    let (name, _) = split_endpoint(url).expect("validated registry URL");
     Node {
         url,
-        name: &url[6..url.len() - 3],
+        name,
         official,
     }
+}
+
+fn split_endpoint(url: &str) -> Option<(&str, u16)> {
+    let (scheme, address) = url.strip_suffix("/ws")?.split_once("://")?;
+    let default_port = match scheme {
+        "ws" => 80,
+        "wss" => 443,
+        _ => return None,
+    };
+    Some((address, default_port))
 }
 
 // Reject aliases such as integer IPv4, octal, non-canonical ports and
 // trailing dots. The URL must round-trip unchanged through a browser.
 fn valid(url: &str) -> bool {
-    let Some(s) = url
-        .strip_prefix("wss://")
-        .and_then(|v| v.strip_suffix("/ws"))
-    else {
+    let Some((s, default_port)) = split_endpoint(url) else {
         return false;
     };
     let Ok(addr) = s.parse::<Authority>() else {
@@ -88,8 +97,9 @@ fn valid(url: &str) -> bool {
     };
     let host = addr.host();
     match addr.port_u16() {
-        Some(0 | 443) => return false,
-        Some(port) if s != format!("{host}:{port}") => return false,
+        Some(port) if port == 0 || port == default_port || s != format!("{host}:{port}") => {
+            return false;
+        }
         None if s != host => return false,
         _ => {}
     }
@@ -180,7 +190,8 @@ impl Limits {
 }
 
 pub struct Registry {
-    official: String,
+    // Directory order is always primary first, then the optional alias.
+    official: Vec<String>,
     dir: PathBuf,
     dir_lock: File,
     limits: Mutex<Limits>,
@@ -189,9 +200,15 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn start(dir: PathBuf, official: String) -> io::Result<Arc<Self>> {
-        if !valid(&official) {
-            return Err(io::Error::other("expected canonical public wss://host/ws"));
+    pub fn start(dir: PathBuf, public: String, alias: Option<String>) -> io::Result<Arc<Self>> {
+        if alias.as_ref() == Some(&public) {
+            return Err(io::Error::other("-alias must differ from -public"));
+        }
+        let official: Vec<_> = std::iter::once(public).chain(alias).collect();
+        if official.iter().any(|url| !valid(url)) {
+            return Err(io::Error::other(
+                "expected canonical public ws://host/ws or wss://host/ws",
+            ));
         }
         fs::DirBuilder::new()
             .recursive(true)
@@ -220,9 +237,18 @@ impl Registry {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        if entries.len() > MAX_NODES + MAX_PENDING
-            || entries.iter().any(|n| !valid(&n.url) || n.url == official)
-        {
+        let approved = entries.iter().filter(|n| n.approved).count();
+        if approved + official.len() > MAX_DIRECTORY_SIZE {
+            return Err(io::Error::other(format!(
+                "official and approved nodes exceed the directory limit of {MAX_DIRECTORY_SIZE}"
+            )));
+        }
+        if entries.iter().any(|n| official.contains(&n.url)) {
+            return Err(io::Error::other(
+                "official URL conflicts with an existing registration",
+            ));
+        }
+        if entries.len() - approved > MAX_PENDING || entries.iter().any(|n| !valid(&n.url)) {
             return Err(io::Error::other("invalid registry data"));
         }
         let path = dir.join(ADMIN);
@@ -292,7 +318,7 @@ impl Registry {
     // Bind a published number to one continuously online registration. A
     // new operator reusing a revoked endpoint cannot inherit pending joins.
     pub fn lease(&self, url: &str) -> Option<u64> {
-        if url == self.official {
+        if self.official.iter().any(|endpoint| endpoint == url) {
             return Some(0);
         }
         let now = Instant::now();
@@ -306,7 +332,7 @@ impl Registry {
     fn directory(&self) -> Response {
         let now = Instant::now();
         let entries = self.entries.lock().unwrap();
-        let mut nodes = vec![node(&self.official, true)];
+        let mut nodes: Vec<_> = self.official.iter().map(|url| node(url, true)).collect();
         nodes.extend(
             entries
                 .iter()
@@ -421,7 +447,7 @@ impl Registry {
         let Ok(url) = String::from_utf8(body.to_vec()) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if !valid(&url) || url == self.official {
+        if !valid(&url) || self.official.contains(&url) {
             return StatusCode::BAD_REQUEST.into_response();
         }
         let registry = self.clone();
@@ -462,7 +488,9 @@ impl Registry {
                     {
                         return Err("URL already approved");
                     }
-                    if entries.iter().filter(|e| e.approved).count() >= MAX_NODES {
+                    if entries.iter().filter(|e| e.approved).count() + self.official.len()
+                        >= MAX_DIRECTORY_SIZE
+                    {
                         return Err("public pool full");
                     }
                     entries[i].approved = true;
@@ -538,21 +566,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_public_wss_only() {
-        for url in [
-            "wss://join.weavora.test/ws",
-            "wss://signal.example.org:8443/ws",
-            "wss://101.42.1.164/ws",
-            "wss://[2606:4700:4700::1111]:8443/ws",
-        ] {
-            assert!(valid(url), "{url}");
+    fn canonical_public_websocket_endpoints() {
+        for scheme in ["ws", "wss"] {
+            for address in [
+                "join.weavora.test",
+                "signal.example.org:8443",
+                "101.42.1.164",
+                "101.42.1.164:65535",
+                "[2606:4700:4700::1111]",
+                "[2606:4700:4700::1111]:8080",
+            ] {
+                let url = format!("{scheme}://{address}/ws");
+                assert!(valid(&url), "{url}");
+                assert_eq!(node(&url, true).name, address);
+            }
         }
+        assert!(valid("ws://join.example.org:443/ws"));
+        assert!(valid("wss://join.example.org:80/ws"));
+        assert!(!valid("ws://join.example.org:80/ws"));
+        assert!(!valid("wss://join.example.org:443/ws"));
+        assert!(!valid("https://join.example.org/ws"));
+        assert!(!valid("WS://join.example.org/ws"));
+    }
+
+    #[test]
+    fn reject_aliases_and_private_addresses_for_both_schemes() {
         for url in [
-            "ws://join.example.com/ws",
             "wss://example.org/other",
             "wss://JOIN.example.org/ws",
             "wss://host:443/ws",
-            "wss://join.example.org:443/ws",
             "wss://host.example.:222/ws",
             "wss://host.example:0/ws",
             "wss://host.example:99999/ws",
@@ -564,14 +606,17 @@ mod tests {
             "wss://123.0.1/ws",
             "wss://0x7f.1/ws",
             "wss://example.local/ws",
+            "wss://127.0.0.1/ws",
             "wss://100.64.0.1/ws",
             "wss://192.168.0.1/ws",
             "wss://[::1]/ws",
+            "wss://[fd00::1]:8080/ws",
             "wss://[2001:db8::1]/ws",
             "wss://[::ffff:192.168.1.2]/ws",
             "wss://[2606:4700:4700:0::1111]/ws",
         ] {
             assert!(!valid(url), "{url}");
+            assert!(!valid(&url.replacen("wss:", "ws:", 1)), "{url}");
         }
     }
 

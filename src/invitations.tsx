@@ -493,7 +493,11 @@ export function Invite({
       ) : autoAvailable && address && credential ? (
         <>
           {publicSignals && <NumberCard number={s.number} error={s.numberError} notice={notice} />}
-          {!allowLocal && <small>本次信令节点　{new URL(address).host}</small>}
+          {!allowLocal && (
+            <small>
+              本次信令节点　{address.startsWith('ws:') ? 'WS 明文' : 'WSS'} · {new URL(address).host}
+            </small>
+          )}
           {allowLocal && (
             <label className="field">
               连接地址

@@ -41,7 +41,7 @@ SERVICES = [HEART, RENEW, "weavora-renew.service", PROXY, SIGNAL]
 ACTIONS = {
     "install-center": "安装中心服务器",
     "install-node": "安装普通信令节点",
-    "register": "注册到官方中心并启用心跳",
+    "register": "向中心注册并启用心跳",
     "update": "更新信令服务",
     "rollback": "回滚信令服务",
     "status": "查看状态和检查连接",
@@ -84,8 +84,38 @@ def authority(host):
     return f"[{host}]" if ":" in host else host
 
 
-def endpoint(host):
-    return "wss://" + authority(host) + "/ws"
+def endpoint(host, insecure=False):
+    return ("ws://" if insecure else "wss://") + authority(host) + "/ws"
+
+
+def primary(cfg):
+    return endpoint(cfg["host"], cfg.get("insecure", False))
+
+
+def public_authority(value, default_port):
+    match = re.fullmatch(r"(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?", value)
+    if not match or (match[2] and int(match[2]) > 65535):
+        raise ValueError("请输入公网 IP 或域名，可带端口，不含路径或其他参数")
+    host, port = match.groups()
+    return authority(public_host(host)) + (":" + port if port and port != default_port else "")
+
+
+def center_origin(value):
+    if not value.startswith("https://"):
+        raise ValueError("中心管理地址必须以 https:// 开头")
+    return "https://" + public_authority(value.removeprefix("https://"), "443")
+
+
+def check_alias(value, main):
+    """The registry accepts only canonical public ws(s)://host[:port]/ws."""
+    match = re.fullmatch(r"(wss?)://(.+)/ws", value)
+    if not match:
+        raise ValueError("副入口应为 ws://公网地址/ws 或 wss://公网地址/ws")
+    scheme, address = match.groups()
+    if public_authority(address, "80" if scheme == "ws" else "443") != address:
+        raise ValueError("副入口请使用规范公网地址，省略默认端口")
+    if value == main:
+        raise ValueError("副入口不能与主入口相同")
 
 
 def run(*args, **kwargs):
@@ -154,14 +184,25 @@ def config():
         return None
     cfg = json.loads(path.read_text())
     if (cfg.get("role") not in ("center", "node") or public_host(cfg["host"]) != cfg["host"]
+            or cfg.get("proxy") not in (None, "host-nginx")
+            or (cfg.get("proxy") and not cfg.get("project"))
+            or not isinstance(cfg.get("insecure", False), bool)
+            or (cfg.get("insecure") and not cfg.get("proxy"))
+            or (cfg.get("alias") and (not cfg.get("proxy") or cfg["role"] != "center"))
             or cfg.get("status") not in ("installing", "installed", "removed")):
         raise ValueError("安装记录损坏，请检查 /etc/weavora/install.json")
+    if cfg.get("alias"):
+        check_alias(cfg["alias"], primary(cfg))
     return cfg
 
 
-def check_ports(docker=False):
-    for port in ((80, 443) if docker else (80, 443, 8765)):
-        for family, host in [(socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")]:
+def check_ports(docker=False, nginx=False):
+    ports = (80, 443) if docker else (80, 443, 8765)
+    addresses = [(socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")]
+    if nginx:
+        ports, addresses = (8765,), [(socket.AF_INET, "127.0.0.1")]
+    for port in ports:
+        for family, host in addresses:
             try:
                 with socket.socket(family) as sock:
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -172,33 +213,47 @@ def check_ports(docker=False):
                 raise RuntimeError(f"无法监听 TCP {port}，请检查是否已有其他服务占用。不会停用现有服务。") from exc
 
 
-def health(cfg, attempts=1):
-    """Probe local Rust and HTTPS using the real hostname and system CA.
-    Route TLS to loopback even when a cloud provider uses 1:1 NAT.
+def probe(cfg, port, directory):
+    """Always connect to loopback, preserving the public Host and TLS SNI."""
+    backend = port == 8765
+    headers = {"X-Forwarded-For": "127.0.0.1"} if backend else {"Host": authority(cfg["host"])}
+    for path in (["/healthz", "/v1/nodes"] if directory else ["/healthz"]):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
+            if port == 443:
+                conn.connect()
+                conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=cfg["host"])
+            conn.request("GET", path, headers=headers)
+            res = conn.getresponse()
+            if path == "/healthz":
+                if res.status != 204:
+                    raise ValueError(f"本机 {port} 健康接口未返回 204")
+                continue
+            if res.status != 200:
+                raise ValueError(f"本机 {port} 中心目录未返回 200")
+            nodes = json.loads(res.read(65536))["nodes"]
+            expected = [primary(cfg)] + ([cfg["alias"]] if cfg.get("alias") else [])
+            if len(nodes) < len(expected) or any(
+                    not node["official"] or node["url"] != url for node, url in zip(nodes, expected)):
+                raise ValueError("中心目录与配置不匹配")
+
+
+def health(cfg, attempts=1, *, proxy=False):
+    """On host Nginx the operator adds the include after installation.
+    Probe that external configuration only for status and registration.
     """
-    host = cfg["host"]
+    nginx = cfg.get("proxy") == "host-nginx"
+    center = cfg["role"] == "center"
     for n in range(attempts):
         try:
-            # Compose keeps the Rust loopback port inside the proxy's namespace.
-            if not cfg.get("project"):
-                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)) as conn:
-                    conn.request("GET", "/healthz")
-                    if conn.getresponse().status != 204:
-                        raise ValueError("本机健康接口未返回 204")
-            for path in ["/healthz"] + (["/v1/nodes"] if cfg["role"] == "center" else []):
-                with contextlib.closing(http.client.HTTPSConnection(host, 443, timeout=3)) as conn:
-                    with socket.create_connection(("127.0.0.1", 443), timeout=3) as sock:
-                        conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-                        conn.request("GET", path)
-                        res = conn.getresponse()
-                        if path == "/healthz" and res.status != 204:
-                            raise ValueError("HTTPS 健康接口未返回 204")
-                        if path == "/v1/nodes":
-                            nodes = json.loads(res.read(65536))["nodes"]
-                            if (res.status != 200 or not nodes or not nodes[0]["official"]
-                                    or nodes[0]["url"] != endpoint(host)):
-                                raise ValueError("中心目录与配置不匹配")
-            print("本机及 TLS 健康检查通过，公网可达性请从外网另行验证。")
+            if nginx or not cfg.get("project"):
+                probe(cfg, 8765, nginx and center)
+            if not nginx or proxy:
+                port = 80 if cfg.get("insecure") else 443
+                probe(cfg, port, center)
+                protocol = "HTTP" if port == 80 else "HTTPS"
+                print(f"本机 {protocol} 主入口检查通过，公网可达性请从外网另行验证。")
+            else:
+                print("本机 127.0.0.1:8765 后端检查通过，尚未检查宿主机 Nginx。")
             return
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
             if n + 1 == attempts:
@@ -206,12 +261,14 @@ def health(cfg, attempts=1):
             time.sleep(1)
 
 
-def preflight(cfg, host, role, docker=False):
+def preflight(cfg, host, role, docker=False, nginx=False):
+    docker = docker or nginx
     if cfg and cfg["status"] != "removed":
         raise RuntimeError("已安装或上次安装中断。请查看状态，使用 update 或先执行 uninstall。")
     if cfg and not cfg.get("failed") and (cfg["host"], cfg["role"]) != (host, role):
         raise RuntimeError("保留的数据属于其他角色或地址，请先检查并备份 /etc/weavora 和 /var/lib/weavora。")
-    if cfg and not cfg.get("failed") and bool(cfg.get("project")) != docker:
+    if cfg and not cfg.get("failed") and (bool(cfg.get("project")) != docker
+            or (cfg.get("proxy") == "host-nginx") != nginx):
         raise RuntimeError("保留的数据属于另一种安装方式，请使用原方式重装，避免丢失审核记录和证书。")
     paths = [APP, COMMAND, ETC / "Caddyfile", ETC / "tls"]
     for directory in [UNITS, Path("/run/systemd/system"), Path("/usr/lib/systemd/system"),
@@ -227,7 +284,7 @@ def preflight(cfg, host, role, docker=False):
             raise RuntimeError(f"已有文件或服务 {path}，不会覆盖，请先核对。")
     if docker:
         containers.check_engine()
-        check_ports(docker=True)
+        check_ports(docker=True, nginx=nginx)
         return
     for user in ["weavora", "weavora-proxy"]:
         try:
@@ -292,7 +349,7 @@ def build_id(directory, version):
 
 
 @contextlib.contextmanager
-def verified(arch, source, current="1.2.1"):
+def verified(arch, source, current="1.2.2"):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         version = staged_files(directory, arch, source)
@@ -356,21 +413,46 @@ def uninstall(cfg):
     if cfg.get("project"):
         retained["project"] = cfg["project"]
         print("保留 Docker 项目数据卷", cfg["project"])
+    if cfg.get("proxy") == "host-nginx":
+        retained["proxy"] = "host-nginx"
+        print("保留 Nginx 片段。请从宿主机站点移除织界 include，检查配置后重载 Nginx。")
     save(retained)
     print("已停用并删除托管程序。保留证书、审核和注册数据，重新注册前请先核对原申请。")
 
 
-def install(host, role, email, arch, source, docker=False):
-    with verified(arch, source) as (folder, build):
-        deploy(host, role, email, arch, folder, build, docker)
+def nginx_snippets(role):
+    # Never replace an operator's edits or leave a server block with a
+    # dangling include on uninstall. Identical files can be reused.
+    missing = {}
+    for name, insecure in [("nginx-ws.conf", True), ("nginx-wss.conf", False)]:
+        path = ETC / name
+        text = containers.snippet(role == "center", insecure)
+        if not os.path.lexists(path):
+            missing[path] = text
+        elif bundle.read_file(path, 65536) != text.encode():
+            raise RuntimeError(f"已有不同配置 {path}，请先检查并备份，不会覆盖。")
+    return missing
 
 
-def deploy(host, role, email, arch, folder, build, docker):
+def install(host, role, email, arch, source, docker=False, *, nginx=False, insecure=False, alias=None):
     prior = config()
     cfg = {"status": "installing", "host": host, "role": role,
            "first": not prior or prior.get("failed", False)}
-    if docker:
+    if docker or nginx:
         cfg["project"] = (prior or {}).get("project") or containers.new_project()
+    if nginx:
+        cfg.update(proxy="host-nginx", insecure=insecure)
+        if alias:
+            cfg["alias"] = alias
+    with verified(arch, source) as (folder, build):
+        deploy(cfg, email, arch, folder, build)
+
+
+def deploy(cfg, email, arch, folder, build):
+    host, role = cfg["host"], cfg["role"]
+    docker = bool(cfg.get("project"))
+    nginx = cfg.get("proxy") == "host-nginx"
+    snippets = nginx_snippets(role) if nginx else {}
     ETC.mkdir(mode=0o755, exist_ok=True)
     ETC.chmod(0o755)
     save(cfg)
@@ -383,15 +465,20 @@ def deploy(host, role, email, arch, folder, build, docker):
             write(APP / name, (HERE / name).read_text())
         if docker:
             print("Docker Compose 项目", cfg["project"])
-            # The parent is root-only. The mounted file must be readable
-            # by Caddy even when Docker remaps the container's root user.
-            write(APP / "Caddyfile", containers.caddyfile(host, email))
-            spec = containers.spec(APP, endpoint(host) if role == "center" else None)
+            if not nginx:
+                # The mounted file must also work under Docker user remapping.
+                write(APP / "Caddyfile", containers.caddyfile(host, email))
+            spec = containers.spec(APP, primary(cfg) if role == "center" else None, nginx, cfg.get("alias"))
             spec["name"] = cfg["project"]
             write(APP / "compose.yaml", json.dumps(spec, indent=2) + "\n", 0o600)
             containers.Stack(APP, cfg).start()
-            print("等待 Caddy 获取证书并验证 HTTPS，首次签发可能需要几分钟。", flush=True)
-            health(cfg, 120)
+            if nginx:
+                health(cfg, 12)
+                for path, text in snippets.items():
+                    write(path, text)
+            else:
+                print("等待 Caddy 获取证书并验证 HTTPS，首次签发可能需要几分钟。", flush=True)
+                health(cfg, 120)
         else:
             prepare()
             tls.install_tools(arch)
@@ -417,20 +504,27 @@ def deploy(host, role, email, arch, folder, build, docker):
                 containers.Stack(APP, cfg).logs()
         uninstall(cfg)
         raise
-    print(f"安装完成。信令地址 {endpoint(host)}，以后运行 sudo weavora 管理。")
+    print(f"安装完成。信令地址 {primary(cfg)}，以后运行 sudo weavora 管理。")
+    if nginx:
+        print("在宿主机对应的 Nginx server 块内按需添加以下配置。HTTP 与 HTTPS 应使用不同的 server 块。")
+        print(f"  include {ETC}/nginx-wss.conf;  # HTTPS，含邀请页")
+        print(f"  include {ETC}/nginx-ws.conf;   # HTTP，保留原站首页")
+        print("请检查路径冲突，运行 sudo nginx -t，通过后重载 Nginx 并运行 sudo weavora status。")
     if role == "node":
         print("如需加入公共目录，请执行 sudo weavora register。管理员批准后才会上线。")
 
 
-def register(cfg):
+def register(cfg, center="https://" + OFFICIAL):
     # Read the saved addresses as the unprivileged service user. Never
     # process its writable credential files as root.
     folder = STATE / "registration"
-    center = "https://" + OFFICIAL
-    node = endpoint(cfg["host"])
+    center = center_origin(center)
+    if cfg.get("center", center) != center:
+        raise RuntimeError("已有其他中心的注册记录，请使用原 --center 地址，保留原凭据。")
+    node = primary(cfg)
     if cfg.get("project"):
         containers.Stack(APP, cfg).register(center, node)
-        save(dict(cfg, registered=True))
+        save(dict(cfg, registered=True, center=center))
         print("已启用容器心跳。请向管理员提供申请 ID 和公开地址，不要发送凭据文件。")
         return
     prefix = ("runuser", "-u", "weavora", "--")
@@ -447,6 +541,7 @@ def register(cfg):
     else:
         run(*prefix, APP / "current/register-node.sh", "apply", center, node, folder)
     system("enable", "--now", HEART)
+    save(dict(cfg, center=center))
     print("已启用心跳。请向中心管理员提供申请 ID 和公开地址，不要发送凭据文件。")
 
 
@@ -496,7 +591,11 @@ def switch(cfg, build):
 
 
 def status(cfg):
-    print(cfg["role"], endpoint(cfg["host"]), cfg["active"])
+    print(cfg["role"], primary(cfg), cfg["active"])
+    if cfg.get("alias"):
+        print("官方副入口", cfg["alias"])
+    if cfg.get("center"):
+        print("注册中心", cfg["center"])
     if cfg.get("previous"):
         print("备选版本", cfg["previous"])
     if (APP / "current").resolve(strict=True) != check_build(cfg["active"]):
@@ -504,7 +603,7 @@ def status(cfg):
     if cfg.get("project"):
         print("Docker Compose 项目", cfg["project"])
         containers.Stack(APP, cfg).status()
-        health(cfg)
+        health(cfg, proxy=True)
         return
     required = [SIGNAL, PROXY, RENEW]
     if heartbeat_enabled(cfg):
@@ -525,30 +624,52 @@ def options():
     p = argparse.ArgumentParser(description="织界信令服务 · systemd 或 Docker Compose 部署和管理，省略命令进入菜单")
     p.add_argument("action", nargs="?", choices=list(ACTIONS))
     p.add_argument("--docker", action="store_true", help="通过本机 Docker Compose 安装中心或普通节点")
+    p.add_argument("--nginx", action="store_true", help="通过 Docker Compose 安装，复用宿主机 Nginx")
+    p.add_argument("--insecure", action="store_true", help="仅 --nginx，主入口使用明文 HTTP/WS")
+    p.add_argument("--alias", help="仅 Nginx 中心，添加官方副入口 ws(s)://公网地址/ws")
+    p.add_argument("--center", help="仅 register，中心管理地址，默认 https://" + OFFICIAL)
     p.add_argument("--host", help="本机公网 IP 或域名，中心默认 " + OFFICIAL)
     p.add_argument("--email", help="Let's Encrypt 账户联系邮箱")
     p.add_argument("--bundle", type=Path, help="本地 Linux 附件 ZIP、带校验清单的目录或 tar.gz")
     p.add_argument("--dry-run", action="store_true", help="预览操作和校验本地包，不联网、不修改系统")
-    p.add_argument("--yes", action="store_true", help="确认操作，安装时同时表示同意 Let's Encrypt 服务条款")
+    p.add_argument("--yes", action="store_true", help="确认操作，自动申请证书时同时同意 Let's Encrypt 服务条款")
     args = p.parse_args()
     if not args.action:
         for i, label in enumerate(ACTIONS.values(), 1):
             print(f"  {i}. {label}")
-        print("  9. 使用 Docker Compose 安装中心或普通节点")
+        print("  9. 使用 Docker Compose 和 Caddy 安装中心或普通节点")
+        print(" 10. 使用 Docker Compose 安装并复用宿主机 Nginx")
         number = input("请选择操作 [0 退出] ").strip()
         if number in ("", "0"):
             sys.exit(0)
-        if number == "9":
+        if number in ("9", "10"):
+            args.nginx = args.nginx or number == "10"
             args.docker = True
             number = input("Docker 安装角色 [1 中心 / 2 普通节点] ").strip()
             if number not in ("1", "2"):
                 p.error("Docker 角色选项无效")
+            if args.nginx and not args.insecure:
+                choice = input("主入口 [1 HTTPS/WSS（默认） / 2 HTTP/WS 明文] ").strip() or "1"
+                if choice not in ("1", "2"):
+                    p.error("主入口选项无效")
+                args.insecure = choice == "2"
+            if args.nginx and number == "1" and args.alias is None:
+                args.alias = input("官方副入口 ws(s)://公网地址/ws [可留空] ").strip() or None
         elif number not in [str(i) for i in range(1, len(ACTIONS) + 1)]:
             p.error("菜单选项无效")
         args.action = list(ACTIONS)[int(number) - 1]
     installing = args.action.startswith("install-")
+    args.docker = args.docker or args.nginx
     if not installing and (args.email or args.host or args.docker):
-        p.error("--host、--email 和 --docker 仅用于安装，管理操作会自动识别部署方式")
+        p.error("--host、--email、--docker 和 --nginx 仅用于安装")
+    if args.insecure and not args.nginx:
+        p.error("--insecure 仅用于 --nginx 安装")
+    if args.nginx and args.email is not None:
+        p.error("宿主机 Nginx 自行管理证书，请去掉 --email")
+    if args.alias is not None and not (args.nginx and args.action == "install-center"):
+        p.error("--alias 仅用于 install-center --nginx")
+    if args.center is not None and args.action != "register":
+        p.error("--center 仅用于 register")
     if args.bundle and not installing and args.action != "update":
         p.error("--bundle 仅用于安装或更新")
     return args
@@ -571,24 +692,38 @@ def main():
             host = input(f"公网 IP 或域名 [{default}] ").strip() or default
         host = public_host(host)
         email = args.email
-        if not email and not args.yes and not args.dry_run:
-            email = input("证书联系邮箱 ").strip()
-        if (email or not args.dry_run) and not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]+", email or ""):
-            raise ValueError("请用 --email 填写有效的联系邮箱")
+        if args.alias is not None:
+            check_alias(args.alias, endpoint(host, args.insecure))
+        if not args.nginx:
+            if not email and not args.yes and not args.dry_run:
+                email = input("证书联系邮箱 ").strip()
+            if (email or not args.dry_run) and not re.fullmatch(
+                    r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]+", email or ""):
+                raise ValueError("请用 --email 填写有效的联系邮箱")
         if source is None and os.environ.get("WEAVORA_INPUT_DIR"):
             directory = Path(os.environ["WEAVORA_INPUT_DIR"])
             if any((directory / n).is_file() for n in ("SHA256SUMS.txt", "SIGNAL-SHA256SUMS.txt")):
                 if not args.dry_run and directory.stat().st_mode & 0o022:
                     raise ValueError("请将附件解压到私有目录或用 --bundle 指定可信文件")
                 source = directory
-        print(f"服务地址 {endpoint(host)}。使用专用主机，公网需放通 TCP 80、443，8765 仅供回环访问。")
-        if args.docker:
-            print("将使用本机 Docker Compose 启动信令和 Caddy，自动签发、续期，证书和数据保存在独立卷中。")
+        print("服务地址", endpoint(host, args.insecure))
+        if args.nginx:
+            print("Docker Compose 使用宿主机网络，仅监听 127.0.0.1:8765。不会占用 80、443 或改动宿主机 Nginx。")
+            print(f"将生成 {ETC}/nginx-wss.conf 和 {ETC}/nginx-ws.conf，需自行配置站点与证书。")
+            if args.alias:
+                print("官方副入口", args.alias)
+            if args.insecure or (args.alias and args.alias.startswith("ws://")):
+                print("警告：HTTP/WS 流量可能被窃听或篡改。邀请页、注册与心跳接口只通过 HTTPS 提供。")
         else:
-            print("将安装依赖和专用代理，申请可信证书并启用自动续期，创建 systemd 服务。")
-        print("继续安装表示同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/")
+            print("使用专用主机，公网需放通 TCP 80、443，8765 仅供回环访问。")
+            if args.docker:
+                print("将使用本机 Docker Compose 启动信令和 Caddy，自动签发、续期，证书和数据保存在独立卷中。")
+            else:
+                print("将安装依赖和专用代理，申请可信证书并启用自动续期，创建 systemd 服务。")
+            print("继续安装表示同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/")
     elif action == "register":
-        print(f"将向中心 {OFFICIAL} 公开本节点地址、提交申请并启用持续心跳。")
+        center = center_origin(args.center if args.center is not None else "https://" + OFFICIAL)
+        print(f"将向中心 {center} 公开本节点地址、提交申请并启用持续心跳。")
     elif action == "uninstall":
         print("将停用托管服务并删除程序，保留证书、账号和注册数据。")
     elif action in ("update", "rollback"):
@@ -608,7 +743,7 @@ def main():
     if installing and not args.docker and not shutil.which("apt-get"):
         raise RuntimeError("直接安装需要 apt，推荐 Debian 12/13 或 Ubuntu 22.04/24.04")
     if action not in ("status", "logs") and not args.yes:
-        prompt = "确认执行并同意上述条款" if installing else "确认执行"
+        prompt = "确认执行并同意上述条款" if installing and not args.nginx else "确认执行"
         if input(f"{prompt}？[y/N] ").strip().lower() not in ("y", "yes"):
             print("已取消。")
             return
@@ -623,8 +758,9 @@ def main():
         if not docker and not Path("/run/systemd/system").is_dir():
             raise RuntimeError("直接安装需要运行 systemd 的 Linux 主机，也可选择 Docker 部署")
         if installing:
-            preflight(cfg, host, role, docker)
-            install(host, role, email, arch, source, docker)
+            preflight(cfg, host, role, docker, args.nginx)
+            install(host, role, email, arch, source, docker,
+                    nginx=args.nginx, insecure=args.insecure, alias=args.alias)
             return
         if not cfg or cfg["status"] == "removed":
             raise RuntimeError("未安装由本脚本管理的服务")
@@ -654,8 +790,8 @@ def main():
         elif action == "register":
             if cfg["role"] != "node":
                 raise RuntimeError("只有普通节点需要申请注册")
-            health(cfg)
-            register(cfg)
+            health(cfg, proxy=True)
+            register(cfg, center)
         elif action == "status":
             status(cfg)
 

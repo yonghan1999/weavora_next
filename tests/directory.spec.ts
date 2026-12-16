@@ -1,9 +1,18 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 
-const directory = 'https://101.42.1.164/v1/nodes'
-const official = { name: '101.42.1.164', url: 'wss://101.42.1.164/ws', official: true }
+const directory = 'http://101.42.1.164/v1/nodes'
+const official = { name: '101.42.1.164', url: 'ws://101.42.1.164/ws', official: true }
+const secure = { name: 'center.example.org', url: 'wss://center.example.org:8443/ws', official: true }
 const approved = { name: 'node.example.org', url: 'wss://node.example.org/ws', official: false }
+const plain = { ...approved, url: 'ws://node.example.org/ws' }
 const headers = { 'Access-Control-Allow-Origin': '*' }
+const remoteSocket = /^wss?:\/\/(?!127\.0\.0\.1:)/
+
+test.beforeEach(async ({ page }) => {
+  // Fail closed on an unexpected origin, including the built-in IP.
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
+  await page.routeWebSocket(remoteSocket, (socket) => socket.close())
+})
 
 test('signaling follows the selected mode and only keeps a valid explicit server', async ({ page }) => {
   await page.goto('/mark.svg')
@@ -15,6 +24,9 @@ test('signaling follows the selected mode and only keeps a valid explicit server
       { server: 'wss://self.example.org/custom' },
       { signalMode: 'custom', server: 'wss://self.example.org/custom' },
       { signalMode: 'custom', server: 'ws://self.example.org/ws' },
+      { signalMode: 'custom', server: 'ws://101.42.1.164:8888/ws' },
+      { signalMode: 'custom', server: 'wss://101.42.1.164/ws' },
+      { signalMode: 'custom', server: 'ws://192.168.1.1/ws' },
       { signalMode: 'node', server: 'wss://self.example.org/custom' },
       { lanMode: true, server: '', stun: '' },
       { signalMode: 'off', server: 'wss://self.example.org/ws' },
@@ -28,6 +40,9 @@ test('signaling follows the selected mode and only keeps a valid explicit server
     { signalMode: 'auto', server: '', lanMode: false },
     { signalMode: 'auto', server: '', lanMode: false },
     { signalMode: 'custom', server: 'wss://self.example.org/custom', lanMode: false },
+    { signalMode: 'custom', server: 'ws://self.example.org/ws', lanMode: false },
+    { signalMode: 'custom', server: 'ws://101.42.1.164:8888/ws', lanMode: false },
+    { signalMode: 'custom', server: 'wss://101.42.1.164/ws', lanMode: false },
     { signalMode: 'off', server: '', lanMode: false },
     { signalMode: 'off', server: '', lanMode: false },
     { signalMode: 'auto', server: '', lanMode: true },
@@ -43,10 +58,13 @@ test('directory refresh is explicit, validates node origins and persists only th
     official,
     approved,
     approved,
+    plain,
     { ...approved, url: 'wss://[2400:3200::1]:8443/ws', name: '官方' },
     { ...approved, official: true, url: 'wss://other.example.org/ws' },
     ...[
-      'ws://node.example.org/ws',
+      'http://node.example.org/ws',
+      'ws://node.example.org:80/ws',
+      'ws://10.1.2.3/ws',
       'wss://node.example.org/ws?private=1',
       'wss://user@node.example.org/ws',
       'wss://node.example.org/custom',
@@ -73,17 +91,19 @@ test('directory refresh is explicit, validates node origins and persists only th
   await button('进入大厅').click()
   await button('网络设置').click()
   await page.getByText('高级网络设置').click()
+  await expect(page.getByLabel('中心服务器')).toHaveValue(official.url)
   await expect(selection).toHaveValue('auto')
   expect(requests).toBe(0)
   await button('刷新公共节点').click()
   await expect(selection.locator('optgroup option')).toHaveText([
-    '官方 · 101.42.1.164',
-    '已审核 · node.example.org',
-    '已审核 · [2400:3200::1]:8443',
+    '中心 · WS · 101.42.1.164',
+    '公共 · WSS · node.example.org',
+    '公共 · WS · node.example.org',
+    '公共 · WSS · [2400:3200::1]:8443',
   ])
   await selection.selectOption(approved.url)
   await button('完成').click()
-  expect(await prefs()).toMatchObject({ signalMode: 'node', server: approved.url })
+  expect(await prefs()).toMatchObject({ center: official.url, signalMode: 'node', server: approved.url })
   expect(JSON.stringify(await prefs())).not.toContain('2400:3200')
   await page.reload()
   await button('网络设置').click()
@@ -136,10 +156,133 @@ test('new rooms revalidate selected nodes and fail closed on withdrawal or unava
   expect(requests).toBe(5)
 })
 
+test('dual-entry directories require the selected center and exclude its alternate address', async ({
+  page,
+}) => {
+  const nodes = [official, secure, approved, plain, { ...secure, official: false }]
+  await page.route(directory, (route) => route.fulfill({ headers, json: { nodes } }))
+  await page.route('https://center.example.org:8443/v1/nodes', (route) =>
+    route.fulfill({ headers, json: { nodes } }),
+  )
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(
+    async ({ center, plain }) => {
+      const path = '/src/directory.ts'
+      const { chooseNode, loadNodes }: typeof import('../src/directory') = await import(path)
+      return {
+        ws: await loadNodes(),
+        wss: await loadNodes(undefined, center),
+        pinned: await chooseNode(plain, center).catch((e) => e.message),
+      }
+    },
+    { center: secure.url, plain: plain.url },
+  )
+  expect(result).toEqual({
+    ws: [official.url, approved.url, plain.url],
+    wss: [secure.url, approved.url],
+    pinned: expect.stringContaining('离线或移出目录'),
+  })
+  // A regular node, or a spurious third "official" entry, cannot stand in for the center.
+  for (const invalid of [
+    [official, { ...secure, official: false }, approved],
+    [official, approved, secure],
+  ]) {
+    nodes.splice(0, nodes.length, ...invalid)
+    const result = await page.evaluate(async (center) => {
+      const path = '/src/directory.ts'
+      const { chooseNode, loadNodes }: typeof import('../src/directory') = await import(path)
+      return [await loadNodes(undefined, center).catch((e) => e.message), await chooseNode(undefined, center)]
+    }, secure.url)
+    expect(result).toEqual([expect.stringContaining('无法获取公共节点目录'), secure.url])
+  }
+})
+
+test('a saved WSS center handles directory refresh, number requests, publication and HTTPS invitations', async ({
+  page,
+}) => {
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  const numbers = 'wss://center.example.org:8443/numbers'
+  const calls: string[][] = []
+  await page.route('https://center.example.org:8443/v1/nodes', (route) =>
+    route.fulfill({ headers, json: { nodes: [official, secure, plain, approved] } }),
+  )
+  await page.routeWebSocket(remoteSocket, (ws) => {
+    ws.onMessage((frame) => {
+      const msg = JSON.parse(String(frame))
+      calls.push([ws.url(), msg.type])
+      if (msg.type === 'create')
+        ws.send(JSON.stringify({ type: 'created', room: msg.room, owner: 'x', link: true }))
+      if (msg.type === 'publish') {
+        expect(msg.url).toBe(secure.url)
+        ws.send(JSON.stringify({ type: 'published', number: '123456789' }))
+      }
+    })
+  })
+  await page.goto('/')
+  await page.getByPlaceholder('输入你的昵称').fill('测试')
+  await click('进入大厅')
+  await click('网络设置')
+  await page.getByText('高级网络设置').click()
+  await click('关闭 STUN')
+  await page.getByLabel('中心服务器').fill(secure.url)
+  await click('刷新公共节点')
+  const selection = page.getByLabel('建房信令节点')
+  await expect(selection.locator('optgroup option')).toHaveText([
+    '中心 · WSS · center.example.org:8443',
+    '公共 · WSS · node.example.org',
+  ])
+  await selection.selectOption(secure.url)
+  await click('完成')
+  await page.reload()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
+    center: secure.url,
+    signalMode: 'node',
+    server: secure.url,
+    stun: '',
+  })
+  await click('加入房间')
+  await page.getByPlaceholder('房主发来的邀请').fill('123456789')
+  await click('确认加入')
+  await expect.poll(() => calls).toEqual([[numbers, 'request']])
+  await click('取消加入')
+  await click('创建房间')
+  await click('创建并进入')
+  await expect
+    .poll(() => calls)
+    .toEqual([
+      [numbers, 'request'],
+      [secure.url, 'create'],
+      [numbers, 'publish'],
+    ])
+  await click('邀请队友')
+  await expect(page.getByLabel('邀请链接', { exact: true })).toHaveValue(
+    /^https:\/\/center\.example\.org:8443\/#[\w-]{22}$/,
+  )
+})
+
+test('a failed first WSS attempt retries the same node without a downgrade to the WS center', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '' }))
+    Math.random = () => 0.75
+  })
+  await page.route(directory, (route) => route.fulfill({ headers, json: { nodes: [official, approved] } }))
+  const attempts: string[] = []
+  await page.routeWebSocket(remoteSocket, (ws) => {
+    attempts.push(ws.url())
+    if (attempts.length === 1) ws.onMessage(() => ws.close())
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '创建房间', exact: true }).click()
+  await page.getByRole('button', { name: '创建并进入' }).click()
+  await expect.poll(() => attempts).toEqual([approved.url, approved.url])
+})
+
 for (const unavailable of [false, true]) {
   test(
     unavailable
-      ? 'automatic selection retries the official node if the first node cannot create a room'
+      ? 'automatic selection retries the WS center if the first WS node cannot create a room'
       : 'a published room stays on its selected node through reconnect and invitation renewal',
     async ({ page }) => {
       await page.addInitScript(() => {
@@ -147,17 +290,18 @@ for (const unavailable of [false, true]) {
         Math.random = () => 0.75 // Pick the second of two nodes. Keys still use Web Crypto.
       })
       let refreshes = 0
+      const chosen = unavailable ? plain : approved
       await page.route(directory, (route) => {
         refreshes++
-        return route.fulfill({ headers, json: { nodes: [official, approved] } })
+        return route.fulfill({ headers, json: { nodes: [official, chosen] } })
       })
       const published: string[] = []
       const created: string[] = []
       let active: WebSocketRoute
-      await page.routeWebSocket(/^wss:/, (ws) => {
+      await page.routeWebSocket(remoteSocket, (ws) => {
         ws.onMessage((frame) => {
           const msg = JSON.parse(String(frame))
-          if (ws.url() === 'wss://101.42.1.164/numbers') {
+          if (ws.url() === 'ws://101.42.1.164/numbers') {
             expect(msg.type).toBe('publish')
             published.push(msg.url)
             ws.send(JSON.stringify({ type: 'published', number: '123456789' }))
@@ -165,7 +309,7 @@ for (const unavailable of [false, true]) {
           }
           expect(msg.type).toBe('create')
           created.push(ws.url())
-          if (unavailable && ws.url() === approved.url) return ws.close()
+          if (unavailable && ws.url() === chosen.url) return ws.close()
           active = ws
           ws.send(JSON.stringify({ type: 'created', room: msg.room, owner: 'owner', link: true }))
         })
@@ -177,15 +321,13 @@ for (const unavailable of [false, true]) {
       const expected = unavailable ? official.url : approved.url
       await expect.poll(() => published).toEqual([expected])
       await click('邀请队友')
+      // Neither WS nor a third-party landing page may be given the invitation secret.
+      await expect(page.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
+      const invitation = page.getByLabel('邀请', { exact: true })
       if (unavailable) {
-        expect(created).toEqual([approved.url, official.url])
-        await expect(page.getByLabel('邀请链接', { exact: true })).toHaveValue(
-          /^https:\/\/101\.42\.1\.164\/#[\w-]{22}$/,
-        )
+        expect(created).toEqual([plain.url, official.url])
+        await expect(invitation).toHaveValue(/^ws:\/\/101\.42\.1\.164\/ws#[\w-]{22}$/)
       } else {
-        // A third-party landing page must not be given the invitation secret.
-        await expect(page.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
-        const invitation = page.getByLabel('邀请', { exact: true })
         const original = await invitation.inputValue()
         expect(original).toMatch(/^wss:\/\/node\.example\.org\/ws#[\w-]{22}$/)
         await active!.close()
@@ -209,7 +351,7 @@ test('a withdrawn selection stays offline even after a manual invitation is gene
   }, approved.url)
   await page.route(directory, (route) => route.fulfill({ headers, json: { nodes: [official] } }))
   const attempts: string[] = []
-  await page.routeWebSocket(/^wss:/, (ws) => {
+  await page.routeWebSocket(remoteSocket, (ws) => {
     attempts.push(ws.url())
   })
   await page.goto('/')

@@ -241,14 +241,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut registry_dir = None;
     let mut public = None;
+    let mut alias = None;
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("-listen", Some(value)) => addr = value.parse()?,
             ("-trusted-proxy", Some(value)) => trusted_proxy = Some(value.parse()?),
             ("-registry", Some(value)) => registry_dir = Some(std::path::PathBuf::from(value)),
-            ("-public", Some(value)) => public = Some(value),
+            ("-public", Some(value)) if public.is_none() => public = Some(value),
+            ("-alias", Some(value)) if alias.is_none() => alias = Some(value),
             ("list" | "approve" | "reject" | "revoke", id) => {
-                if args.next().is_some() || public.is_some() {
+                if args.next().is_some() || public.is_some() || alias.is_some() {
                     return Err(registry::USAGE.into());
                 }
                 registry::admin(&registry_dir.ok_or(registry::USAGE)?, &arg, id.as_deref())?;
@@ -260,9 +262,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !addr.ip().is_loopback() || trusted_proxy.is_some_and(|ip| !ip.is_loopback()) {
         return Err("only loopback listeners and proxies are supported".into());
     }
-    let registry = match (registry_dir, public) {
-        (Some(dir), Some(url)) => Some(registry::Registry::start(dir, url)?),
-        (None, None) => None,
+    let registry = match (registry_dir, public, alias) {
+        (Some(dir), Some(url), alias) => Some(registry::Registry::start(dir, url, alias)?),
+        (None, None, None) => None,
         _ => return Err(registry::USAGE.into()),
     };
     let listener = TcpListener::bind(addr).await?;

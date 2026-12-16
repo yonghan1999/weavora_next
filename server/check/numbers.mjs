@@ -8,7 +8,8 @@ import { join, resolve } from 'node:path'
 import { listener } from './listener.mjs'
 
 if (process.argv.length !== 3) throw Error('Usage: node numbers.mjs /path/to/weavora-signald')
-const url = 'wss://join.weavora.test/ws'
+const url = 'ws://101.42.1.164/ws'
+const alias = 'wss://join.weavora.test/ws'
 const directory = await mkdtemp(join(tmpdir(), 'weavora-numbers-'))
 const child = spawn(resolve(process.argv[2]), [
   '-listen',
@@ -17,6 +18,8 @@ const child = spawn(resolve(process.argv[2]), [
   directory,
   '-public',
   url,
+  '-alias',
+  alias,
 ])
 const exit = once(child, 'exit')
 const sockets = new Set()
@@ -125,14 +128,17 @@ async function quick(addr) {
   const key = await publicKey()
   const lookup = (number) => ({ type: 'request', key, number })
   const publish = { type: 'publish', url, key }
-  await (await connect({ ...publish, url: 'wss://other.weavora.test/ws' })).error('offline')
+  // Sharing an official hostname does not authorize another scheme or port.
+  const third = 'ws://join.weavora.test/ws'
+  await (await connect({ ...publish, url: third })).error('offline')
+  await (await connect({ ...publish, url: 'wss://join.weavora.test:8443/ws' })).error('offline')
   await (await connect({ ...publish, key: 'not-a-key' })).error('invalid')
   await (await connect({ ...publish, password: 'forbidden' })).error('invalid')
   await (await connect(lookup('012345678'))).error('invalid')
   await (await connect(lookup('123456789'))).error('expired')
 
   const owner = await host()
-  const other = await host()
+  const other = await host(alias)
   assert.notEqual(owner.number, other.number)
   const a = await visitor(owner)
   const b = await visitor(owner)
@@ -167,7 +173,6 @@ async function quick(addr) {
   await other.error('invalid')
   await g.error('expired')
   // A node can be revoked between the guest's lookup and the host's decision.
-  const third = 'wss://other.weavora.test/ws'
   const revoke = await approve(addr, third)
   const active = await host(third)
   const pending = await visitor(active)

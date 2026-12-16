@@ -58,7 +58,50 @@ https://{address} {{
 """
 
 
-def spec(app, public):
+def snippet(center, insecure):
+    """Exact locations to include in the operator's HTTP or HTTPS server."""
+    paths = ["/healthz", "/ws"]
+    if center:
+        paths += ["/numbers", "/v1/nodes"]
+    if not insecure:
+        paths += ["/"]
+        if center:
+            paths += ["/v1/register", "/v1/heartbeat"]
+    protocol = "HTTP" if insecure else "HTTPS"
+    lines = [f"# Weavora: include inside the {protocol} server block."]
+    for path in paths:
+        lines.extend(["", f"location = {path} {{"])
+        if path in ("/", "/v1/register", "/v1/heartbeat"):
+            # Also fail closed if a site accidentally handles both ports.
+            lines.append("    if ($scheme != https) { return 403; }")
+        lines.extend([
+            "    proxy_pass http://127.0.0.1:8765;",
+            "    proxy_http_version 1.1;",
+            "    proxy_set_header Host $host;",
+            "    proxy_set_header X-Forwarded-For $remote_addr;",
+            "    proxy_set_header X-Forwarded-Proto $scheme;",
+            '    proxy_set_header Forwarded "";',
+            '    proxy_set_header Cookie "";',
+            "    proxy_cache off;",
+            "    proxy_buffering off;",
+            "    access_log off;",
+        ])
+        if path != "/v1/heartbeat":
+            lines.append('    proxy_set_header Authorization "";')
+        if path in ("/ws", "/numbers"):
+            lines.extend([
+                "    proxy_set_header Upgrade $http_upgrade;",
+                '    proxy_set_header Connection "upgrade";',
+                "    proxy_read_timeout 3600s;",
+                "    proxy_send_timeout 3600s;",
+            ])
+        else:
+            lines.append('    proxy_set_header Connection "";')
+        lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def spec(app, public, nginx=False, alias=None):
     """Render Compose as JSON (a YAML subset); never interpolate operator text as YAML."""
     base = {
         "image": IMAGE, "read_only": True, "cap_drop": ["ALL"],
@@ -73,25 +116,30 @@ def spec(app, public):
                 "read_only": True, "bind": {"create_host_path": False}}
 
     services = {
-        "caddy": {
-            **base, "restart": "unless-stopped", "cap_add": ["NET_BIND_SERVICE"],
-            "ports": ["80:80", "443:443"],
-            "volumes": [mount("Caddyfile", "/etc/caddy/Caddyfile"), "certs:/data", "config:/config"],
-        },
         "init": {
             **base, "profiles": ["setup"], "network_mode": "none",
             "entrypoint": ["sh", "-ec", "chmod 700 /state && chown 65532:65532 /state"],
             "cap_add": ["CHOWN", "FOWNER"], "volumes": ["state:/state"],
         },
         "signal": {
-            **user, "restart": "unless-stopped", "network_mode": "service:caddy",
+            **user, "restart": "unless-stopped", "network_mode": "host" if nginx else "service:caddy",
             "entrypoint": ["/weavora-signald"], "stop_signal": "SIGINT",
             "command": ["-listen", "127.0.0.1:8765", "-trusted-proxy", "127.0.0.1"],
             "volumes": [mount("current/weavora-signald", "/weavora-signald")],
         },
     }
+    volumes = {"state": {}}
+    if not nginx:
+        services["caddy"] = {
+            **base, "restart": "unless-stopped", "cap_add": ["NET_BIND_SERVICE"],
+            "ports": ["80:80", "443:443"],
+            "volumes": [mount("Caddyfile", "/etc/caddy/Caddyfile"), "certs:/data", "config:/config"],
+        }
+        volumes.update(certs={}, config={})
     if public:
         services["signal"]["command"] += ["-registry", "/state", "-public", public]
+        if alias:
+            services["signal"]["command"] += ["-alias", alias]
         services["signal"]["volumes"].append("state:/state")
     else:
         script = mount("current/register-node.sh", "/register-node.sh")
@@ -109,7 +157,7 @@ def spec(app, public):
             "healthcheck": {"test": ["CMD", "test", "!", "-e", "/tmp/stopped"],
                             "interval": "10s", "retries": 1},
         }
-    return {"services": services, "volumes": {"state": {}, "certs": {}, "config": {}}}
+    return {"services": services, "volumes": volumes}
 
 
 class Stack:
@@ -130,7 +178,10 @@ class Stack:
     def start(self):
         self.run("config", "--quiet")
         self.run("run", "--rm", "--no-deps", "-T", "init")
-        self.run("up", "-d", "caddy", "signal")
+        if self.cfg.get("proxy") == "host-nginx":
+            self.run("up", "-d", "signal")
+        else:
+            self.run("up", "-d", "caddy", "signal")
 
     def restart(self):
         self.run("up", "-d", "--no-deps", "--force-recreate", "signal")

@@ -43,6 +43,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
+def issue_certs(root):
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
+
+    req = ["req", "-new", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
+    openssl(*req, "-x509", "-days", "1", "-subj", "/CN=Health test CA",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash", "-keyout", "ca.key", "-out", "ca.pem")
+    openssl(*req, "-subj", f"/CN={DOMAIN}", "-keyout", "server.key", "-out", "server.csr")
+    (root / "ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+                              "authorityKeyIdentifier=keyid:always\n"
+                              f"subjectAltName=DNS:{DOMAIN},IP:{IP},IP:{IP6}\n")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "server.pem")
+
+
 class HealthTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -50,20 +67,7 @@ class HealthTest(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
 
-        def openssl(*args):
-            subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
-
-        req = ["req", "-new", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
-        openssl(*req, "-x509", "-days", "1", "-subj", "/CN=Health test CA",
-                "-addext", "basicConstraints=critical,CA:TRUE",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext", "subjectKeyIdentifier=hash", "-keyout", "ca.key", "-out", "ca.pem")
-        openssl(*req, "-subj", f"/CN={DOMAIN}", "-keyout", "server.key", "-out", "server.csr")
-        (root / "ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
-                                  "authorityKeyIdentifier=keyid:always\n"
-                                  f"subjectAltName=DNS:{DOMAIN},IP:{IP},IP:{IP6}\n")
-        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-                "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "server.pem")
+        issue_certs(root)
         cls.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         cls.tls.load_cert_chain(root / "server.pem", root / "server.key")
         cls.trust = {"SSL_CERT_FILE": str(root / "ca.pem"), "SSL_CERT_DIR": str(root / "empty")}
@@ -84,8 +88,10 @@ class HealthTest(unittest.TestCase):
 
     def setUp(self):
         self.local = self.start_server()
+        self.http = self.start_server()
         self.proxy = self.start_server(self.tls)
-        targets = {("127.0.0.1", 8765): self.local, ("127.0.0.1", 443): self.proxy}
+        targets = {("127.0.0.1", 8765): self.local, ("127.0.0.1", 443): self.proxy,
+                   ("127.0.0.1", 80): self.http}
         connect = socket.create_connection
 
         def loopback(address, *args, **kwargs):
@@ -108,6 +114,36 @@ class HealthTest(unittest.TestCase):
     def test_node_skips_directory(self):
         manage.health({"role": "node", "host": DOMAIN})
         self.assertEqual(self.proxy.requests, [(DOMAIN, "/healthz")])
+
+    def test_nginx_install_backend_then_status_http_checks_both_directory_entries(self):
+        cfg = {"project": "demo", "role": "center", "proxy": "host-nginx", "host": IP,
+               "insecure": True, "alias": f"wss://{DOMAIN}/ws"}
+        self.local.nodes = self.http.nodes = [
+            {"url": f"ws://{IP}/ws", "official": True}, {"url": cfg["alias"], "official": True}]
+        manage.health(cfg)
+        self.assertEqual(self.local.requests, [("127.0.0.1:8765", "/healthz"), ("127.0.0.1:8765", "/v1/nodes")])
+        self.assertEqual(self.http.requests, [])
+        manage.health(cfg, proxy=True)
+        self.assertEqual(self.http.requests, [(IP, "/healthz"), (IP, "/v1/nodes")])
+        self.assertEqual(self.proxy.requests, [])
+        self.http.nodes = self.local.nodes[:1]
+        with self.assertRaisesRegex(RuntimeError, "中心目录"):
+            manage.health(cfg, proxy=True)
+
+    def test_nginx_default_requires_verified_https_and_never_falls_back(self):
+        cfg = {"project": "demo", "role": "node", "proxy": "host-nginx", "host": IP6}
+        manage.health(cfg, proxy=True)
+        self.assertEqual(self.proxy.requests, [(f"[{IP6}]", "/healthz")])
+        with self.assertRaises(RuntimeError) as err:
+            manage.health(dict(cfg, host="other.example.test"), proxy=True)
+        self.assertIsInstance(err.exception.__cause__, ssl.SSLCertVerificationError)
+        self.assertFalse(self.http.requests)
+
+    def test_nginx_preflight_only_checks_rust_loopback(self):
+        with patch.object(socket, "socket") as create:
+            manage.check_ports(docker=True, nginx=True)
+        create.assert_called_once_with(socket.AF_INET)
+        create.return_value.__enter__.return_value.bind.assert_called_once_with(("127.0.0.1", 8765))
 
     def test_center_rejects_empty_unofficial_or_mismatched_directory(self):
         official = {"url": f"wss://{DOMAIN}/ws", "name": DOMAIN, "official": True}

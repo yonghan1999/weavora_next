@@ -5,7 +5,7 @@ import { Link } from './rtcLink'
 import { explainFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
-import { chooseNode, NUMBER_CENTER, OFFICIAL } from './directory'
+import { chooseNode, numberCenter, OFFICIAL } from './directory'
 import { publishNumber } from './roomNumber'
 export { deviceId } from './rtcIdentity'
 
@@ -824,7 +824,11 @@ export class Room implements RoomEngine {
       // Once a signal node has accepted this room, keep its address even
       // across revocation and reconnection. Guests follow that same node.
       const url =
-        this.node ?? (await chooseNode(this.options.directory === 'node' ? this.options.server : undefined))
+        this.node ??
+        (await chooseNode(
+          this.options.directory === 'node' ? this.options.server : undefined,
+          this.options.center,
+        ))
       if (this.done || generation !== this.generation) return
       await this.publish('code', url)
     } catch (e) {
@@ -841,7 +845,7 @@ export class Room implements RoomEngine {
 
   private offerNumber(url: string, code: string) {
     this.stopNumber()
-    const channel = publishNumber(NUMBER_CENTER, url, code, (number, requests, error) => {
+    const channel = publishNumber(numberCenter(this.options.center), url, code, (number, requests, error) => {
       if (this.done || this.published !== channel || code !== this.state.code) return
       this.update({ number, requests, numberError: error })
       if (error) this.numberRetry = window.setTimeout(() => this.offerNumber(url, code), 30_000)
@@ -948,7 +952,10 @@ export class Room implements RoomEngine {
             [route]: code,
             ...(route === 'code' && {
               signalUrl: url,
-              link: link && (!this.options.directory || url === OFFICIAL),
+              link:
+                link &&
+                url.startsWith('wss:') &&
+                (!this.options.directory || url === (this.options.center ?? OFFICIAL)),
             }),
             error: '',
           })
@@ -991,9 +998,15 @@ export class Room implements RoomEngine {
           for (const id of attempts.keys()) drop(id)
           if (route === 'code') {
             this.stopNumber()
-            if (!this.node && this.options.directory === 'auto' && url !== OFFICIAL) {
+            const center = this.options.center ?? OFFICIAL
+            if (
+              !this.node &&
+              this.options.directory === 'auto' &&
+              url !== center &&
+              !(url.startsWith('wss:') && center.startsWith('ws:'))
+            ) {
               signal.stop()
-              void this.publish('code', OFFICIAL)
+              void this.publish('code', center)
               return
             }
           }
@@ -1031,7 +1044,7 @@ export class Room implements RoomEngine {
     this.joinTimer = window.setTimeout(expire, signalWaitMs)
     this.update({ progress: '正在寻找房间…' })
 
-    // Keep the same WSS session for all three attempts. A fresh RTCPeerConnection
+    // Keep the same WebSocket session for all three attempts. A fresh RTCPeerConnection
     // on each attempt gives both sides new ICE credentials and NAT mappings.
     const reverse = async (id: string, prior: Link) => {
       if (prior.closed || prior.channelOpened || prior !== current) return

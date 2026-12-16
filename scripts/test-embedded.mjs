@@ -38,6 +38,33 @@ async function connect(name, expectLaunch = false) {
   assert.equal(await lanHeading.count(), 0)
   await p.getByTitle('网络诊断与公网 IP').click()
   await p.getByText('高级网络设置', { exact: true }).click()
+  if (expectLaunch) {
+    // Exercise the production connect-src rules. Intercept all directory
+    // requests before they leave the browser, including the IP default.
+    const calls = []
+    await p.route('**/v1/nodes', (route) => {
+      const endpoint = new URL(route.request().url())
+      calls.push(endpoint.href)
+      return route.fulfill({
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        json: { nodes: [{ official: true, url: endpoint.origin.replace(/^http/, 'ws') + '/ws' }] },
+      })
+    })
+    const center = p.getByLabel('中心服务器')
+    assert.equal(await center.inputValue(), 'ws://101.42.1.164/ws')
+    for (const origin of [
+      'http://101.42.1.164',
+      'https://101.42.1.164',
+      'http://center.example.org:8080',
+      'https://center.example.org:8443',
+    ]) {
+      await center.fill(origin)
+      await p.getByRole('button', { name: '刷新公共节点' }).click()
+      await p.getByText('目录内共 1 个节点').waitFor()
+      assert.equal(calls.at(-1), origin + '/v1/nodes')
+    }
+    await p.getByRole('button', { name: '恢复默认中心' }).click()
+  }
   await p.getByRole('button', { name: '仅本地直连', exact: true }).click()
   assert.deepEqual(lanRequests, [])
   // Keep the real LAN listener and ICE stack, without public STUN queries.
