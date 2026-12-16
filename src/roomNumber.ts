@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { permittedNode, publicNode } from './directory'
 
 export type NumberRequest = { id: string; check: string }
@@ -221,7 +222,7 @@ export function publishNumber(
     receive,
     (error) => {
       clear()
-      update('', [], error)
+      update('', [], t(error))
     },
   )
   return {
@@ -258,7 +259,7 @@ export function requestNumber(
 ): Promise<{ url: string; code: string }> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
-    if (typeof number !== 'string' || !roomPattern.test(number)) throw Error('请输入九位房间号')
+    if (typeof number !== 'string' || !roomPattern.test(number)) throw Error(t('请输入九位房间号'))
     let approval: Promise<Approval> | undefined
     let id = ''
     let url = ''
@@ -274,7 +275,7 @@ export function requestNumber(
     }
     function fail(message: string) {
       stop()
-      reject(Error(message))
+      reject(Error(t(message)))
     }
     function receive(msg: Packet, own: Identity) {
       if (!requestId(msg.id)) throw Error()

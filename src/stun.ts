@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import ipaddr from 'ipaddr.js'
 import type { IPFamily } from './contract'
 
@@ -17,11 +18,11 @@ export function servers(value: string): string[] {
 
 export function parseServers(value: string) {
   const urls = servers(value)
-  if (urls.length > MAX_STUN) throw Error('最多可配置 ' + MAX_STUN + ' 个不同的 STUN 节点')
+  if (urls.length > MAX_STUN) throw Error(t('最多可配置 {max} 个不同的 STUN 节点', { max: MAX_STUN }))
   for (const url of urls) {
     const parts = /^stun:(\[[\da-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(url)
     if (!parts || (parts[2] && (+parts[2] < 1 || +parts[2] > 65535)))
-      throw Error('请检查 STUN 地址和端口，例如 stun:stun.miwifi.com:3478')
+      throw Error(t('请检查 STUN 地址和端口，例如 stun:stun.miwifi.com:3478'))
   }
   return urls
 }
@@ -33,7 +34,7 @@ export function validateServers(value: string) {
       try {
         new RTCPeerConnection({ iceServers: [{ urls: url }] }).close()
       } catch {
-        throw Error('无法使用此 STUN 地址，请检查节点和 WebRTC 权限')
+        throw Error(t('无法使用此 STUN 地址，请检查节点和 WebRTC 权限'))
       }
     }
   }
@@ -70,12 +71,15 @@ export interface Probe {
   status: 'ok' | 'private' | 'unreachable' | 'timeout' | 'no-mapping' | 'unavailable' | 'aborted'
 }
 
-export function connectionSummary(results: Probe[]) {
+export function connectionSummaryKey(results: Probe[]) {
   if (results.some((r) => r.addresses.length || r.hosts.length))
     return '已找到可用的连接方式，能否加入还取决于队友的网络。'
   if (results.length && results.every(({ status }) => status === 'unavailable'))
     return '这台电脑暂时无法检测连接，请重启织界再试。'
   return '没找到可用的连接方式，试试换个网络或手机热点。'
+}
+export function connectionSummary(results: Probe[]) {
+  return t(connectionSummaryKey(results))
 }
 
 function probe(url: string, signal?: AbortSignal): Promise<Probe> {
@@ -202,9 +206,9 @@ export function internetEndpoint(input: string) {
   return scope === 'public' || scope === 'domain'
 }
 
-// This app uses direct WebRTC over UDP. A TCP active candidate on port 9
-// can't receive connectivity checks from a remote player.
-function publicCandidate(line: string, mappedOnly = false, family?: IPFamily) {
+// Peer-facing candidate transport remains UDP even if the local connection
+// to a TURN server uses TCP or TLS. Do not mix relay and ordinary candidates.
+function publicCandidate(line: string, mappedOnly = false, family?: IPFamily, turn = false) {
   if (!line.startsWith('a=candidate:')) return false
   const fields = line.trim().split(/\s+/)
   const ip = publicIP(fields[4])
@@ -213,7 +217,7 @@ function publicCandidate(line: string, mappedOnly = false, family?: IPFamily) {
     Number(fields[5]) > 0 &&
     Number(fields[5]) <= 65535 &&
     fields[6] === 'typ' &&
-    (fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
+    (turn ? fields[7] === 'relay' : fields[7] === 'srflx' || (!mappedOnly && fields[7] === 'host')) &&
     !!ip &&
     (!family || family === (ip.includes(':') ? 'IPv6' : 'IPv4'))
   )
@@ -232,12 +236,12 @@ export function addressFamily(address?: string): IPFamily | undefined {
 
 // Only compare mappings from this description. Multiple ports may also be
 // caused by multiple network interfaces, so they cannot prove a NAT type.
-export function candidateSummary(sdp: string) {
+export function candidateSummary(sdp: string, turn = false) {
   const families = new Set<IPFamily>()
   const ports = new Map<string, number>()
   let multiplePorts = false
   for (const line of sdp.split(/\r?\n/)) {
-    if (!publicCandidate(line)) continue
+    if (!publicCandidate(line, false, undefined, turn)) continue
     const fields = line.trim().split(/\s+/)
     const ip = publicIP(fields[4])!
     const ipv6 = ip.includes(':')
@@ -252,11 +256,11 @@ export function candidateSummary(sdp: string) {
 
 // Only filter the exchanged description. The live ICE agent must retain
 // its own local sockets and credentials to send checks through the NAT.
-export function internetSDP(sdp: string, selected?: IPFamily) {
+export function internetSDP(sdp: string, selected?: IPFamily, turn = false) {
   const lines: string[] = []
   for (let line of sdp.split(/\r?\n/)) {
     if (line.startsWith('a=candidate:')) {
-      if (!publicCandidate(line, false, selected)) continue
+      if (!publicCandidate(line, false, selected, turn)) continue
       // Related addresses are optional and may disclose the private base.
       line = line.replace(/\s+(?:raddr|rport)\s+\S+/g, '')
     } else if (line.startsWith('c=IN ') || line.startsWith('a=rtcp:') || line.startsWith('o=')) {

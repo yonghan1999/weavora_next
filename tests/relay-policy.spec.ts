@@ -135,3 +135,208 @@ test('only one pair moves to spread load, while a slow end-to-end path always co
   })
   expect(winners).toEqual([['A', 'G', 'A', 'A'], ['G', 'A'], ['G']])
 })
+
+test('two-helper reports use fresh, bounded non-recursive neighbour measurements', async ({ page }) => {
+  const results = await page.evaluate(async () => {
+    const path = '/src/relayPolicy.ts'
+    const { parseReport, rankRoutes }: typeof import('../src/relayPolicy') = await import(path)
+    const [a, b, c, d, e] = [...'ABCDE'].map((s) => s.repeat(22))
+    const peer = (id: string) => ({ id, ping: 20, loss: 0, jitter: 1, pressure: 0 })
+    const bridge = { id: d, peers: [peer(b)], pairs: 1, rate: 0, age: 6700 }
+    const report = { peers: [peer(d)], pairs: 0, rate: 0, bridges: [bridge] }
+    const bad = [
+      null,
+      [...report.bridges, bridge],
+      [{ ...bridge, id: e }],
+      [{ ...bridge, age: -1 }],
+      [{ ...bridge, age: 10001 }],
+      [{ ...bridge, bridges: [bridge] }],
+      [{ ...bridge, pairs: 5 }],
+      [{ ...bridge, peers: [peer(b), peer(b)] }],
+      [{ ...bridge, peers: [{ ...peer(b), jitter: Infinity }] }],
+      [{ ...bridge, peers: [{ ...peer(b), pressure: -1 }] }],
+    ]
+    const route = (age: number) =>
+      rankRoutes(a, b, [{ id: c, leg: peer(c), report: parseReport(report)!, age }])
+    return {
+      rejected: bad.every((bridges) => !parseReport({ ...report, bridges })),
+      fresh: route(3300),
+      stale: route(3301),
+      id: c + '/' + d,
+    }
+  })
+  expect(results.rejected).toBeTruthy()
+  expect(results.fresh).toEqual([results.id])
+  expect(results.stale).toEqual([])
+})
+
+test('prefer one good helper and reject loops, overcommitment and bad quality on any leg', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const path = '/src/relayPolicy.ts'
+    const { rankRoutes, maxRate }: typeof import('../src/relayPolicy') = await import(path)
+    const leg = { ping: 10, loss: 0.5, jitter: 2 }
+    const middle = { id: 'D', ...leg }
+    const last = { id: 'B', ...leg }
+    const report = { peers: [middle], pairs: 0, rate: 0 }
+    const next = { id: 'D', peers: [last], pairs: 0, rate: 0, age: 0 }
+    const chain = { id: 'C', leg, report: { ...report, bridges: [next] } }
+    const single = (id: string, q: object) => ({
+      id,
+      leg,
+      report: { ...report, peers: [{ ...last, ...q }] },
+    })
+    const rejects = [
+      { ...chain, leg: { ...leg, ping: 281 } },
+      { ...chain, report: { ...chain.report, peers: [{ ...middle, loss: 7.1 }] } },
+      { ...chain, report: { ...chain.report, pairs: 4 } },
+      ...[
+        { peers: [{ ...last, jitter: 87 }] },
+        { peers: [{ ...last, pressure: 100 }] },
+        { rate: maxRate * 0.8 },
+        { pairs: 4 },
+        ...['A', 'B', 'C'].map((id) => ({ id })),
+      ].map((change) => ({
+        ...chain,
+        report: {
+          ...report,
+          peers: [{ ...middle, ...('id' in change ? { id: change.id } : {}) }],
+          bridges: [{ ...next, ...change }],
+        },
+      })),
+    ]
+    return {
+      all: rankRoutes('A', 'B', [
+        chain,
+        single('E', { ping: 23 }),
+        single('F', { ping: 10, jitter: 23 }),
+        single('G', { ping: 12, pressure: 75 }),
+      ]),
+      // If D is replaced by B, C is still a legitimate single helper,
+      // but a route A -> C -> B -> B would revisit its endpoint.
+      rejected: rejects.every((candidate) => !rankRoutes('A', 'B', [candidate]).some((s) => s.includes('/'))),
+    }
+  })
+  expect(result).toEqual({ all: ['E', 'F', 'G', 'C/D'], rejected: true })
+})
+
+test('avoid a poor single helper when two teammates are substantially faster; observe actual encrypted loss', async ({
+  page,
+}) => {
+  const ranked = await page.evaluate(async () => {
+    const { rankRoutes }: typeof import('../src/relayPolicy') = await import('/src/relayPolicy.ts')
+    const leg = { ping: 10, loss: 0 }
+    const chain = {
+      id: 'C',
+      leg,
+      report: {
+        peers: [{ ...leg, id: 'D' }],
+        pairs: 0,
+        rate: 0,
+        bridges: [{ id: 'D', pairs: 0, rate: 0, age: 0, peers: [{ ...leg, id: 'B' }] }],
+      },
+    }
+    const rank = (ping: number, measuredLoss = 0) =>
+      rankRoutes(
+        'A',
+        'B',
+        [
+          chain,
+          { id: 'E', leg, measuredLoss, report: { pairs: 1, rate: 0, peers: [{ id: 'B', ping, loss: 0 }] } },
+        ],
+        'E',
+      )
+    return [rank(70), rank(240), rank(20, 10)]
+  })
+  expect(ranked).toEqual([['E', 'C/D'], ['C/D', 'E'], ['C/D']])
+})
+
+test('a busy second helper nominates just one pair, including when first helpers differ', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const { rankRoutes, parseReport }: typeof import('../src/relayPolicy') =
+      await import('/src/relayPolicy.ts')
+    const [a, b, c, d, e, f, g, h] = [...'ABCDEFGH'].map((k) => k.repeat(22))
+    const leg = { ping: 10, loss: 0 }
+    const legTo = (id: string) => ({ ...leg, id })
+    function choose(origin: string, target: string, via: string) {
+      const route = (id: string, next: string, active: boolean) => ({
+        id,
+        leg,
+        report: {
+          peers: [legTo(next)],
+          pairs: active ? 1 : 0,
+          rate: 0,
+          rebalance: target,
+          bridges: [
+            {
+              id: next,
+              peers: [legTo(g), legTo(h)],
+              age: 10,
+              pairs: active ? 4 : 0,
+              rate: 0,
+              rebalance: active ? g : undefined,
+            },
+          ],
+        },
+      })
+      const active = via + '/' + e
+      return rankRoutes(origin, target, [route(via, e, true), route(c, f, false)], active)[0] === active
+    }
+    const report = { peers: [legTo(g)], rate: 0, pairs: 1 }
+    const invalid = [
+      null,
+      0,
+      { origin: a, target: 'short' },
+      { origin: a, target: h },
+      { origin: h, target: g },
+      { origin: g, target: g },
+    ]
+    return {
+      nominatedStays: choose(a, g, b),
+      otherStays: choose(b, h, d),
+      rejected: invalid.every((delegated) => !parseReport({ ...report, delegated })),
+      valid: !!parseReport({ ...report, delegated: { origin: a, target: g } }),
+      invalidBridge: !parseReport({ ...report, bridges: [{ ...report, id: g, age: 0, rebalance: h }] }),
+    }
+  })
+  expect(result).toEqual({
+    nominatedStays: false,
+    otherStays: true,
+    rejected: true,
+    valid: true,
+    invalidBridge: true,
+  })
+})
+
+test('encrypted counters distinguish game and voice loss, allow in-flight frames and reset after silence', async ({
+  page,
+}) => {
+  const samples = await page.evaluate(async () => {
+    const { DeliveryWindow }: typeof import('../src/relayPolicy') = await import('/src/relayPolicy.ts')
+    const quality = new DeliveryWindow()
+    const result = []
+    quality.received.voice = 99
+    quality.sample({ voice: 100, game: 0 })
+    result.push(quality.loss)
+    quality.received.voice += 100
+    quality.received.game = 75
+    quality.sample({ voice: 200, game: 100 })
+    result.push(quality.loss)
+    quality.acknowledge(45)
+    result.push(quality.loss)
+    quality.acknowledge(999)
+    quality.sample({ voice: 300, game: 100 })
+    result.push(quality.loss)
+    quality.sample({ voice: 300, game: 120 })
+    result.push(quality.loss ?? null)
+    quality.sample({ voice: -1, game: NaN })
+    quality.received.game += 100
+    quality.sample({ voice: 300, game: 220 })
+    result.push(quality.loss)
+    return result
+  })
+  expect(samples).toEqual([0, 24, 45, 99, null, 0])
+})

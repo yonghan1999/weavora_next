@@ -1,0 +1,144 @@
+/* The palette follows the chosen appearance, including modal dialogs
+   rendered in the top layer. Video, artwork and media controls stay dark. */
+main.light {
+  color-scheme: light;
+  --base: #f4f6fb;
+  --layer: #fff;
+  --soft: #e9edf6;
+  --line: #d8ddea;
+  --muted: #59657b;
+  --tint: #5546bb;
+  --accent: #604dcc;
+  --high: #503bbb;
+  --text: #19243b;
+  color: var(--text);
+}
+main.light * {
+  scrollbar-color: #bac3d7 transparent;
+}
+main.light ::placeholder {
+  color: #66728a;
+}
+main.light header {
+  border-color: var(--line);
+  background: var(--layer);
+}
+main.light .cover,
+main.light .hero,
+main.light .profile label > span:last-of-type,
+main.light .hero button,
+main.light .hero button:hover,
+main.light .screen-viewer video,
+main.light .hero .btn.glass,
+main.light header button.close:hover {
+  color: #fff;
+}
+@media (min-width: 681px) {
+  main.light.first header {
+    background: none;
+    color: white;
+  }
+  main.light.first .lite {
+    color: #c6baff;
+  }
+}
+main.light button:hover {
+  color: var(--text);
+}
+main.light .btn,
+main.light header .user,
+main.light .paste input,
+main.light .code input,
+main.light .composer textarea,
+main.light .person b,
+main.light .myprofile b,
+main.light .message b,
+main.light .empty,
+main.light .field input,
+main.light .field textarea,
+main.light .field select,
+main.light .room-number input,
+main.light .room-number strong,
+main.light .room-privacy .hint b,
+main.light .invite-endpoint b,
+main.light .chat-options button,
+main.light .friend-own code,
+main.light .friend-empty b,
+main.light .friend-confirm h3,
+main.light .file-activity .grow,
+main.light dialog:has(.file-compose) {
+  color: var(--text);
+}
+main.light button.btn.primary,
+main.light .send,
+main.light .invite-ticket .btn,
+main.light .btn.primary:hover {
+  color: white;
+}
+main.light .field,
+main.light .join-title,
+main.light .paste .scan,
+main.light .person,
+main.light .friend-tabs button:not(.icon, [aria-pressed='true']),
+main.light .hint,
+main.light .node-results,
+main.light .internet > p,
+main.light .warning,
+main.light .invite-trust,
+main.light .invite-ticket small,
+main.light .chathead > svg,
+main.light header button:not(.header-action),
+main.light .network {
+  color: var(--muted);
+}
+main.light .room-privacy .mic-notice,
+main.light .room-privacy .mic-notice svg,
+main.light .prefs .mic-overload,
+main.light .diagnostic-error,
+main.light .network.offline svg,
+main.light .invite-failure,
+main.light .invite-trouble {
+  color: #924802;
+}
+main.light .btn.danger,
+main.light .link.danger,
+main.light .off,
+main.light .friend-error,
+main.light .screen-connection-error,
+main.light .file-history [role='alert'],
+main.light .file-compose [role='alert'] {
+  color: #b4233e;
+}
+main.light .gold {
+  color: #945b00;
+}
+main.light .green,
+main.light .btn.enabled,
+main.light .network:not(.offline) svg,
+main.light .lobby-tools > .row:last-child .tool-icon {
+  color: #047552;
+}
+main.light .btn:not(.primary, .danger, .glass, .enabled):hover:not(:disabled),
+main.light :is(.icon, .person, header button, nav button, .list button):hover:not(.close) {
+  background: #dfe5f1;
+}
+main.light dialog:not(.screen-viewer) {
+  border-color: var(--line);
+  box-shadow: 0 22px 85px #15284e3b;
+}
+main.light dialog::backdrop {
+  background: #1019326e;
+}
+main.light .toggle input:not(:checked) {
+  background: #9da7bd;
+}
+main.light :is(.composer .emoji, .chat-options) {
+  box-shadow: 0 12px 40px #283e641a;
+}
+main.light .onboard .profile label > span:last-of-type {
+  background: var(--accent);
+}
+main.light .friend-tabs button[aria-pressed='true'],
+main.light .club-nav > .row.selected {
+  color: var(--tint);
+}

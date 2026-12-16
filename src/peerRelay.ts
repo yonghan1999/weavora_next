@@ -3,7 +3,16 @@ import type { Link } from './rtcLink'
 import { RelayCrypto } from './relayCrypto'
 import { RelayVoice } from './relayVoice'
 import { Budget, Kind, readFrame, RelaySwitch, sendFrame } from './relaySwitch'
-import { gameRate, parseReport, rankRoutes, type Report } from './relayPolicy'
+import {
+  DeliveryWindow,
+  gameRate,
+  parseReport,
+  rankRoutes,
+  reportLifetime,
+  type Bridge,
+  type Report,
+} from './relayPolicy'
+import { t } from './i18n'
 
 const encode = new TextEncoder()
 const decode = new TextDecoder('utf-8', { fatal: true })
@@ -20,18 +29,23 @@ interface Options {
   control(id: string, packet: Record<string, unknown>): void
   edit(id: string, changes: Partial<Member>): void
   pairs(count: number): void
+  relayReady?(id: string): void
+  relayEnded?(id: string): void
   error(text: string): void
 }
 
 type Session = {
   id: string
+  path: string
   via: string
+  viaSecond?: string
   crypto: RelayCrypto
   last: number
   chain: Promise<void>
   queued: number
   inflight: number
   game: Budget
+  delivery: DeliveryWindow
   sentAt?: number
   measured?: number
   departed?: () => void
@@ -43,9 +57,11 @@ type Peer = {
   active?: Session
   pending?: Session
   retry: Map<string, number>
+  avoid: Map<string, number>
   preferred?: string
   sampled?: { current?: Report; alternate?: Report }
   wins: number
+  degraded?: boolean
 }
 
 // Only the smaller ID initiates, as with the mesh offer. Forwarding is
@@ -61,6 +77,14 @@ export class PeerRelay {
       (id) => this.direct(id),
       (id) => !!this.member(id)?.game,
       o.pairs,
+      (helper, endpoint) => {
+        const entry = this.reports.get(helper)
+        return (
+          !!entry &&
+          Date.now() - entry.time <= reportLifetime &&
+          entry.report.peers.some((p) => p.id === endpoint)
+        )
+      },
     )
     this.voice = new RelayVoice(
       o.track,
@@ -74,16 +98,31 @@ export class PeerRelay {
   private member(id: string) {
     return this.o.state().members.find((m) => m.id === id)
   }
-  private direct(id: string) {
+  private physical(id: string) {
     const link = this.o.link(id)
     if (link?.active && !link.closed && this.member(id)?.status === 'connected') return link
+  }
+  private direct(id: string) {
+    // A server-backed connection can stay up for room control and sharing,
+    // but must never become one of the hops in a peer-assisted route.
+    const link = this.physical(id)
+    return link?.turn ? undefined : link
+  }
+  using(id: string) {
+    return !!this.peers.get(id)?.active
+  }
+  negotiating(id: string) {
+    return !!this.peers.get(id)?.pending
+  }
+  needsFallback(id: string) {
+    return !!this.peers.get(id)?.degraded
   }
   private get connected() {
     return this.o.state().phase === 'connected'
   }
 
-  // Only advertise direct neighbours. Reports are hints, never membership,
-  // never authority to send. A recipient cannot recursively use another relay.
+  // Only receive routing reports directly. Reports are hints, never membership
+  // or permission to forward traffic on another player's behalf.
   report(from: string, data: unknown) {
     if (!this.connected || !this.direct(from)) return
     const report = parseReport(data)
@@ -92,11 +131,63 @@ export class PeerRelay {
 
   sync() {
     const { members, me, host } = this.o.state()
-    if (!this.connected || me === host) return
+    if (!this.connected) return
     for (const { id } of members) {
-      if (id === me || id === host || !this.o.key(id) || this.direct(id) || this.peers.has(id)) continue
-      this.peers.set(id, { since: Date.now(), retry: new Map(), wins: 0 })
+      if (id === me || !this.o.key(id) || this.direct(id) || this.peers.has(id)) continue
+      // Admission, roster changes and host authority always stay on the
+      // original authenticated channel. Only room traffic can bypass TURN.
+      if ((me === host || id === host) && !this.physical(id)?.turn) continue
+      this.peers.set(id, { since: Date.now(), retry: new Map(), avoid: new Map(), wins: 0 })
     }
+  }
+
+  private measurements(): Report['peers'] {
+    const { members, screen, transfers } = this.o.state()
+    // A busy uplink anywhere in this room leaves less room to help others.
+    // Advertise a coarse pressure score, not file or viewing information.
+    const bulk =
+      (screen?.viewers.length ? 40 : 0) +
+      (transfers?.some((f) => f.direction === 'send' && f.status === 'transferring') ? 55 : 0)
+    return members.flatMap(({ id, ping, loss, jitter }) => {
+      const link = this.direct(id)
+      if (!link) return []
+      const bitrate = link.outgoingBitrate
+      const slow = bitrate && bitrate > 0 ? Math.max(0, 50 * (1 - bitrate / 1_500_000)) : 0
+      const queue = Math.max(
+        link.relayQueue ?? 0,
+        link.game.bufferedAmount / (128 * 1024),
+        link.file.bufferedAmount / (64 * 1024),
+      )
+      const pressure = Math.min(100, Math.round(bulk + slow + queue * 80))
+      return [{ id, ping, loss, jitter, pressure }]
+    })
+  }
+
+  private bridges(peers: Report['peers'], now: number): Bridge[] {
+    const { me } = this.o.state()
+    const direct = new Map(peers.map((p) => [p.id, p]))
+    const result: Bridge[] = []
+    for (const { id } of peers) {
+      const entry = this.reports.get(id)
+      if (!entry || now - entry.time > reportLifetime) continue
+      const { peers: neighbours, pairs, rate } = entry.report
+      // Only pass on a neighbour's direct measurements, never its bridges.
+      // Omit healthy direct neighbours to keep reports small. A badly
+      // delayed direct leg must not mask a much better two-helper option.
+      const distant = neighbours.filter((n) => {
+        if (n.id === me || n.id === id || !this.member(n.id)) return false
+        const local = direct.get(n.id)
+        return (
+          !local ||
+          (local.ping ?? 0) > 100 ||
+          (local.loss ?? 0) >= 2 ||
+          (local.jitter ?? 0) > 30 ||
+          (local.pressure ?? 0) >= 80
+        )
+      })
+      if (distant.length) result.push({ id, peers: distant, pairs, rate, age: Math.max(0, now - entry.time) })
+    }
+    return result
   }
 
   tick() {
@@ -104,12 +195,27 @@ export class PeerRelay {
     this.router.tick()
     const { members, me } = this.o.state()
     if (members.length < 3) return
-    const peers = members.filter((m) => this.direct(m.id)).map(({ id, ping, loss }) => ({ id, ping, loss }))
-    const report: Report = { peers, pairs: this.router.load, rate: this.router.rate }
-    for (const { id } of peers)
-      this.direct(id)?.send({ type: 'routes', report: { ...report, rebalance: this.router.rebalance(id) } })
-    this.sync()
     const now = Date.now()
+    const peers = this.measurements()
+    this.router.setPressure(peers)
+    const report: Report = { peers, pairs: this.router.load, rate: this.router.rate }
+    const bridges = this.bridges(peers, now)
+    for (const { id } of peers) {
+      const message: Report = {
+        ...report,
+        rebalance: this.router.rebalance(id),
+        delegated: this.router.delegated(id),
+      }
+      if (bridges.length)
+        message.bridges = bridges.map((bridge) => {
+          const pair = this.reports.get(bridge.id)?.report.delegated
+          return pair?.origin === id && bridge.peers.some((p) => p.id === pair.target)
+            ? { ...bridge, rebalance: pair.target }
+            : bridge
+        })
+      this.direct(id)?.send({ type: 'routes', report: message })
+    }
+    this.sync()
     for (const [id, p] of this.peers) {
       if (p.pending && now - p.pending.last > 6000) this.end(p.pending)
       if (p.active) {
@@ -117,45 +223,57 @@ export class PeerRelay {
         if (now - s.last > 14_000) this.end(s)
         else {
           s.sentAt = performance.now()
-          this.send(s, { type: 'ping', time: s.sentAt })
+          this.send(s, { type: 'ping', time: s.sentAt, counts: { ...s.delivery.sent } })
         }
       }
       if (me > id || p.pending || now - p.since < 5000) continue
       const choices = peers.flatMap((leg) => {
         const entry = this.reports.get(leg.id)
-        if (!entry || now - entry.time > 10_000 || now < (p.retry.get(leg.id) ?? 0)) return []
+        if (!entry || now - entry.time > reportLifetime) return []
         return [
           {
             id: leg.id,
             leg,
             report: entry.report,
+            age: now - entry.time,
             measured: p.active?.via === leg.id ? p.active.measured : undefined,
+            measuredLoss: p.active?.delivery.loss,
           },
         ]
       })
-      const routes = rankRoutes(me, id, choices, p.active?.via)
-      const via = routes[0]
+      const routes = rankRoutes(me, id, choices, p.active?.path)
+      const eligible = routes.filter((route) => {
+        if (now < (p.retry.get(route) ?? 0)) return false
+        const second = route.split('/')[1]
+        return !second || (!!this.member(second) && !!this.o.key(second))
+      })
+      // A recently discarded path can still look perfect from the first
+      // helper's perspective. Let it cool off, unless it is our only lifeline.
+      const path =
+        eligible.find((route) => route === p.active?.path || now >= (p.avoid.get(route) ?? 0)) ??
+        (!p.active && !this.physical(id)?.turn ? eligible[0] : undefined)
       if (p.active) {
-        // Require three consecutive measurements before moving a working pair.
-        if (via === p.active.via) {
+        // Require three consecutive fresh measurements before moving a
+        // working pair. Keep even a weak route until a replacement is ready.
+        if (path === p.active.path) {
           p.wins = 0
+          p.degraded = false
           continue
         }
         const current = choices.find((c) => c.id === p.active?.via)?.report
-        const alternate = choices.find((c) => c.id === via)?.report
+        const alternate = choices.find((c) => c.id === path?.split('/')[0])?.report
         if ((current && current === p.sampled?.current) || (alternate && alternate === p.sampled?.alternate))
           continue
         p.sampled = { current, alternate }
-        p.wins = via === p.preferred ? p.wins + 1 : 1
-        p.preferred = via
+        p.wins = path === p.preferred ? p.wins + 1 : 1
+        p.preferred = path
         if (p.wins < 3) continue
-        if (!via) {
-          this.end(p.active)
-          continue
-        }
+        if (!routes.includes(p.active.path)) p.avoid.set(p.active.path, now + 60_000)
+        p.degraded = !path
+        if (!path && this.physical(id)?.turn) this.end(p.active)
       }
-      if (!via) continue
-      const s = this.begin(id, via, p)
+      if (!path) continue
+      const s = this.begin(id, path, p)
       this.ordered(s, async () => {
         const offer = await s.crypto.offer()
         this.write(s, Kind.offer, encode.encode(offer))
@@ -163,18 +281,24 @@ export class PeerRelay {
     }
   }
 
-  private begin(id: string, via: string, p: Peer) {
-    // Bind both the room and this particular intermediary into the signature.
-    const crypto = new RelayCrypto(this.o.room() + '/' + via, this.o.state().me, id, this.o.key(id)!)
+  private begin(id: string, path: string, p: Peer) {
+    // Both signatures cover the room and the entire route in initiator order.
+    const me = this.o.state().me
+    const [via, viaSecond] = path.split('/')
+    const canonical = viaSecond && id < me ? viaSecond + '/' + via : path
+    const crypto = new RelayCrypto(this.o.room() + '/' + canonical, me, id, this.o.key(id)!)
     const s: Session = {
       id,
+      path,
       via,
+      viaSecond,
       crypto,
       last: Date.now(),
       chain: Promise.resolve(),
       queued: 0,
       inflight: 0,
       game: new Budget(32 * 1024),
+      delivery: new DeliveryWindow(),
     }
     p.pending = s
     p.wins = 0
@@ -200,10 +324,14 @@ export class PeerRelay {
     return true
   }
 
+  private transmit(s: Session, kind: number, data?: Uint8Array) {
+    const via = this.direct(s.via)
+    return via && sendFrame(via, kind, s.id, data, s.viaSecond ? { via: s.viaSecond } : undefined)
+  }
+
   private write(s: Session, kind: number, data: Uint8Array) {
     if (!this.live(s)) return
-    const via = this.direct(s.via)
-    if (!via || !sendFrame(via, kind, s.id, data)) this.end(s)
+    if (!this.transmit(s, kind, data)) this.end(s)
   }
 
   private async sealed(s: Session, packet: object) {
@@ -216,7 +344,7 @@ export class PeerRelay {
 
   broadcast(packet: { type: string }) {
     let sent = 0
-    if (['chat', 'user', 'flags'].includes(packet.type))
+    if (['chat', 'image', 'recall', 'user', 'flags'].includes(packet.type))
       for (const { active } of this.peers.values()) if (active && this.send(active, packet)) sent++
     return sent
   }
@@ -255,8 +383,11 @@ export class PeerRelay {
     const s = this.peers.get(id)?.active
     if (!s) return
     // Shape the upload before it consumes the intermediary's downlink.
-    const pairs = Math.max(1, this.reports.get(s.via)?.report.pairs ?? 1)
-    if (s.game.take(data.length + 43, gameRate / (2 * pairs))) this.datagram(s, 'game', data)
+    const report = this.reports.get(s.via)?.report
+    const second = s.viaSecond && report?.bridges?.find((b) => b.id === s.viaSecond)
+    const pairs = Math.max(1, report?.pairs ?? 1, second ? second.pairs : 1)
+    if (s.game.take(data.length + (s.viaSecond ? 65 : 43), gameRate / (2 * pairs), 0, (32 * 1024) / pairs))
+      this.datagram(s, 'game', data)
   }
   private datagram(s: Session, kind: 'game' | 'voice', plain: Uint8Array) {
     if (s.inflight >= 64) return
@@ -265,8 +396,8 @@ export class PeerRelay {
       .seal(kind, plain)
       .then((data) => {
         if (!this.live(s) || (kind === 'voice' ? !this.o.track.enabled : !this.o.user().game)) return
-        const via = this.direct(s.via)
-        if (via) sendFrame(via, Kind[kind], s.id, data)
+        s.delivery.sent[kind]++
+        this.transmit(s, Kind[kind], data)
       })
       .catch(() => {})
       .finally(() => {
@@ -280,31 +411,38 @@ export class PeerRelay {
     const fastPackets = new Budget(500)
     const bytes = new Budget(256 * 1024)
     link.onRelay = (data, fast) => {
-      if (!this.connected || this.direct(link.peer) !== link || !bytes.take(data.byteLength, 1024 * 1024))
+      if (
+        !this.connected ||
+        this.direct(link.peer) !== link ||
+        !bytes.take(data.byteLength, 1024 * 1024, fast ? 40 * 1024 : 0)
+      )
         return
       if (fast ? !fastPackets.take(1, 2000) : !controls.take(1, 30)) return
       const frame = readFrame(data, fast)
       if (!frame) return
-      const { id, kind, body, delivery } = frame
-      if (id === link.peer || id === this.o.state().me || !this.o.key(id)) return
-      if (!delivery) return this.router.forward(link.peer, id, kind, body)
-      this.receive(link.peer, id, kind, body)
+      const { id, kind, body, delivery, extra } = frame
+      const known = (peer: string) =>
+        peer !== link.peer && peer !== this.o.state().me && !!this.member(peer) && !!this.o.key(peer)
+      if (!known(id) || (extra && !known('via' in extra ? extra.via : extra.origin))) return
+      if (!delivery) return this.router.forward(link.peer, id, kind, body, extra)
+      const path = extra && 'via' in extra ? link.peer + '/' + extra.via : link.peer
+      this.receive(path, id, kind, body)
     }
   }
 
-  private receive(via: string, id: string, kind: number, body: Uint8Array) {
+  private receive(path: string, id: string, kind: number, body: Uint8Array) {
     const p = this.peers.get(id)
     if (!p || this.direct(id)) return
     if (kind === Kind.offer) {
-      if (id > this.o.state().me || p.pending || p.active?.via === via) return
-      const s = this.begin(id, via, p)
+      if (id > this.o.state().me || p.pending || p.active?.path === path) return
+      const s = this.begin(id, path, p)
       this.ordered(s, async () => {
         const answer = await s.crypto.answer(decode.decode(body))
         this.write(s, Kind.answer, encode.encode(answer))
       })
       return
     }
-    const s = p.pending?.via === via ? p.pending : p.active?.via === via ? p.active : undefined
+    const s = p.pending?.path === path ? p.pending : p.active?.path === path ? p.active : undefined
     if (!s) return
     if (kind === Kind.stop) {
       // A control packet sent before stop may still be decrypting.
@@ -329,11 +467,14 @@ export class PeerRelay {
           return
         }
         s.last = Date.now()
-        if (packet.type === 'ping') this.send(s, { type: 'pong', time: packet.time })
-        else if (packet.type === 'pong' && s.sentAt !== undefined && packet.time === s.sentAt) {
+        if (packet.type === 'ping') {
+          s.delivery.sample(packet.counts)
+          this.send(s, { type: 'pong', time: packet.time, loss: s.delivery.inbound })
+        } else if (packet.type === 'pong' && s.sentAt !== undefined && packet.time === s.sentAt) {
           s.measured = Math.round(performance.now() - s.sentAt)
           s.sentAt = undefined
-          this.o.edit(id, { relayPing: s.measured })
+          s.delivery.acknowledge(packet.loss)
+          this.o.edit(id, { relayPing: s.measured, loss: s.delivery.loss })
         } else this.o.control(id, packet)
       })
     } else if (p.active === s && (kind === Kind.game || kind === Kind.voice)) {
@@ -343,6 +484,7 @@ export class PeerRelay {
         .open(kind === Kind.game ? 'game' : 'voice', body)
         .then((data) => {
           if (p.active !== s || !this.live(s)) return
+          s.delivery.received[kind === Kind.voice ? 'voice' : 'game']++
           if (kind === Kind.voice) s.receiver?.push(data)
           else if (this.o.user().game && this.member(id)?.game) this.o.game(id, data)
         })
@@ -357,14 +499,25 @@ export class PeerRelay {
     const old = p.active
     p.pending = undefined
     p.active = s
+    p.degraded = false
     // Retire the old route only after the initiator received the confirmation.
     // A stop sent by the responder could overtake ready on the new path.
-    if (old) this.release(old, this.o.state().me < s.id)
+    if (old) {
+      // The sender numbers voice frames across all routes. Keep the same
+      // playout clock, decoder and speaker track for this authenticated peer
+      // so a healthy handover does not restart the audio device.
+      s.receiver = old.receiver
+      old.receiver = undefined
+      this.release(old, this.o.state().me < s.id)
+    }
     s.last = Date.now()
+    this.o.relayReady?.(s.id)
     this.o.edit(s.id, {
       status: 'connected',
       path: 'relay',
       via: s.via,
+      viaSecond: s.viaSecond,
+      jitter: undefined,
       relayPing: undefined,
       family: undefined,
       ping: undefined,
@@ -372,18 +525,19 @@ export class PeerRelay {
     })
     this.send(s, { type: 'user', user: this.o.user() })
     try {
-      s.receiver = this.voice.receiver()
-      this.o.audio(s.id, s.receiver.track)
+      if (!s.receiver) {
+        s.receiver = this.voice.receiver()
+        this.o.audio(s.id, s.receiver.track)
+      }
       this.voice.start()
     } catch {
-      this.o.error('中转语音不可用，请更新 WebView2。聊天和游戏仍可使用。')
+      this.o.error(t('中转语音不可用，请更新 WebView2。聊天和游戏仍可使用。'))
     }
   }
 
   private release(s: Session, notify: boolean) {
     s.departed?.()
-    const via = this.direct(s.via)
-    if (via && notify) sendFrame(via, Kind.stop, s.id)
+    if (notify) this.transmit(s, Kind.stop)
     if (s.receiver) {
       this.o.audio(s.id, null)
       s.receiver.close()
@@ -392,32 +546,43 @@ export class PeerRelay {
   private end(s: Session, notify = true) {
     const p = this.peers.get(s.id)
     if (!p || (p.pending !== s && p.active !== s)) return
-    p.retry.set(s.via, Date.now() + 9000)
-    if (p.pending === s) p.pending = undefined
+    p.retry.set(s.path, Date.now() + 9000)
+    const active = p.active === s
+    if (!active) p.pending = undefined
     else {
       p.active = undefined
-      if (!this.direct(s.id))
+      p.degraded = false
+      if (!this.direct(s.id)) {
+        const turn = this.physical(s.id)?.turn
         this.o.edit(s.id, {
-          status: 'reconnecting',
-          path: undefined,
+          status: turn ? 'connected' : 'reconnecting',
+          path: turn ? 'turn' : undefined,
           via: undefined,
+          viaSecond: undefined,
           relayPing: undefined,
+          loss: undefined,
           ping: undefined,
+          jitter: undefined,
         })
+      }
     }
     this.release(s, notify)
+    if (active) this.o.relayEnded?.(s.id)
     if (![...this.peers.values()].some((p) => p.active)) this.voice.stop()
   }
 
   // Called on direct recovery, removal, loss of a neighbour, or suspension.
-  drop(id?: string) {
-    this.router.drop(id)
+  drop(id?: string, removed = false) {
+    this.router.drop(id, removed)
     if (id) this.reports.delete(id)
     else this.reports.clear()
     for (const [peer, p] of this.peers) {
-      for (const s of [p.pending, p.active]) if (s && (!id || peer === id || s.via === id)) this.end(s)
+      for (const s of [p.pending, p.active])
+        if (s && (!id || peer === id || s.via === id || (removed && s.viaSecond === id))) this.end(s)
       if (!id || peer === id) this.peers.delete(peer)
-      else if (id) p.retry.delete(id)
+      else
+        for (const table of [p.retry, p.avoid])
+          for (const path of table.keys()) if (path.split('/').includes(id)) table.delete(path)
     }
   }
   close() {

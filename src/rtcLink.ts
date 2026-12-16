@@ -1,5 +1,7 @@
+import { t } from './i18n'
 import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
+import { Kind } from './relaySwitch'
 import { defaultVoiceQuality, voiceLimit, type VoiceQuality } from './voiceQuality'
 import { Transport, withoutCandidates } from './rtcTransport'
 import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP } from './stun'
@@ -59,13 +61,19 @@ export class Link {
   private appliedVoiceIndex = -1
   private voiceUpdate = Promise.resolve()
   private lastFeedback = -1
+  outgoingBitrate?: number
   private hadCleanReport = false
 
   constructor(
     private stun: string[],
     private internet = false,
+    private servers: RTCIceServer[] = [],
   ) {
     this.primary = this.transport()
+  }
+
+  get turn() {
+    return this.servers.length > 0
   }
 
   get pc() {
@@ -86,12 +94,15 @@ export class Link {
   get video() {
     return this.primary.video
   }
+  get screenAudio() {
+    return this.primary.screenAudio
+  }
   private get audio() {
     return this.primary.audio
   }
 
   private transport() {
-    const path = new Transport(this.stun)
+    const path = new Transport(this.stun, this.servers)
     const { pc, control, game } = path
     const live = () => !this.closed && (path === this.primary || path === this.v6)
     const open = () => {
@@ -198,18 +209,19 @@ export class Link {
     if (!this.closed) this.timer = window.setTimeout(expired, ms)
   }
 
-  async describe(offer?: string, ipv6?: string | null) {
-    if (offer) this.remoteCandidates = candidateSummary(offer)
+  async describe(offer?: string, ipv6?: string | null, allowEmpty = false) {
+    if (offer) this.remoteCandidates = candidateSummary(offer, this.turn)
     const remote = this.remoteCandidates.families
-    const hold = this.internet && offer && remote.length === 2
+    const hold = this.internet && !this.turn && offer && remote.length === 2
     const sdp = await this.primary.describe(
       hold ? withoutCandidates(offer) : offer,
       remote.length === 1 ? remote[0] : undefined,
+      allowEmpty,
     )
-    this.localCandidates = candidateSummary(sdp)
+    this.localCandidates = candidateSummary(sdp, this.turn)
     this.inviteStatus = this.primary.status
     const local = this.localCandidates.families
-    const dual = this.internet && local.length === 2
+    const dual = this.internet && !this.turn && local.length === 2
 
     // A manual answer can sit in a messenger for many seconds. Isolate
     // IPv6 on separate ICE credentials so a peer-reflexive IPv4 check
@@ -222,7 +234,7 @@ export class Link {
         else this.dropIPv6()
       } catch {
         this.dropIPv6()
-        if (this.closed) throw Error('连接已取消')
+        if (this.closed) throw Error(t('连接已取消'))
       }
     }
     if (hold) {
@@ -258,6 +270,7 @@ export class Link {
     const local = this.localCandidates.families
     const remote = this.remoteCandidates.families
     const main = (answer: string) => this.primary.pc.setRemoteDescription({ type: 'answer', sdp: answer })
+    if (this.turn) return main(sdp)
     if (this.v6 && ipv6) {
       this.choosing = 'offerer'
       // A slow IPv6 handshake may be our only working route. Give it
@@ -282,7 +295,7 @@ export class Link {
   enable(track: MediaStreamTrack, quality: VoiceQuality = defaultVoiceQuality, peers = 1) {
     clearTimeout(this.timer)
     this.active = true
-    this.voiceCeiling = voiceIndex(voiceLimit(quality, peers))
+    this.voiceCeiling = this.turn ? voiceIndex(64_000) : voiceIndex(voiceLimit(quality, peers))
     this.voiceRateIndex =
       quality === 'auto' ? Math.min(this.voiceCeiling, voiceIndex(64_000)) : this.voiceCeiling
     this.voiceUpdate = this.audio.sender
@@ -295,7 +308,7 @@ export class Link {
   }
 
   setVoiceLimit(limit: number) {
-    this.voiceCeiling = voiceIndex(limit)
+    this.voiceCeiling = voiceIndex(this.turn ? Math.min(64_000, limit) : limit)
     // A lower ceiling applies immediately. A higher ceiling never undoes a
     // recent loss reduction, even if the user switches presets repeatedly.
     if (this.voiceRateIndex > this.voiceCeiling) this.requestVoiceRate(this.voiceCeiling)
@@ -352,12 +365,19 @@ export class Link {
   }
   async stats() {
     const report = await this.pc.getStats()
-    let ping: number | undefined, loss: number | undefined, path: Member['path'], family: Member['family']
+    let ping: number | undefined,
+      loss: number | undefined,
+      path: Member['path'],
+      family: Member['family'],
+      jitter: number | undefined
     const transport = [...report.values()].find(
       (row) => row.type === 'transport' && row.selectedCandidatePairId,
     )
     const pair = transport && report.get(transport.selectedCandidatePairId)
+    this.outgoingBitrate = undefined
     if (pair?.state === 'succeeded') {
+      if (Number.isFinite(pair.availableOutgoingBitrate) && pair.availableOutgoingBitrate > 0)
+        this.outgoingBitrate = pair.availableOutgoingBitrate
       const endpoints = [pair.remoteCandidateId, pair.localCandidateId].map((id) => report.get(id))
       const types = endpoints.map((row) => row?.candidateType)
       family = endpoints.map((row) => addressFamily(row?.address ?? row?.ip)).find(Boolean)
@@ -372,7 +392,10 @@ export class Link {
         Number.isFinite(row.currentRoundTripTime)
       )
         ping = Math.round(row.currentRoundTripTime * 1000)
+      const mid = row.mid ?? (row.localId ? report.get(row.localId)?.mid : undefined)
+      if (mid != null && this.screenAudio.mid === mid) return
       if (row.type === 'inbound-rtp' && row.kind === 'audio') {
+        if (Number.isFinite(row.jitter) && row.jitter >= 0) jitter = Math.round(row.jitter * 1000)
         const lost = Math.max(0, row.packetsLost - this.lost)
         const count = row.packetsReceived - this.packets + lost
         if (count > 0) loss = Math.max(loss ?? 0, Math.round((lost / count) * 1000) / 10)
@@ -384,16 +407,36 @@ export class Link {
         this.adaptVoice(row.timestamp, row.fractionLost)
       }
     })
-    return { ping, loss, path, family }
+    return { ping, loss, path: this.turn ? ('turn' as const) : path, family, jitter }
   }
 
+  // A working TURN connection may still carry room control, files, and
+  // sharing while speech is routed over an authenticated teammate instead.
+  routeAudio(track: MediaStreamTrack | null) {
+    this.voiceUpdate = this.voiceUpdate
+      .catch(() => {})
+      .then(async () => {
+        if (this.closed || !this.active || this.audio.sender.track === track) return
+        await this.audio.sender.replaceTrack(track)
+        if (track && !this.closed) await this.bitrate(this.voiceRateIndex, true)
+      })
+    return this.voiceUpdate
+  }
+
+  get relayQueue() {
+    return Math.max(
+      this.primary.relayFast.bufferedAmount / (96 * 1024),
+      this.primary.relay.bufferedAmount / (256 * 1024),
+    )
+  }
   sendRelay(data: Uint8Array, fast: boolean) {
     const channel = fast ? this.primary.relayFast : this.primary.relay
     if (
       !this.active ||
+      this.turn ||
       this.closed ||
       channel.readyState !== 'open' ||
-      channel.bufferedAmount + data.length > (fast ? 96 : 256) * 1024
+      channel.bufferedAmount + data.length > (fast ? ((data[0] & 31) === Kind.game ? 84 : 96) : 256) * 1024
     )
       return false
     try {

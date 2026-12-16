@@ -448,11 +448,41 @@ test('automatic internet invitations use the configured WSS address and never fa
   await click('邀请队友')
   const invite = page.getByLabel('邀请', { exact: true })
   await expect(invite).toHaveValue(/^wss:\/\/signal\.example\.org\/ws#[\w-]{22}$/)
+  // Changing UI language must not rotate the credential or expose the
+  // invite on another channel. Check both automatic and manual sharing.
+  async function checkEnglishInvite(tab: string) {
+    const before = await invite.inputValue()
+    const language = (next: 'zh-CN' | 'en') =>
+      page.evaluate(async (value) => {
+        const path = '/src/i18n.ts'
+        const { setLanguage }: typeof import('../src/i18n') = await import(path)
+        setLanguage(value)
+      }, next)
+    await language('en')
+    const dialog = page.getByRole('dialog', { name: 'Invite players' })
+    await expect(dialog.getByRole('button', { name: tab })).toHaveAttribute('aria-pressed', 'true')
+    await expect(dialog.getByLabel('Invite', { exact: true })).toHaveValue(before)
+    await expect(dialog.getByRole('button', { name: 'Copy invite' })).toBeVisible()
+    await expect(dialog.getByText(/They may see your IP/)).toBeVisible()
+    await expect(dialog).not.toContainText(/[\p{Script=Han}]/u)
+    for (const [width, height] of [
+      [760, 520],
+      [960, 640],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await expect(dialog.getByRole('button', { name: 'Revoke all invites' })).toBeInViewport({ ratio: 1 })
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+    await language('zh-CN')
+    await expect(invite).toHaveValue(before)
+  }
+  await checkEnglishInvite('Auto invite')
   await disconnect!()
   await expect(invite).toHaveCount(0)
   await expect(page.getByText('附近邀请')).toHaveCount(0)
   await click('手动交换')
   await expect(invite).toHaveValue(/^WV1\./)
+  await checkEnglishInvite('Manual exchange')
 })
 
 test('manual timeouts show a persistent private diagnosis and a new invite action on both sides', async ({
@@ -517,4 +547,49 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   expect(await offer.inputValue()).not.toBe(invite)
   await guest.getByRole('button', { name: '粘贴新邀请' }).click()
   await expect(guest.getByPlaceholder('房主发来的邀请')).toHaveValue('')
+})
+
+test('English connection settings fit the lobby and compact desktop window', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('weavora', JSON.stringify({ name: 'Gamer' }))
+    localStorage.setItem('weavora.language', 'en')
+    Object.defineProperty(window, 'RTCPeerConnection', { value: undefined })
+  })
+  const tools = page.locator('.internet')
+  const network = page.locator('.network-options')
+  for (const [width, height] of [
+    [760, 520],
+    [960, 640],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await page.goto('/')
+    await expect(tools.getByRole('button', { name: 'Voice settings' })).toBeVisible()
+    await expect(tools).not.toContainText(/[\p{Script=Han}]/u)
+    await tools.getByRole('button', { name: 'Network settings' }).click()
+    await network.getByRole('button', { name: 'Test connection' }).click()
+    await network.getByText('Test details', { exact: true }).click()
+    await expect(network.locator('.node-results')).toContainText('WebRTC unavailable')
+    await expect(network).not.toContainText(/[\p{Script=Han}]/u)
+    await network.getByText('Advanced settings', { exact: true }).click()
+    await network.getByLabel('Main server', { exact: true }).fill('ws://game.example.org/ws')
+    await expect(network.getByText(/This connection is unencrypted/)).toBeVisible()
+    await network.getByRole('combobox').selectOption('custom')
+    await expect(network.getByLabel('Custom invite address', { exact: true })).toBeVisible()
+    const overflow = await page
+      .locator('.internet, .network-options')
+      .evaluateAll((sections) =>
+        sections.flatMap((el) =>
+          [el, ...el.querySelectorAll('button, .row, summary, label')]
+            .filter((item) => item.clientWidth && item.scrollWidth > item.clientWidth + 1)
+            .map((item) => item.textContent?.trim().slice(0, 50)),
+        ),
+      )
+    expect(overflow).toEqual([])
+    await network.getByRole('button', { name: 'Local network' }).click()
+    await expect(network.getByRole('button', { name: 'Local network' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(network).not.toContainText(/[\p{Script=Han}]/u)
+  }
 })

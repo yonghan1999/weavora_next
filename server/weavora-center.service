@@ -8,6 +8,8 @@ Group=weavora
 StateDirectory=weavora
 StateDirectoryMode=0700
 UMask=0077
+LoadCredential=accounts.env:/etc/weavora/credentials/accounts.env
+Environment=WEAVORA_ACCOUNT_FILE=%d/accounts.env
 ExecStart=/usr/local/bin/weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 -registry /var/lib/weavora -public wss://api.weavora.nullptr.work/ws
 Restart=on-failure
 RestartSec=3

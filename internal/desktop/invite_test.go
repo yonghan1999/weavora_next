@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -101,5 +102,46 @@ func TestInviteDelivery(t *testing.T) {
 	}
 	if !s.queueInvite(sampleURI) || s.takeInvite() != sampleLink {
 		t.Fatal("invitation cannot be opened again")
+	}
+}
+
+func TestPermanentInviteActivation(t *testing.T) {
+	const fragment = "#room=0123456789abcdef0123456789abcdef"
+	for _, host := range []string{"join.example.org", "join.example.org:8443", "8.8.8.8", "[2606:4700:4700::1111]:9443"} {
+		origin := "https://" + host
+		uri := invitePrefix + url.QueryEscape(origin) + fragment
+		got, err := LaunchInvite([]string{"--invite", uri})
+		if err != nil || got != uri || inviteLink(uri) != origin+"/"+fragment {
+			t.Fatal("valid permanent invitation rejected or changed")
+		}
+		s := New()
+		if !s.queueInvite(uri) || s.takeInvite() != origin+"/"+fragment || s.takeInvite() != "" {
+			t.Fatal("cold-start invitation was not delivered exactly once")
+		}
+	}
+	for _, bad := range []string{
+		strings.ToUpper(fragment), fragment[:len(fragment)-1], fragment + "f", fragment + "#more", fragment + "?x",
+		strings.Replace(fragment, "=", "%3D", 1), strings.Replace(fragment, "f", "F", 1), fragment + "&token=bad",
+	} {
+		uri := invitePrefix + "https://join.example.org" + bad
+		if got, err := LaunchInvite([]string{"--invite", uri}); got != "" || err == nil || strings.Contains(err.Error(), "012345") {
+			t.Fatal("invalid permanent fragment accepted or exposed")
+		}
+	}
+}
+
+func TestProtocolRequiresPublicAuthority(t *testing.T) {
+	for _, host := range []string{
+		"localhost", "localhost:8443", "x.localhost", "a.local", "x.lan", "x.home.arpa", "single",
+		"0", "127.0.0.1", "127.1", "0x7f000001", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"169.254.0.1", "100.64.0.1", "198.51.100.1", "203.0.113.42", "224.0.0.1",
+		"[::1]", "[::ffff:8.8.8.8]", "[fe80::1]", "[fc00::1]", "[2001:db8::1]", "[2002::1]", "[3fff::1]",
+		"example.org.", "example.org/redirect", "user@example.org", "example.org?origin=https://example.org",
+	} {
+		for _, fragment := range []string{"#" + sampleCode, "#room=0123456789abcdef0123456789abcdef"} {
+			if inviteLink(invitePrefix+url.QueryEscape("https://"+host)+fragment) != "" {
+				t.Errorf("invalid authority accepted for %q", host)
+			}
+		}
 	}
 }

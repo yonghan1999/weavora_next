@@ -1,0 +1,418 @@
+import { AccountClient, type Membership, type RoomDetails, ServiceError } from './account'
+import type { Network } from './contract'
+import type { Room } from './rtc'
+import type { BoundDevice } from './rtcCoordinator'
+import { publicNode } from './directory'
+import { t } from './i18n'
+import { deviceKey } from './rtcIdentity'
+import { parseSignalInvite } from './inviteLink'
+
+type Claim = { epoch: number; hostId: string; expiresAt: number } & (
+  { hosting: true; lease: string } | { hosting: false; invite: string }
+)
+type Follow = Claim & { hostKey: string; members: BoundDevice[] }
+type CurrentRoom = RoomDetails & { devices?: BoundDevice[] }
+type Renewal = {
+  epoch: number
+  expiresAt: number
+  members: Membership[]
+  devices: BoundDevice[]
+  rotateInvite: boolean
+}
+type Turn = { iceServers: RTCIceServer[]; expiresAt: number }
+
+export type RoomEvents = {
+  updated: () => void
+  reconnect: () => void
+  removed: (message: string) => void
+}
+
+// The long-lived owner and administrators are separate from this short-lived
+// role. The first online member coordinates WebRTC but gains no admin rights.
+export class RoomLease {
+  private timer?: number
+  private joined?: Room
+  private events?: RoomEvents
+  private done = false
+  private lastEntry = ''
+  private publication?: Promise<void>
+  private renewing?: Promise<void>
+  private refreshAgain = false
+  private credentials?: Turn
+  private unavailableUntil = 0
+  private loading?: Promise<Turn>
+  private lastRotate = ''
+  private detachedAt = 0
+  private retry?: number
+  warning = ''
+  constructor(
+    private client: AccountClient,
+    public details: RoomDetails,
+    public claim: Claim,
+  ) {}
+  get center() {
+    return this.client.center
+  }
+  get roomId() {
+    return this.details.room.id
+  }
+  get userId() {
+    return this.client.user.id
+  }
+  get mine() {
+    return this.details.members.find((m) => m.id === this.userId)
+  }
+  get host() {
+    return this.claim.hosting
+  }
+  get invite() {
+    return this.claim.hosting ? '' : this.claim.invite
+  }
+  get manager() {
+    return this.mine?.role === 'admin' || this.mine?.role === 'owner'
+  }
+
+  static async acquire(client: AccountClient, roomId: string, signal: AbortSignal) {
+    const details = await client.details(roomId)
+    const until = Date.now() + 72000
+    // If another player is opening the room, wait for publication under
+    // that lease. Do not create an unrelated second copy of the room.
+    while (!signal.aborted) {
+      const claim = await client.call<Claim>('rooms/claim', { roomId })
+      if (claim.hosting) {
+        const lease = new RoomLease(client, details, claim)
+        if (!signal.aborted) return lease
+        await lease.close()
+        break
+      }
+      if (claim.invite) {
+        const target = parseSignalInvite(claim.invite)
+        if (typeof target === 'string' || !publicNode(target.url) || !target.url.startsWith('wss:'))
+          throw new ServiceError('invalid_request')
+        return new RoomLease(client, details, claim)
+      }
+      if (Date.now() > until) throw new ServiceError('unavailable')
+      await new Promise((resolve) => setTimeout(resolve, 1550))
+    }
+    throw new DOMException('Cancelled', 'AbortError')
+  }
+
+  private token() {
+    return { roomId: this.roomId, epoch: this.claim.epoch }
+  }
+  private async turn() {
+    if (this.done || this.unavailableUntil > Date.now()) return []
+    if (this.credentials && this.credentials.expiresAt > Date.now() + 60000)
+      return this.credentials.iceServers
+    this.loading ??= this.client.call<Turn>('account/turn', this.token()).finally(() => {
+      this.loading = undefined
+    })
+    this.credentials = await this.loading
+    // An unconfigured deployment must not cause all pairs to query the
+    // credential endpoint on every failed candidate and sharing request.
+    if (!this.credentials.iceServers.length) this.unavailableUntil = Date.now() + 15000
+    return this.credentials.iceServers
+  }
+  network(): Pick<Network, 'admission' | 'turn'> {
+    const admission = {
+      invite: this.invite,
+      userId: this.userId,
+      hostId: this.claim.hostId,
+      muted: this.mine?.muted,
+      proof: async () => {
+        if (this.done) throw new ServiceError('lease_expired')
+        const response = await this.client.call<{ proof: string }>('rooms/proof', {
+          ...this.token(),
+          deviceKey: await deviceKey(),
+        })
+        return response.proof
+      },
+      verify: async (key: string, proof: string) => {
+        if (this.done || !this.host) throw new ServiceError('lease_expired')
+        return this.client.call<{ userId: string; muted: boolean }>('rooms/verify', {
+          ...this.token(),
+          deviceKey: key,
+          proof,
+        })
+      },
+    }
+    return { admission, turn: () => this.turn() }
+  }
+
+  attach(room: Room, events: RoomEvents) {
+    this.events = events
+    this.joined = room
+    this.timer = window.setInterval(this.backgroundRefresh, 12000)
+    window.addEventListener('online', this.backgroundRefresh)
+    this.changed()
+  }
+  private failed(e: unknown) {
+    if (this.done) return
+    if (e instanceof ServiceError) {
+      if (['not_found', 'forbidden', 'unauthorized'].includes(e.code)) {
+        this.events?.removed(t('房间已解散或你已不在成员列表中。'))
+        return
+      }
+      if (e.code === 'lease_expired') {
+        this.events?.reconnect()
+        return
+      }
+    }
+    // A central outage alone must not terminate an established peer call.
+    this.warning = t('主站暂时不可用。已连接的队友可以继续玩。')
+    this.events?.updated()
+  }
+  changed() {
+    if (this.done || !this.joined) return
+    const s = this.joined.state
+    if (!this.host && s.phase === 'connected' && !s.host) {
+      if (!this.detachedAt) {
+        this.detachedAt = Date.now()
+        this.backgroundRefresh()
+      }
+      return
+    }
+    this.detachedAt = 0
+    clearTimeout(this.retry)
+    if (!this.claim.hosting || !s.signalUrl || !s.code || this.publication || this.renewing) return
+    const invite = s.signalUrl + '#' + s.code
+    if (invite === this.lastEntry || invite === this.lastRotate) return
+    this.publication = this.client
+      .call('rooms/publish', { roomId: this.roomId, lease: this.claim.lease, invite })
+      .then(() => {
+        if (this.done) return
+        this.lastEntry = invite
+        this.warning = ''
+        this.events?.updated()
+      })
+      .catch((e) => this.failed(e))
+      .finally(() => {
+        this.publication = undefined
+        if (s.code !== this.joined?.state.code) this.changed()
+      })
+  }
+  private sync(details: CurrentRoom, apply: ReturnType<Room['membershipSnapshot']>) {
+    if (
+      this.done ||
+      details.room.id !== this.roomId ||
+      details.room.epoch !== this.claim.epoch ||
+      details.room.updatedAt < this.details.room.updatedAt
+    )
+      return
+    this.details = details
+    apply(details.members, details.devices)
+    if (this.host) this.joined?.setRoom(details.room.name, details.room.max)
+    this.events?.updated()
+  }
+  private async follow(latest: RoomDetails) {
+    if (this.host || this.joined?.state.phase !== 'connected') return false
+    const key = await deviceKey()
+    if (this.done) return false
+    let next: Follow
+    try {
+      next = await this.client.call<Follow>('rooms/follow', { ...this.token(), deviceKey: key })
+    } catch (e) {
+      // A failed continuation does not imply loss of room membership.
+      if (e instanceof ServiceError && ['forbidden', 'lease_expired', 'invalid_request'].includes(e.code))
+        return false
+      throw e
+    }
+    let retained = false
+    try {
+      if (
+        this.done ||
+        !this.joined ||
+        next.epoch !== this.claim.epoch + 1 ||
+        (latest.room.epoch !== null &&
+          (next.epoch !== latest.room.epoch || next.hostId !== latest.room.hostId)) ||
+        !Array.isArray(next.members) ||
+        next.members.some(
+          (m) =>
+            !m ||
+            typeof m.muted !== 'boolean' ||
+            typeof m.deviceKey !== 'string' ||
+            !latest.members.some((u) => u.id === m.userId),
+        )
+      )
+        return false
+      if (
+        !this.joined.follow({
+          hostId: next.hostId,
+          hostKey: next.hostKey,
+          localKey: key,
+          members: next.members,
+          hosting: next.hosting,
+          invite: next.hosting ? '' : next.invite,
+        })
+      )
+        return false
+      // On an unplanned exit the previous lease may have expired between
+      // requests. Only the center can reserve and atomically assign a new
+      // epoch to one of the authenticated devices. Other candidates follow.
+      latest.room = {
+        ...latest.room,
+        epoch: next.epoch,
+        hostId: next.hostId,
+        online: !next.hosting && !!next.invite,
+      }
+      this.claim = next
+      this.lastEntry = ''
+      this.lastRotate = ''
+      retained = true
+      return true
+    } finally {
+      // Do not strand a newly allocated lease if local validation failed
+      // or the player left while the HTTPS request was in flight.
+      if (!retained && next.hosting) await this.release(next.lease)
+    }
+  }
+  private backgroundRefresh = () => {
+    // Slow network requests must not queue more timer-driven work.
+    if (!this.renewing) void this.refresh()
+  }
+  refresh = () => {
+    if (this.done || !this.joined) return Promise.resolve()
+    if (this.renewing) {
+      this.refreshAgain = true
+      return this.renewing
+    }
+    return (this.renewing = this.refreshQueue())
+  }
+  private async refreshQueue() {
+    try {
+      do {
+        this.refreshAgain = false
+        await this.refreshOnce()
+      } while (this.refreshAgain && !this.done)
+    } finally {
+      this.renewing = undefined
+      this.schedule()
+    }
+  }
+  private async refreshOnce() {
+    if (this.done || !this.joined) return
+    try {
+      if (this.claim.hosting) {
+        // Serialize publication and renewal so a delayed publish cannot
+        // restore an entrance already hidden by a later renewal.
+        await this.publication
+        if (this.done) return
+        const state = this.joined.state
+        const available = !!state.code
+        const apply = this.joined.membershipSnapshot()
+        const data = await this.client.call<Renewal>('rooms/renew', {
+          roomId: this.roomId,
+          lease: this.claim.lease,
+          available,
+          connected: state.members.length > 1,
+        })
+        if (this.done) return
+        if (data.epoch !== this.claim.epoch) throw new ServiceError('lease_expired')
+        if (!this.refreshAgain) apply(data.members, data.devices)
+        if (data.rotateInvite) {
+          this.lastRotate = this.lastEntry || (state.code ? state.signalUrl + '#' + state.code : '')
+          this.lastEntry = ''
+          this.joined.revoke()
+        } else if (!available) this.lastEntry = ''
+      }
+      // Lobby reads never expose device identities. Only a guest already
+      // admitted to this epoch can ask for its active public-key bindings.
+      const verified = !this.host && this.joined.state.phase === 'connected'
+      const key = verified ? await deviceKey() : undefined
+      if (this.done) return
+      const apply = this.joined.membershipSnapshot()
+      const latest = key
+        ? await this.client.call<CurrentRoom>('rooms/get', { ...this.token(), deviceKey: key })
+        : await this.client.details(this.roomId)
+      if (this.done) return
+      if (key && latest.room.epoch === this.claim.epoch && !('devices' in latest))
+        throw new ServiceError('invalid_response')
+      if (latest.room.epoch !== this.claim.epoch || latest.room.hostId !== this.claim.hostId) {
+        if (!(await this.follow(latest))) {
+          this.events?.reconnect()
+          return
+        }
+      }
+      // Enforce a confirmed revocation even when looking up a replacement
+      // signaling entrance below is slow or fails.
+      this.warning = ''
+      if (!this.refreshAgain) this.sync(latest, apply)
+      if (
+        !this.done &&
+        !this.host &&
+        !this.joined.state.host &&
+        this.joined.state.phase === 'connected' &&
+        latest.room.online
+      ) {
+        // An epoch-bound read cannot accidentally allocate a new lease.
+        const entry = await this.client.call<Claim>('rooms/claim', this.token()).catch((e) => {
+          // If expiry raced the lookup, a fresh follow request may still
+          // preserve the current links. Never claim a new room here.
+          if (e instanceof ServiceError && e.code === 'lease_expired') return
+          throw e
+        })
+        if (
+          this.done ||
+          !entry ||
+          entry.hosting ||
+          entry.epoch !== this.claim.epoch ||
+          entry.hostId !== this.claim.hostId
+        )
+          return
+        if (entry.invite) this.joined.refreshEntry(entry.invite)
+      }
+    } catch (e) {
+      this.failed(e)
+    }
+  }
+  private schedule() {
+    if (this.host) this.changed()
+    else if (!this.done && this.joined?.state.phase === 'connected' && !this.joined.state.host) {
+      // A successor reservation is short. A heartbeat that raced the
+      // previous coordinator's release should not cost another 12 s.
+      clearTimeout(this.retry)
+      this.retry = window.setTimeout(
+        this.backgroundRefresh,
+        Date.now() - this.detachedAt < 8000 ? 2000 : 6000,
+      )
+    }
+  }
+  private async release(lease: string, room?: Room) {
+    const token = { roomId: this.roomId, lease }
+    if (room) {
+      const successor = await room.chooseSuccessor().catch(() => undefined)
+      if (successor) {
+        try {
+          await this.client.call('rooms/release', { ...token, ...successor })
+          return
+        } catch (e) {
+          if (e instanceof ServiceError && e.code === 'lease_expired') return
+        }
+      }
+    }
+    await this.client.call('rooms/release', token).catch(() => {})
+  }
+  async close(graceful = false) {
+    if (this.done) return
+    this.done = true
+    clearInterval(this.timer)
+    clearTimeout(this.retry)
+    window.removeEventListener('online', this.backgroundRefresh)
+    const joined = this.joined
+    this.events = undefined
+    this.joined = undefined
+    if (this.claim.hosting) {
+      let timer: number | undefined
+      try {
+        await Promise.race([
+          this.release(this.claim.lease, graceful ? joined : undefined),
+          new Promise<void>((resolve) => {
+            timer = window.setTimeout(resolve, 3000)
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+}

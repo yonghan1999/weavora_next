@@ -113,6 +113,8 @@ http {{
             headers.update({"Upgrade": "websocket", "Connection": "Upgrade",
                             "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
                             "Sec-WebSocket-Version": "13"})
+        if post is not None and path.startswith(("/v1/account/", "/v1/rooms/", "/v1/social/")):
+            headers["Content-Type"] = "application/json"
         if token:
             headers["Authorization"] = "Bearer " + token
         with closing(http.client.HTTPConnection(LOCAL, port, timeout=3)) as conn:
@@ -143,6 +145,9 @@ http {{
             self.assertEqual([n["url"] for n in nodes if n["official"]], [PUBLIC, ALIAS])
         for path in ("/v1/register", "/v1/heartbeat"):
             self.assertEqual(self.request(self.http, path, 200, post=""), b"Original site")
+        for path in ("/v1/account/me", "/v1/rooms/list", "/v1/social/list"):
+            self.assertEqual(self.request(self.http, path, 200, post="{}"), b"Original site")
+            self.assertEqual(json.loads(self.request(self.https, path, 401, post="{}"))["error"], "unauthorized")
         for node in ("ws://one.example.test/ws", "wss://two.example.test/ws"):
             apply = self.request(self.https, "/v1/register", 201, post=node)
             self.request(self.https, "/v1/heartbeat", 202, post="", token=json.loads(apply)["token"])
@@ -151,7 +156,8 @@ http {{
         self.launch(center=False)
         self.check_shared_paths()
         for port in (self.http, self.https):
-            for path in ("/numbers", "/v1/nodes", "/v1/register", "/v1/heartbeat"):
+            for path in ("/numbers", "/v1/nodes", "/v1/register", "/v1/heartbeat",
+                         "/v1/account/me", "/v1/rooms/list", "/v1/social/list"):
                 self.assertEqual(self.request(port, path, 200), b"Original site")
 
 

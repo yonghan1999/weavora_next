@@ -1,3 +1,5 @@
+import { t } from './i18n'
+
 // Relay the same processed mono track used for direct WebRTC. Each encrypted
 // payload carries a big-endian sequence number and one 20 ms raw Opus packet.
 const codec = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1 }
@@ -37,7 +39,7 @@ export class RelayVoice {
   private unavailable() {
     if (this.warned || this.closed) return
     this.warned = true
-    this.report('语音中转不可用，请更新 WebView2 或浏览器。聊天和游戏仍可使用。')
+    this.report(t('语音中转不可用，请更新 WebView2 或浏览器。聊天和游戏仍可使用。'))
   }
 
   private get live() {
@@ -120,7 +122,7 @@ export class RelayVoice {
   }
 
   receiver() {
-    if (this.closed) throw new DOMException('房间已关闭', 'InvalidStateError')
+    if (this.closed) throw new DOMException(t('房间已关闭'), 'InvalidStateError')
     const ctx = (this.context ??= new AudioContext({
       latencyHint: 'interactive',
       sampleRate: codec.sampleRate,

@@ -39,9 +39,18 @@ class DockerBackend:
         project = containers.new_project()
         image = containers.local_image(project)
         stack = containers.Stack(self.root, {"project": project, "proxy": "host-nginx"})
+        credentials = self.root / "settings.env" if center else None
+        if credentials:
+            credentials.write_text("WEAVORA_ACCOUNT_ORIGINS=https://test.example.org\n")
+            # Synthetic test data, readable by the non-root container account.
+            credentials.chmod(0o640)
         spec = containers.spec(self.root, test_nginx.PUBLIC if center else None, nginx=True,
+                               credentials=credentials,
                                alias=test_nginx.ALIAS if center else None, project=project)
         spec["name"] = project
+        if credentials:
+            # CI is non-root and cannot chgrp to 65532. Match the test file group.
+            spec["services"]["signal"]["group_add"] = [str(credentials.stat().st_gid)]
         services = spec["services"]
         self.assertNotIn("caddy", services)
         self.assertEqual("init" in services, not center)
@@ -107,6 +116,12 @@ class DockerBackend:
         status, body = backend_request(addr, "/v1/nodes")
         self.assertEqual(status, 200 if center else 404)
         if center:
+            self.assertNotIn("test.example.org", docker("inspect", "--format", "{{json .Config.Env}}", cid))
+            with closing(http.client.HTTPConnection(addr, timeout=3)) as conn:
+                headers = {"X-Forwarded-For": test_nginx.LOCAL, "X-Forwarded-Proto": "https",
+                           "Origin": "https://test.example.org"}
+                conn.request("OPTIONS", "/v1/account/me", headers=headers)
+                self.assertEqual(conn.getresponse().status, 204)
             self.assertEqual([n["url"] for n in json.loads(body)["nodes"]],
                              [test_nginx.PUBLIC, test_nginx.ALIAS])
         return cid

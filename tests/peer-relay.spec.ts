@@ -38,10 +38,12 @@ async function player(page: Page, name: string, ping?: number) {
       )
       await voice.open()
 
-      if (name === 'A') room.create('Relay', 5)
+      if (name === 'A') room.create('Relay', 7)
 
       let forwarded = 0
       let voiceFrameBytes = 0
+      let lossTarget: { from: string; to: string } | undefined
+      let lossFrames = 0
       const blocked = new Set<string>()
       let stalled: import('../src/rtcLink').Link | undefined
       const samples = new Map<string, number>()
@@ -51,6 +53,17 @@ async function player(page: Page, name: string, ping?: number) {
         // Count only frames marked as forwarded, excluding route reports.
         const send = link.sendRelay.bind(link)
         link.sendRelay = (data, fast) => {
+          if (
+            lossTarget &&
+            link.peer === lossTarget.to &&
+            data[0] === (128 | Kind.voice) &&
+            new TextDecoder().decode(data.subarray(1, 23)) === lossTarget.from &&
+            ++lossFrames % 4 === 0
+          ) {
+            // Only encrypted speech on this direction of this pair is lost.
+            // RTP and reliable heartbeats on the same connections still work.
+            return true
+          }
           const sent = send(data, fast)
           if (sent && data[0] & 128) forwarded++
           if (sent && data[0] === Kind.voice) voiceFrameBytes = data.byteLength
@@ -83,6 +96,18 @@ async function player(page: Page, name: string, ping?: number) {
         packets,
         errors,
         forwarded: () => forwarded,
+        loseVoice(from: string, to: string) {
+          lossTarget = { from, to }
+        },
+        lossFrames: () => lossFrames,
+        busy(value: boolean) {
+          // Simulate a busy upload without reading or moving real files.
+          room.state.transfers = value
+            ? [{ direction: 'send', status: 'transferring' } as import('../src/fileTransfers').FileTransfer]
+            : []
+          for (const link of room['links'].values())
+            Object.defineProperty(link, 'relayQueue', { value: value ? 0.7 : 0, configurable: true })
+        },
         voiceFrameBytes: () => voiceFrameBytes,
         samples: (id: string) => samples.get(id) ?? 0,
         latency(ms: number) {
@@ -214,8 +239,11 @@ test('B and C exchange voice, messages, profile updates and game packets via A u
     await expect
       .poll(() =>
         player.evaluate(async ({ room, voiceFrameBytes }, id) => {
-          const stats = await room['links'].get(id)!.pc.getStats()
-          const audio = [...stats.values()].find((r) => r.type === 'outbound-rtp' && r.kind === 'audio')
+          const link = room['links'].get(id)!
+          const stats = await link.pc.getStats()
+          const audio = [...stats.values()].find(
+            (r) => r.type === 'outbound-rtp' && r.kind === 'audio' && r.mid === link['primary'].audio.mid,
+          )
           if (!audio?.packetsSent) return
           return [stats.get(audio.codecId)?.clockRate, audio.targetBitrate, voiceFrameBytes()]
         }, aid),
@@ -226,8 +254,10 @@ test('B and C exchange voice, messages, profile updates and game packets via A u
   // A relay is never permission to use another player's upload for bulk data.
   await expect(
     b.evaluate(({ room }, id) => room.files.send(id, new File(['x'], 'test.bin')), cid),
-  ).rejects.toThrow(/直连/)
-  await expect(c.evaluate(({ room }, id) => room.screens.start([id]), bid)).rejects.toThrow(/直连/)
+  ).rejects.toThrow(/文件连接尚未就绪/)
+  await expect(c.evaluate(({ room }, id) => room.screens.start([id]), bid)).rejects.toThrow(
+    /共享连接尚未就绪/,
+  )
   await b.evaluate(({ room }) => room.profile({ name: 'Bee', avatar: '' }))
   await enableGame(b, c, a)
   await expect
@@ -381,4 +411,241 @@ test.describe('five players', () => {
       await page.close()
     }
   })
+})
+
+test('two helpers bridge a gap, then give way to one helper without duplicating traffic', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(75000)
+  const guests = await Promise.all(Array.from({ length: 4 }, () => browser.newPage()))
+  try {
+    // A admits everyone but its measured latency is too high for forwarding.
+    // The only qualifying route from B to C is B -> D -> E -> C.
+    const [a, b, c, d, e] = await Promise.all([
+      player(page, 'A', 350),
+      ...guests.map((p, i) => player(p, 'BCDE'[i], 12)),
+    ])
+    const [aid, bid, cid, did, eid] = await Promise.all(
+      [a, b, c, d, e].map((p) => p.evaluate(({ room }) => room.state.me)),
+    )
+    for (const [p, q, pi, qi] of [
+      [b, c, bid, cid],
+      [b, e, bid, eid],
+      [c, d, cid, did],
+    ] as const) {
+      await p.evaluate(({ block }, id) => block(id), qi)
+      await q.evaluate(({ block }, id) => block(id), pi)
+    }
+    for (const p of [d, e, b, c]) await join(a, p)
+    const route = (p: Player, id: string) =>
+      p.evaluate(({ member }, id) => {
+        const m = member(id)
+        return [m?.path, m?.via, m?.viaSecond]
+      }, id)
+    await expect.poll(() => route(b, cid), { timeout: 25000 }).toEqual(['relay', did, eid])
+    await expect.poll(() => route(c, bid)).toEqual(['relay', eid, did])
+    await Promise.all([hear(b, cid), hear(c, bid)])
+    await enableGame(b, c)
+    await b.evaluate(({ room }, id) => {
+      room.send('bridged')
+      room.game(id, new Uint8Array(1500).fill(3))
+    }, cid)
+    await c.evaluate(({ room }, id) => room.game(id, new Uint8Array(512).fill(7)), bid)
+    await expect.poll(() => b.evaluate(({ packets }) => packets)).toEqual([[cid, 512, 7]])
+    await expect.poll(() => c.evaluate(({ packets }) => packets)).toEqual([[bid, 1500, 3]])
+    for (const helper of [a, d, e]) expect(await helper.evaluate(({ packets }) => packets)).toEqual([])
+    await checkChat([c], [['bridged', bid, 'B']])
+    const imageId = await b.evaluate(async ({ room }) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 360
+      canvas.height = 240
+      const context = canvas.getContext('2d')!
+      const pixels = context.createImageData(360, 240)
+      for (let i = 0; i < pixels.data.length; i++)
+        pixels.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256)
+      context.putImageData(pixels, 0, 0)
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((data) => resolve(data!)))
+      await room.sendImage(new File([blob], 'test.png', { type: 'image/png' }))
+      return room.state.messages.at(-1)!.id
+    })
+    const picture = () => c.evaluate(({ room }, id) => room.state.messages.find((m) => m.id === id), imageId)
+    await expect
+      .poll(picture)
+      .toMatchObject({ from: bid, image: expect.stringMatching(/^data:image\/jpeg;base64,/) })
+    await b.evaluate(({ room }, id) => room.recall(id), imageId)
+    await expect.poll(picture).toMatchObject({ recalled: true, text: '' })
+    expect((await picture())?.image).toBeUndefined()
+
+    const speakerTracks = () =>
+      Promise.all([
+        b.evaluate(({ room }, id) => room['tracks'].get(id)?.id, cid),
+        c.evaluate(({ room }, id) => room['tracks'].get(id)?.id, bid),
+      ])
+    const before = await speakerTracks()
+    expect(before).toEqual([expect.any(String), expect.any(String)])
+    await a.evaluate(({ latency }) => latency(7))
+    await expect.poll(() => route(b, cid), { timeout: 22000 }).toEqual(['relay', aid, undefined])
+    await expect.poll(() => route(c, bid)).toEqual(['relay', aid, undefined])
+    expect(await speakerTracks()).toEqual(before)
+    await Promise.all([hear(b, cid), hear(c, bid)])
+    await b.evaluate(({ room }) => room.send('shorter'))
+    await checkChat(
+      [c],
+      [
+        ['', bid, 'B'],
+        ['bridged', bid, 'B'],
+        ['shorter', bid, 'B'],
+      ],
+    )
+  } finally {
+    await Promise.all(guests.map((p) => p.close()))
+  }
+})
+
+test('room host keeps authority while peer assistance takes over TURN traffic', async ({ page, browser }) => {
+  test.setTimeout(50000)
+  const guests = await Promise.all([browser.newPage(), browser.newPage()])
+  try {
+    const [a, b, c] = await Promise.all([player(page, 'A'), player(guests[0], 'B'), player(guests[1], 'C')])
+    const [aid, bid, cid] = await Promise.all([a, b, c].map((p) => p.evaluate(({ room }) => room.state.me)))
+    await join(a, b)
+    // Only TURN availability is simulated. The DTLS links, protocol messages,
+    // cryptographic handshakes, audio and permission checks are all real.
+    for (const [p, id] of [
+      [a, bid],
+      [b, aid],
+    ] as const) {
+      await p.evaluate(({ room, block }, id) => {
+        block(id) // Force fresh direct probes to fail while the fallback is up.
+        const link = room['links'].get(id)!
+        Object.defineProperty(link, 'turn', { value: true })
+      }, id)
+    }
+    await join(a, c)
+    await Promise.all([connected(a, bid, cid), connected(b, aid, cid)])
+    await hear(a, bid)
+    for (const [p, id] of [
+      [a, bid],
+      [b, aid],
+    ] as const) {
+      await expect
+        .poll(() =>
+          p.evaluate(({ room }, id) => {
+            const link = room['links'].get(id)!
+            return [link.active, link['primary'].audio.sender.track === null, room['relay'].using(id)]
+          }, id),
+        )
+        .toEqual([true, true, true])
+    }
+    await enableGame(a, b)
+    await b.evaluate(({ room }, id) => {
+      room.send('via teammate')
+      room.game(id, new Uint8Array(250).fill(8))
+    }, aid)
+    await expect.poll(() => a.evaluate(({ packets }) => packets)).toEqual([[bid, 250, 8]])
+    await checkChat([a, b, c], [['via teammate', bid, 'B']])
+    await c.evaluate(({ room }) => room.leave())
+    for (const [p, id] of [
+      [a, bid],
+      [b, aid],
+    ] as const) {
+      await expect
+        .poll(() =>
+          p.evaluate(({ room }, id) => {
+            const link = room['links'].get(id)!
+            return [link.active, !!link['primary'].audio.sender.track, room['relay'].using(id)]
+          }, id),
+        )
+        .toEqual([true, true, false])
+    }
+    await hear(a, bid)
+    await b.evaluate(({ room }) => room.send('via fallback'))
+    await checkChat(
+      [a, b],
+      [
+        ['via fallback', bid, 'B'],
+        ['via teammate', bid, 'B'],
+      ],
+    )
+    await a.evaluate(({ room }, id) => room.kick(id), bid)
+    await expect.poll(() => b.evaluate(({ room }) => room.state.phase)).toBe('closed')
+  } finally {
+    await Promise.all(guests.map((p) => p.close()))
+  }
+})
+
+test('seven players isolate one lossy relay pair, skip a saturated upload, then recover after a helper leaves', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(100_000)
+  const guests = await Promise.all(Array.from({ length: 6 }, () => browser.newPage()))
+  try {
+    const [a, b, c, d, e, f, g] = await Promise.all([
+      player(page, 'A', 340),
+      ...guests.map((p, i) => player(p, 'BCDEFG'[i], [5, 5, 5, 108, 150, 5][i])),
+    ])
+    const [bid, cid, did, eid, fid, gid] = await Promise.all(
+      [b, c, d, e, f, g].map((p) => p.evaluate(({ room }) => room.state.me)),
+    )
+    // B, C and G each have direct connections to A, D, E and F but not to
+    // each other. The host A is too slow and D wins all three missing pairs.
+    for (const [p, ids] of [
+      [b, [cid, gid]],
+      [c, [bid, gid]],
+      [g, [bid, cid]],
+    ] as const)
+      await p.evaluate(({ block }, ids) => ids.forEach(block), ids)
+    for (const p of [d, e, f, b, c, g]) await join(a, p)
+    const load = () =>
+      Promise.all([a, d, e, f].map((p) => p.evaluate(({ room }) => room.state.relayPairs ?? 0)))
+    await expect.poll(load, { timeout: 25000 }).toEqual([0, 3, 0, 0])
+    await Promise.all([connected(b, cid, did), connected(c, bid, did), hear(b, cid), hear(c, bid)])
+    await enableGame(b, c, d, e, f, g)
+    await e.evaluate(({ busy }) => busy(true))
+    await d.evaluate(({ loseVoice }, [b, c]) => loseVoice(b, c), [bid, cid])
+    // The dropped speech is invisible to the regular RTP measurements.
+    // Both endpoints must see the directional loss through their encrypted
+    // receipt counts. Keep the old route until the problem is persistent.
+    for (const [p, id] of [
+      [b, cid],
+      [c, bid],
+    ] as const) {
+      await expect
+        .poll(() => p.evaluate(({ member }, id) => member(id)?.loss ?? 0, id), { timeout: 11000 })
+        .toBeGreaterThan(8)
+      expect(await p.evaluate(({ member }, id) => member(id)?.via, id)).toBe(did)
+    }
+    await Promise.all([connected(b, cid, fid), connected(c, bid, fid)])
+    await expect.poll(load).toEqual([0, 2, 0, 1])
+    expect(await d.evaluate(({ lossFrames }) => lossFrames())).toBeGreaterThan(100)
+    await Promise.all([hear(b, cid), hear(c, bid), hear(c, gid), hear(g, bid)])
+    await b.evaluate(({ room }, id) => room.game(id, new Uint8Array(1500).fill(7)), cid)
+    await expect.poll(() => c.evaluate(({ packets }) => packets)).toEqual([[bid, 1500, 7]])
+    await b.evaluate(({ room }) => room.send('after loss'))
+    await checkChat([a, b, c, d, e, f, g], [['after loss', bid, 'B']])
+    await e.evaluate(({ busy }) => busy(false))
+    // Wait for a fresh report before removing F. D still appears fast but the
+    // failing pair avoids it; unrelated traffic remains on its original path.
+    await expect
+      .poll(
+        () =>
+          b.evaluate(
+            ({ room }, eid) =>
+              room['relay']['reports'].get(eid)?.report.peers.every((leg) => (leg.pressure ?? 100) < 100),
+            eid,
+          ),
+        { timeout: 8000 },
+      )
+      .toBe(true)
+    await f.evaluate(({ room }) => room.leave())
+    await Promise.all([connected(b, cid, eid), connected(c, bid, eid)])
+    await Promise.all([connected(b, gid, did), connected(c, gid, did), hear(b, cid), hear(c, bid)])
+    await expect.poll(load).toEqual([0, 2, 1, 0])
+    await c.evaluate(({ room }, id) => room.game(id, new Uint8Array(400).fill(8)), bid)
+    await expect.poll(() => b.evaluate(({ packets }) => packets)).toEqual([[cid, 400, 8]])
+  } finally {
+    await Promise.all(guests.map((p) => p.close()))
+  }
 })

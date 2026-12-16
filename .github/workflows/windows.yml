@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
         with:
@@ -23,6 +23,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run check:languages
+      - run: npm run check:tests
       - run: npm run build
       - run: go test ./...
       - name: Test signaling service and benchmark tools
@@ -39,13 +41,19 @@ jobs:
           python3 -B -m unittest discover -s server/check -p 'test_*.py'
       - name: Package static Linux binaries and check both protocol implementations
         run: |
-          node scripts/package-server.mjs
+          python3 -m pip install --target "$RUNNER_TEMP/zig" --only-binary=:all: --require-hashes -r scripts/zig-linux-x64.txt
+          test "$("$RUNNER_TEMP/zig/ziglang/zig" version)" = 0.14.1
+          PATH="$RUNNER_TEMP/zig/ziglang:$PATH" node scripts/package-server.mjs
           (cd release/server && sha256sum -c SHA256SUMS.txt)
           mkdir "$RUNNER_TEMP/signal"
           tar -xzf release/server/*-Linux-amd64.tar.gz -C "$RUNNER_TEMP/signal" --strip-components=1
           tar -tzf release/server/*-Linux-arm64.tar.gz
           (cd "$RUNNER_TEMP/signal" && sha256sum -c SIGNAL-SHA256SUMS.txt)
           cmp release/server/install.sh "$RUNNER_TEMP/signal/install.sh"
+          test_dir=$(mktemp -d "$RUNNER_TEMP/relay.XXXXXXXX")
+          python3 -I "$RUNNER_TEMP/signal/turn_config.py" create "$test_dir/config" --public-ip 8.8.8.8
+          python3 -I "$RUNNER_TEMP/signal/turn_config.py" check "$test_dir/config"
+          python3 -I "$RUNNER_TEMP/signal/rooms_backup.py" --help
           bash release/server/install.sh install-center --dry-run
           bash "$RUNNER_TEMP/signal/install.sh" install-node --host node.example.org --dry-run
           bash release/server/install.sh install-center --docker --dry-run
@@ -58,12 +66,47 @@ jobs:
           node server/check/check.mjs "$RUNNER_TEMP/go-signald"
           node server/check/check.mjs "$RUNNER_TEMP/signal/weavora-signald"
           node server/check/registry.mjs "$RUNNER_TEMP/signal/weavora-signald"
+          python3 -B server/check/accounts.py "$RUNNER_TEMP/signal/weavora-signald"
+          python3 -B server/check/rooms_recovery.py "$RUNNER_TEMP/signal/weavora-signald"
           node server/check/numbers.mjs "$RUNNER_TEMP/signal/weavora-signald"
       - name: Exercise 512 concurrent loopback connections
         run: |
           go -C server/bench run . -rounds 1 -settle 100ms "$RUNNER_TEMP/go-signald" "$RUNNER_TEMP/signal/weavora-signald" > "$RUNNER_TEMP/bench.csv"
           python3 server/bench/summary.py "$RUNNER_TEMP/bench.csv"
       - run: npx playwright install --with-deps chromium
+      - name: Verify real TURN relay, credential renewal and upgrades to direct connections
+        timeout-minutes: 10
+        run: |
+          # Use the runner's signed package indexes refreshed by Playwright.
+          # Extract the binary and missing libraries without installing a system service.
+          turn_root=$(mktemp -d "$RUNNER_TEMP/coturn.XXXXXXXX")
+          trap 'rm -rf "$turn_root"' EXIT
+          mkdir -p "$turn_root/archives/partial"
+          cp /var/lib/dpkg/status "$turn_root/status"
+          apt-get -y --download-only --no-install-recommends --reinstall \
+            -o "Dir::State::status=$turn_root/status" -o "Dir::State::extended_states=$turn_root/extended_states" \
+            -o "Dir::Cache::archives=$turn_root/archives" install coturn
+          for package in "$turn_root"/archives/*.deb; do
+            dpkg-deb -x "$package" "$turn_root/local"
+          done
+          arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          export WEAVORA_TEST_COTURN_BIN="$turn_root/local/usr/bin/turnserver"
+          export WEAVORA_TEST_COTURN_LIB="$turn_root/local/usr/lib/$arch:$turn_root/local/lib/$arch"
+          export WEAVORA_SIGNAL_BIN="$RUNNER_TEMP/signal/weavora-signald"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$turn_root/results.json"
+          cases='center-issued coturn|two guests keep|isolated guest mesh|working TURN allocation'
+          cases+='|live screen with muted system sound|approved download migrates|only the fallback round|relay routes isolate'
+          npm run test:turn -- tests/rtc-turn.spec.ts tests/rtc-club.spec.ts \
+            --output="$turn_root/results" --workers=1 --forbid-only --reporter=list,json --grep "$cases"
+          node -e 'const { suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
+            const passed = suites.flatMap(s => s.specs).filter(s => s.tests.some(t => t.results.some(r => r.status === "passed")))
+            for (const name of process.argv[1].split("|"))
+              if (!passed.some(s => s.title.includes(name))) throw Error("Missing or skipped TURN test " + name)' "$cases"
+      - name: Verify pause, resume and SHA-256 for an 8 MiB file
+        timeout-minutes: 4
+        run: node scripts/test-large-transfer.mjs --smoke
+      - name: Verify bilingual invitations and content security policy
+        run: node server/check/landing.mjs "$RUNNER_TEMP/signal/weavora-signald"
       - name: Exercise host Nginx backends before pulling any proxy image
         run: python3 -B server/check/nginx_install.py "$RUNNER_TEMP/signal/weavora-signald" --backend-only
       - name: Exercise isolated Docker center and node with local HTTP

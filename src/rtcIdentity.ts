@@ -1,3 +1,4 @@
+import { t } from './i18n'
 // Sign the *compressed* SDP so malformed, unsigned data cannot reach the
 // inflater. Non-extractable ECDSA identity persists only in the local profile.
 import { deflateSync, inflateSync } from 'fflate'
@@ -49,10 +50,10 @@ async function readIdentity() {
   }
 }
 function device() {
-  if (!crypto.subtle) throw Error('请通过桌面客户端或本机安全页面打开织界')
+  if (!crypto.subtle) throw Error(t('请通过桌面客户端或本机安全页面打开织界'))
   return (identity ??= readIdentity().catch(() => {
     identity = undefined
-    throw Error('无法保存设备密钥，请允许本地存储后重试')
+    throw Error(t('无法保存设备密钥，请允许本地存储后重试'))
   }))
 }
 export async function deviceKey() {
@@ -104,6 +105,7 @@ export interface Description {
   salt?: string
   // Every automatic WAN message signs its round. Retries bind both calls.
   round?: 1 | 2 | 3
+  turn?: true
   previous?: string
   confirmBy?: number // shared copy/paste deadline on the guest's request
 }
@@ -138,6 +140,13 @@ function validate(data: Description) {
     ![data.call, data.from, data.room].every(token) ||
     (!offer || data.mode === 'mesh' || request || retry ? !token(data.to) : data.to !== '') ||
     (data.mode === 'signal' && !data.local ? data.round !== 1 && !retry : data.round !== undefined) ||
+    (data.turn !== undefined &&
+      (data.turn !== true ||
+        data.local ||
+        data.ipv6 !== null ||
+        (data.mode !== 'mesh' && data.round !== 3) ||
+        typeof data.sdp !== 'string' ||
+        !candidateSummary(data.sdp, true).families.length)) ||
     (retry ? !token(data.previous) || data.previous === data.call : data.previous !== undefined) ||
     (initial ? !token(data.salt) : data.salt !== undefined) ||
     (request
@@ -172,10 +181,10 @@ export async function verify(input: string): Promise<Verified> {
     data = JSON.parse(decoder.decode(bytes))
     validate(data)
   } catch {
-    throw Error('邀请或应答无效，请完整复制并确认来源')
+    throw Error(t('邀请或应答无效，请完整复制并确认来源'))
   }
   if (data.expires < Date.now() || data.expires > Date.now() + 15 * 60_000)
-    throw Error('邀请已过期或设备时钟不一致，请重新获取邀请')
+    throw Error(t('邀请已过期或设备时钟不一致，请重新获取邀请'))
   return { ...data, key }
 }
 
@@ -199,7 +208,7 @@ export async function mailbox(code: string) {
       return encode(bytes)
     },
     async open(message: string) {
-      if (typeof message !== 'string' || message.length > 100000) throw Error('邀请信息过长')
+      if (typeof message !== 'string' || message.length > 100000) throw Error(t('邀请信息过长'))
       const data = decode(message)
       return decoder.decode(
         await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.subarray(0, 12) }, key, data.subarray(12)),

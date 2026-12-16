@@ -89,8 +89,8 @@ https://{address} {{
 """
 
 
-def snippet(center, insecure):
-    """Exact locations to include in the operator's HTTP or HTTPS server."""
+def snippet(center, insecure, *, accounts=True):
+    """Only the TLS center proxies authenticated account requests."""
     paths = ["/healthz", "/ws"]
     if center:
         paths += ["/numbers", "/v1/nodes"]
@@ -98,11 +98,14 @@ def snippet(center, insecure):
         paths += ["/"]
         if center:
             paths += ["/v1/register", "/v1/heartbeat"]
+    private = ["/v1/account/", "/v1/rooms/", "/v1/social/"] if accounts and center and not insecure else []
+    paths.extend(private)
     protocol = "HTTP" if insecure else "HTTPS"
     lines = [f"# Weavora: include inside the {protocol} server block."]
     for path in paths:
-        lines.extend(["", f"location = {path} {{"])
-        if path in ("/", "/v1/register", "/v1/heartbeat"):
+        match = "^~" if path in private else "="
+        lines.extend(["", f"location {match} {path} {{"])
+        if path in private or path in ("/", "/v1/register", "/v1/heartbeat"):
             # Also fail closed if a site accidentally handles both ports.
             lines.append("    if ($scheme != https) { return 403; }")
         lines.extend([
@@ -117,7 +120,10 @@ def snippet(center, insecure):
             "    proxy_buffering off;",
             "    access_log off;",
         ])
-        if path != "/v1/heartbeat":
+        if path in private:
+            lines.extend(["    proxy_set_header Authorization $http_authorization;",
+                          "    client_max_body_size 32k;"])
+        elif path != "/v1/heartbeat":
             lines.append('    proxy_set_header Authorization "";')
         if path in ("/ws", "/numbers"):
             lines.extend([
@@ -132,7 +138,23 @@ def snippet(center, insecure):
     return "\n".join(lines) + "\n"
 
 
-def spec(app, public, nginx=False, alias=None, *, project=None):
+def attach_credentials(service, path):
+    # Never copy passwords into Compose variables, Docker inspect or arguments.
+    target = "/weavora-accounts.env"
+    volume = {"type": "bind", "source": str(path), "target": target,
+              "read_only": True, "bind": {"create_host_path": False}}
+    mounts = service["volumes"]
+    env = service.setdefault("environment", {})
+    if not isinstance(env, dict) or env.get("WEAVORA_ACCOUNT_FILE", target) != target:
+        raise ValueError("中心容器已有不同的账号配置，未覆盖")
+    if volume not in mounts:
+        if any(isinstance(m, dict) and m.get("target") == target for m in mounts):
+            raise ValueError("中心容器已有不同的账号挂载，未覆盖")
+        mounts.append(volume)
+    env["WEAVORA_ACCOUNT_FILE"] = target
+
+
+def spec(app, public, nginx=False, alias=None, *, project=None, credentials=None):
     """Render Compose as JSON (a YAML subset); never interpolate operator text as YAML."""
     base = {
         "image": IMAGE, "read_only": True, "cap_drop": ["ALL"],
@@ -176,6 +198,8 @@ def spec(app, public, nginx=False, alias=None, *, project=None):
         if alias:
             services["signal"]["command"] += ["-alias", alias]
         services["signal"]["volumes"].append("state:/state")
+        if credentials is not None:
+            attach_credentials(services["signal"], credentials)
     else:
         script = mount("current/register-node.sh", "/register-node.sh")
         services["enroll"] = {

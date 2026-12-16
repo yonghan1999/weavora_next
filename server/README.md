@@ -1,6 +1,8 @@
-# 织界 1.2.3 信令服务
+# 织界 1.3.0 Alpha 交付候选 · 信令服务
 
-同一个 Rust 程序可以充当独立信令节点，也能同时运行公共节点目录和九位房间号服务。
+同一个 Rust 程序可以充当独立信令节点或中心。只有中心保存账号、永久房间与好友关系，并可提供公共节点目录、九位号码和临时 TURN 凭证。普通节点在内存中转发信令，不持久化玩家数据。
+
+**首次启用主站**。先准备 HTTPS 和 WSS，按[账号与邮件](ACCOUNTS.md)配置发信服务，再验证注册、设备撤销、重启后重新进入[永久房间](ROOMS.md)。未配置 SMTP 会停用验证码登录。普通节点不用配置发信。
 
 | 目标 | 部署方式 |
 | --- | --- |
@@ -9,9 +11,9 @@
 | 自建信令，分享 HTTPS 邀请链接 | [一键部署](INSTALL.md)选 2，也可使用 [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose) |
 | 将普通节点接入公共目录，或审核、撤销节点 | [注册和审核指南](REGISTRY.md) |
 
-1.2.3 Alpha 默认中心是 `wss://api.weavora.nullptr.work/ws`。用户可以在高级网络设置填写其他中心。IP 和域名都能使用 WS 或 WSS。明文 HTTP / WS 无法验证服务器身份，可能被窃听或篡改。下文的手工 Caddy 部署仅提供可信 TLS，请把客户端中心也设置为对应的 `wss://主机/ws`。域名证书不能直接用于 IP。使用双入口时见[宿主 Nginx 部署](INSTALL.md#使用已有的宿主-nginx)。
+1.3.0 Alpha 默认中心是 `wss://api.weavora.nullptr.work/ws`。用户可以在高级网络设置填写其他中心。IP 和域名都能使用 WS 或 WSS。明文 HTTP / WS 无法验证服务器身份，可能被窃听或篡改。下文的手工 Caddy 部署仅提供可信 TLS，请把客户端中心也设置为对应的 `wss://主机/ws`。域名证书不能直接用于 IP。使用双入口时见[宿主 Nginx 部署](INSTALL.md#使用已有的宿主-nginx)。
 
-客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。没有 TURN 中继，网络阻断 UDP 时仍可能无法直连。
+本版尚未正式发布，客户端和主站请使用同一构建。客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。如需为登录后进入永久房间的用户提供备用线路，可另外[部署 TURN](TURN.md)。普通信令节点不能自动承担 TURN 中继。
 
 ## 一键部署
 
@@ -26,7 +28,7 @@ sudo bash install.sh
 
 ## 估算内存
 
-1.1.0 在 Linux x86-64 本机的 6 轮压力测试中，128 个房主和 384 个访客同时在线并完成一轮信令交换时，Rust 静态发布版的常驻内存中位数为 9.87 MiB，Caddy 2.11.9 另占 101.26 MiB。该基线不包含新增的中心服务。实际资源需求还与连接数、TLS、操作系统和网络缓冲区有关。成功入房的队友会退出信令连接，不能据此统计房间人数。完整测量方法见 [资源测试](https://github.com/yonghan1999/weavora_next/blob/main/server/bench/README.md)。
+1.3.0 在 Linux x86-64 本机的 3 轮加密入口测试中，128 个房主和 384 个访客同时在线并完成一轮信令交换时，Rust 静态发布版的常驻内存中位数为 10.89 MiB，Caddy 2.11.9 另占 99.67 MiB。普通信令进程另做了一小时持续建房和退出测试，2,880 个房间均完成信令往返。测试未开启账号与房间数据库，也未测量语音、画面和文件的中转开销。实际资源需求还与连接数、TLS、操作系统和网络缓冲区有关。成功入房的队友会退出信令连接，不能据此统计房间人数。完整测量方法见 [资源测试](https://github.com/yonghan1999/weavora_next/blob/main/server/bench/README.md)。
 
 ## 固定 IP 部署中心
 
@@ -36,12 +38,16 @@ sudo bash install.sh
 
 首次安装时创建独立系统账号。随包的 [systemd 单元](weavora-center.service) 默认公布官方域名。**手工部署 IP 中心时**，先将该文件中 `-public` 后的地址替换为实际的 IP 入口，例如 `wss://101.42.1.164/ws`。确保下文的证书与 Caddy 配置使用同一 IP。单元会自动创建权限为 0700 的 `/var/lib/weavora`，审核命令仅通过此目录下的本机 Unix 套接字执行。
 
-若仅需使用 IP 自建普通信令，安装前请从单元的 `ExecStart` 中去掉 `-registry` 与 `-public` 及其值，略过 `list` 和目录检查，将后续命令和 `Caddyfile-IP` 中的两处 IP 换成自己控制的公网地址。
+若仅需使用 IP 自建普通信令，安装前请删除单元的 `LoadCredential`、`Environment=WEAVORA_ACCOUNT_FILE` 两行和下方的账号凭据步骤，再从单元的 `ExecStart` 中去掉 `-registry` 与 `-public` 及其值，略过 `list` 和目录检查，将后续命令和 `Caddyfile-IP` 中的两处 IP 换成自己控制的公网地址。
 
 ```sh
 sudo useradd --system --user-group --no-create-home --home-dir /var/lib/weavora --shell /usr/sbin/nologin weavora
 sudo install -m 0755 weavora-signald /usr/local/bin/weavora-signald
 sudo install -m 0644 weavora-center.service /etc/systemd/system/
+sudo install -d -o root -g root -m 0700 /etc/weavora/credentials
+sudo touch /etc/weavora/credentials/accounts.env
+sudo chmod 0600 /etc/weavora/credentials/accounts.env
+sudoedit /etc/weavora/credentials/accounts.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now weavora-center
 sudo -u weavora /usr/local/bin/weavora-signald -registry /var/lib/weavora list
@@ -91,11 +97,11 @@ openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164
 
 ## 使用 Docker Compose
 
-一键部署支持公网 IP、域名、中心和普通节点，详见[安装器的 Docker 选项](INSTALL.md#docker-安装)。下方是手工部署域名普通节点的独立示例。
+一键部署支持公网 IP、域名、中心和普通节点，详见[安装器的 Docker 选项](INSTALL.md#docker-与-caddy-安装)。下方是手工部署域名普通节点的独立示例。
 
 适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 
-内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.3-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.3-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
+内存较小的服务器建议下载对应架构的 `Weavora-signald-1.3.0-Linux-amd64.tar.gz` 或 `Weavora-signald-1.3.0-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
 
 ```sh
 export WEAVORA_DOMAIN=join.example.org
@@ -130,7 +136,7 @@ caddy run --config Caddyfile
 
 ## 验收与排错
 
-1. 访问 `https://join.example.org/`。没有邀请码时页面会提示链接不完整，这表示根路径已正确转发。
+1. 访问 `https://join.example.org/`。没有邀请码时页面会提示邀请链接无效，这表示根路径已正确转发。主站的常驻房间申请链接为 `https://主站地址/#room=32位小写十六进制申请码`。用户先核对主站，再打开客户端登录并申请加入。临时房间使用 `https://信令地址/#22位邀请凭据`。邀请页支持中文与英文，读取后会从地址栏移除片段，需要复制时请使用页面上的「复制邀请链接」。
 2. 房主使用「在线联机」，在「网络设置 → 高级网络设置 → 建房邀请服务」选择「自定义邀请地址」，填写 `wss://join.example.org/ws`，随后建房。Rust 服务在创建房间的回复中声明支持邀请链接。自定义 WebSocket 路径使用完整 WSS 邀请。
 3. 分享客户端生成的完整 HTTPS 邀请。队友确认域名后可通过安装版打开，浏览器拒绝唤起或使用便携版时，复制整个链接到大厅。请与队友使用同一次构建，更新后重建房间。
 4. 若健康检查成功但建房失败，确认代理保留了 WebSocket Upgrade，访问路径确为 `/ws`，且空闲超时至少 60 秒。HTTP 400 可能是转发来源格式错误，429 表示触发限流或已达连接上限。502 时检查 Rust 进程、监听端口与代理网络。
@@ -146,11 +152,11 @@ caddy run --config Caddyfile
 
 ## 更新与回退
 
-使用安装器时运行 `sudo weavora update` 或 `sudo weavora rollback`，再用 `sudo weavora status` 检查。
+首次升级到 1.3.0 请优先按[升级说明](INSTALL.md#启用中心账号与升级)运行新版安装器，备份并保留账号数据库。后续使用安装器时运行 `sudo weavora update` 或 `sudo weavora rollback`，再用 `sudo weavora status` 检查。
 
 手工更新前记录源码版本或保留上一个二进制包。Docker 部署切换到目标版本的源码后在相同目录执行 `docker compose up -d --build`，回退时用先前版本重复该步骤。保留 Caddy 的持久卷和域名设置。使用独立程序时先停旧进程再替换二进制，确认健康检查和新建房间都成功。
 
-手工部署的中心更新前一并备份服务单元和 `/var/lib/weavora/nodes.json`（如已生成）。该文件含节点审核状态与心跳凭据的 SHA-256 摘要，请保护备份。停止 `weavora-center` 后替换程序，再启动并检查健康、节点目录、发号与入房。回退时同步恢复对应的程序和单元，确认可读取登记数据并保留最新的审核和撤销状态。第三方节点需等下一次心跳才恢复在线。重启后请房主重新核对并分享新号码。
+手工部署的中心更新前停服并备份服务单元、完整的 `/var/lib/weavora`（含账号、房间、节点目录及 SQLite 日志）和 `/etc/weavora/credentials`，限制备份权限。停止 `weavora-center` 后替换程序，再启动并检查健康、节点目录、发号与入房。回退时同步恢复对应的程序和单元，确认可读取登记数据并保留最新的审核和撤销状态。第三方节点需等下一次心跳才恢复在线。重启后请房主重新核对并分享新号码。
 
 仅需自建 WSS 时，也可按 [Go 服务指南](https://github.com/yonghan1999/weavora_next/blob/main/cmd/signald/README.md) 部署支持直接配置 TLS 的独立程序。Go 服务通过完整 WSS 邀请入房，代理后使用共享的 IP 限额，不提供 HTTPS 邀请页、目录或九位号码。服务不可用时，可使用 WV1 手动邀请。
 
@@ -158,7 +164,7 @@ caddy run --config Caddyfile
 
 安装器只用 Python 标准库和 Bash。修改 `server/installer/*.py` 后，运行 `node scripts/package-server.mjs --refresh-installer` 同步启动器中的模块摘要，否则打包会失败。在仓库根目录运行 `python3 -B -m unittest discover -s server/check -p 'test_*.py'` 和 `bash server/install.sh install-center --dry-run`。将 `CADDY` 和 `CERTBOT` 指向本机 Caddy 2.11.9 与虚拟环境中的 Certbot 5.4.0 可额外运行真实代理轮换和参数解析测试。
 
-在仓库根目录执行。构建只需 Rust stable，开发时启用 rustfmt 和 Clippy。协议检查需要 Node.js 24，Go 对照需要项目指定的 Go 工具链。以下示例假设未覆盖 Cargo 的构建输出目录。
+在仓库根目录执行。本机构建需要 Rust stable 和 C 编译器，开发时启用 rustfmt 和 Clippy。跨架构打包还需 GNU tar、binutils 和 Zig。可用 `python3 -m pip install --target /tmp/wv-zig ziglang==0.14.1`，在打包时将 `/tmp/wv-zig/ziglang` 加入 PATH。协议检查需要 Node.js 24，Go 对照需要项目指定的 Go 工具链。以下示例假设未覆盖 Cargo 的构建输出目录。
 
 ```sh
 cargo fmt --manifest-path server/Cargo.toml --check
@@ -169,6 +175,8 @@ bin=server/target/release/weavora-signald
 node server/check/check.mjs "$bin"
 node server/check/registry.mjs "$bin"
 node server/check/numbers.mjs "$bin"
+python3 -B server/check/accounts.py "$bin"
+node server/check/landing.mjs "$bin"
 go build -o server/target/go-signald ./cmd/signald
 node server/check/check.mjs server/target/go-signald
 ```

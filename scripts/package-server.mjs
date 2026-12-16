@@ -1,4 +1,4 @@
-// From the checkout root on Linux with GNU tar, Node 24 and both rustup musl targets installed.
+// From the checkout root on Linux with GNU tar, Zig, Node 24 and both rustup musl targets installed.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -56,6 +56,8 @@ function notices(packages) {
   return parts.join('\n\n')
 }
 
+// Compile bundled SQLite and ring against the target musl headers.
+const cc = join(process.cwd(), 'scripts/musl-cc.sh')
 execFileSync(
   'cargo',
   ['build', ...manifest, '--release', ...Object.values(targets).flatMap((t) => ['--target', t])],
@@ -63,6 +65,10 @@ execFileSync(
     stdio: 'inherit',
     env: {
       ...process.env,
+      CC_x86_64_unknown_linux_musl: cc,
+      CC_aarch64_unknown_linux_musl: cc,
+      AR_x86_64_unknown_linux_musl: 'ar',
+      AR_aarch64_unknown_linux_musl: 'ar',
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: 'rust-lld',
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: 'rust-lld',
     },
@@ -101,6 +107,12 @@ for (const [arch, target] of Object.entries(targets)) {
     for (const file of [
       'README.md',
       'INSTALL.md',
+      'ACCOUNTS.md',
+      'ROOMS.md',
+      'TURN.md',
+      'turn_config.py',
+      'rooms_backup.py',
+      'weavora-turn.service',
       'REGISTRY.md',
       'register-node.sh',
       'weavora-center.service',
@@ -115,7 +127,14 @@ for (const [arch, target] of Object.entries(targets)) {
     writeFileSync(join(dir, 'VERSION'), `${version}\n`)
     writeFileSync(
       join(dir, 'SIGNAL-SHA256SUMS.txt'),
-      checksums(dir, ['VERSION', pkg.name, 'register-node.sh']),
+      checksums(dir, [
+        'VERSION',
+        pkg.name,
+        'register-node.sh',
+        'turn_config.py',
+        'rooms_backup.py',
+        'weavora-turn.service',
+      ]),
     )
     copyFileSync('build/signald.Dockerfile', join(dir, 'Dockerfile'))
     writeFileSync(

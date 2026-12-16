@@ -16,6 +16,9 @@ type browser struct {
 	*edge.Chromium
 	origin, profile string
 	lastCrash       time.Time
+	hwnd            uintptr
+	full            fullscreen
+	viewer          viewer
 }
 
 // The Edge wrapper lacks navigation filters and a Close method. Use the
@@ -40,29 +43,50 @@ func init() {
 }
 
 func (b *browser) navigationStarting(a *navigationArgs) uintptr {
+	return filterNavigation(a, func(raw string) bool {
+		origin, err := trustedOrigin(raw)
+		return err == nil && origin == b.origin
+	})
+}
+
+func filterNavigation(a *navigationArgs, allowed func(string) bool) uintptr {
 	const getURI, putCancel = 3, 8
 	var uri *uint16
 	hr, _, _ := a.vtbl[getURI].Call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&uri)))
 	defer windows.CoTaskMemFree(unsafe.Pointer(uri))
-	if origin, err := trustedOrigin(windows.UTF16PtrToString(uri)); hr != 0 || err != nil || origin != b.origin {
+	if hr != 0 || !allowed(windows.UTF16PtrToString(uri)) {
 		hr, _, _ = a.vtbl[putCancel].Call(uintptr(unsafe.Pointer(a)), 1)
 		return hr
 	}
 	return 0
 }
 
-func (*browser) newWindowRequested(a *popupArgs) uintptr {
+func (b *browser) newWindowRequested(a *popupArgs) uintptr {
+	const getURI, getUserInitiated = 3, 8
+	var uri *uint16
+	var initiated int32
+	ptr := uintptr(unsafe.Pointer(a))
+	hr, _, _ := a.vtbl[getURI].Call(ptr, uintptr(unsafe.Pointer(&uri)))
+	defer windows.CoTaskMemFree(unsafe.Pointer(uri))
+	if hr == 0 && windows.UTF16PtrToString(uri) == b.origin+viewerPath {
+		hr, _, _ = a.vtbl[getUserInitiated].Call(ptr, uintptr(unsafe.Pointer(&initiated)))
+		if hr == 0 && initiated != 0 && b.viewer.open(b, a) {
+			return 0
+		}
+	}
+	return blockPopup(a)
+}
+
+func blockPopup(a *popupArgs) uintptr {
 	const putHandled = 6
 	hr, _, _ := a.vtbl[putHandled].Call(uintptr(unsafe.Pointer(a)), 1)
 	return hr
 }
 
-func (b *browser) restrictNavigation() error {
-	core, err := b.GetController().GetCoreWebView2()
-	if err != nil {
-		return err
-	}
-	defer core.Release()
+func restrictNavigation(core *edge.ICoreWebView2, b interface {
+	navigationSink
+	popupSink
+}) error {
 	navigation := combridge.New[navigationSink](b)
 	defer navigation.Close()
 	popup := combridge.New[popupSink](b)
@@ -94,18 +118,21 @@ func (b *browser) init(hwnd uintptr, address, origin string) error {
 		}
 		b.profile = filepath.Join(dir, "WeavoraLite", "WebView2")
 	}
-	b.origin = origin
+	b.origin, b.hwnd = origin, hwnd
 	b.Chromium = edge.NewChromium()
 	b.DataPath = b.profile
 	// Keep the default mic and camera prompts. Never grant these automatically.
 	b.SetPermission(edge.CoreWebView2PermissionKindGeolocation, edge.CoreWebView2PermissionStateDeny)
 	b.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateDeny)
 	b.SetErrorCallback(func(error) {
-		Alert("WebView2 无法运行。请更新 Microsoft Edge WebView2 运行时并重新启动织界。")
+		Alert(Text("WebView2 无法运行。请更新 Microsoft Edge WebView2 运行时并重新启动织界。", "WebView2 could not start. Update the Microsoft Edge WebView2 Runtime and restart Weavora Lite."))
 		// If environment creation failed asynchronously the wrapper's Embed
 		// loop cannot return. Terminate instead of leaving an invisible app.
 		os.Exit(1)
 	})
+	b.ContainsFullScreenElementChangedCallback = func(core *edge.ICoreWebView2, _ *edge.ICoreWebView2ContainsFullScreenElementChangedEventArgs) {
+		postFullscreen(hwnd, core)
+	}
 	b.ProcessFailedCallback = func(_ *edge.ICoreWebView2, a *edge.ICoreWebView2ProcessFailedEventArgs) {
 		kind, err := a.GetProcessFailedKind()
 		if err != nil {
@@ -113,6 +140,8 @@ func (b *browser) init(hwnd uintptr, address, origin string) error {
 		}
 		switch kind {
 		case edge.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED:
+			b.viewer.close()
+			b.full.set(hwnd, false)
 			if time.Since(b.lastCrash) > 30*time.Second {
 				b.lastCrash = time.Now()
 				b.Navigate(address)
@@ -124,14 +153,28 @@ func (b *browser) init(hwnd uintptr, address, origin string) error {
 		}
 	}
 	if !b.Embed(hwnd) {
-		return errors.New("无法创建 WebView2 窗口")
+		return errors.New(Text("无法创建 WebView2 窗口", "Could not create the WebView2 window."))
 	}
 
-	if err := b.restrictNavigation(); err != nil {
+	core, err := b.GetController().GetCoreWebView2()
+	if err != nil {
+		return err
+	}
+	defer core.Release()
+	if err := restrictNavigation(core, b); err != nil {
 		return err
 	}
 
-	prefs, err := b.GetSettings()
+	if err := configureView(core, b.GetController(), true); err != nil {
+		return err
+	}
+	b.SetBackgroundColour(19, 21, 28, 255)
+	b.Resize()
+	return b.Show()
+}
+
+func configureView(core *edge.ICoreWebView2, controller *edge.ICoreWebView2Controller, allowDrop bool) error {
+	prefs, err := core.GetSettings()
 	if err != nil {
 		return err
 	}
@@ -163,25 +206,29 @@ func (b *browser) init(hwnd uintptr, address, origin string) error {
 		_ = p.PutIsSwipeNavigationEnabled(false)
 		p.Vtbl.Release.Call(uintptr(unsafe.Pointer(p)))
 	}
-	if c := b.GetController().GetICoreWebView2Controller4(); c != nil {
-		_ = c.PutAllowExternalDrop(false)
+	if c := controller.GetICoreWebView2Controller4(); c != nil {
+		// Only the room receives OS file drops. Navigation is still filtered,
+		// and the app always asks for both sender and recipient approval.
+		_ = c.PutAllowExternalDrop(allowDrop)
 		c.Vtbl.Release.Call(uintptr(unsafe.Pointer(c)))
 	}
-	if c := b.GetController().GetICoreWebView2Controller3(); c != nil {
+	if c := controller.GetICoreWebView2Controller3(); c != nil {
 		// The wrapper defaults to fixed monitor scale. Restore native
 		// WebView2 DPI changes while keeping client bounds in raw pixels.
 		_ = c.PutShouldDetectMonitorScaleChanges(true)
 		c.Vtbl.Release.Call(uintptr(unsafe.Pointer(c)))
 	}
-	b.SetBackgroundColour(19, 21, 28, 255)
-	b.Resize()
-	return b.Show()
+	return nil
 }
 
 func (b *browser) close() {
+	b.viewer.close()
 	b.ShuttingDown()
+	closeView(b.GetController())
+}
+
+func closeView(controller *edge.ICoreWebView2Controller) {
 	const closeController = 24
-	controller := b.GetController()
 	vtbl := *(**[26]edge.ComProc)(unsafe.Pointer(controller))
 	vtbl[closeController].Call(uintptr(unsafe.Pointer(controller)))
 }

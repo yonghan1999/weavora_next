@@ -36,13 +36,33 @@ class PeakLimiter {
   }
 }
 
-class VoiceMix extends AudioWorkletProcessor {
+// Both processors stay alive through silent input, including while muted.
+// Give Chromium a final render quantum to retire them when leaving instead
+// of closing the context with an active processor and retaining its graph.
+class VoiceProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.port.onmessage = ({ data }) => {
+      if (data === 'stop') this.stopping = true
+      if (data === 'reset') this.reset?.()
+    }
+  }
+
+  process(inputs, outputs, parameters) {
+    if (!this.stopping) return this.render(inputs, outputs, parameters)
+    this.port.postMessage('stopped')
+    this.port.close()
+    return false
+  }
+}
+
+class VoiceMix extends VoiceProcessor {
   constructor() {
     super()
     this.limiter = new PeakLimiter()
   }
 
-  process(inputs, outputs) {
+  render(inputs, outputs) {
     const input = inputs[0][0]
     if (input) this.limiter.render(input, outputs[0][0])
     else this.limiter.reset()
@@ -52,7 +72,101 @@ class VoiceMix extends AudioWorkletProcessor {
 
 registerProcessor('voice-mix', VoiceMix)
 
-class VoiceGate extends AudioWorkletProcessor {
+const HUM_WINDOW = 10 * FRAME
+// The sinusoids repeat exactly every 100 ms at 48 kHz. Track their phase,
+// not the whole bass band. Ordinary voices cross these bins without locking.
+class HumLine {
+  constructor(hz) {
+    this.step = (2 * Math.PI * hz) / 48000
+    this.cos = Math.cos(this.step)
+    this.sin = Math.sin(this.step)
+    this.reset()
+  }
+
+  reset() {
+    this.u = this.v = this.re = this.im = this.stable = 0
+    this.x = this.y = this.rate = this.lost = this.hold = this.amp = 0
+    this.c = this.cos
+    this.s = this.sin
+  }
+
+  // Goertzel on the unmodified input, before the variable high-pass filter.
+  observe(frame) {
+    let u = this.u,
+      v = this.v
+    const c = 2 * this.cos
+    for (let i = 2 * FRAME; i < 3 * FRAME; i++) {
+      const next = frame[i] + c * u - v
+      v = u
+      u = next
+    }
+    this.u = u
+    this.v = v
+  }
+
+  detect(energy, mains) {
+    const re = ((this.u * this.cos - this.v) * 2) / HUM_WINDOW
+    const im = (-this.u * this.sin * 2) / HUM_WINDOW
+    const power = re * re + im * im
+    const drift = (re - this.re) ** 2 + (im - this.im) ** 2
+    this.u = this.v = 0
+    // Look for at least four coherent windows. A harmonic on its own
+    // must account for 70% of the signal to avoid tuning to a low voice.
+    const reliable =
+      power > 0.000001 && drift < power * 0.09 && power * HUM_WINDOW > (mains ? 0.12 : 1.4) * energy
+    // Give speech a chance to mask the hum temporarily. Disengage if the
+    // tone disappears or the predicted phase no longer tracks the input.
+    if (this.hold && (power < 0.16 * (this.x ** 2 + this.y ** 2) || re * this.x + im * this.y < 0))
+      this.lost++
+    else this.lost = 0
+    if (this.lost > 1) this.hold = 0
+    if (reliable) {
+      const delta = Math.atan2(re * this.im - im * this.re, re * this.re + im * this.im)
+      this.rate = this.stable ? this.rate * 0.8 + 0.2 * delta : delta
+      if (++this.stable >= 3) {
+        this.hold = 25
+        // Phase was measured at the centre of the previous interval.
+        // Extrapolate to now, allowing a slight drift in mains frequency.
+        const c = Math.cos(this.rate / 2)
+        const s = Math.sin(this.rate / 2)
+        this.x = re * c + im * s
+        this.y = im * c - re * s
+        const angle = this.step + this.rate / HUM_WINDOW
+        this.c = Math.cos(angle)
+        this.s = Math.sin(angle)
+      }
+    } else this.stable = 0
+    this.re = re
+    this.im = im
+    if (this.hold) this.hold--
+  }
+
+  filter(frame, energy) {
+    if (!this.hold && !this.amp) return
+    if (energy < 1e-10) {
+      this.hold = this.amp = 0
+      return
+    }
+    const c = this.c,
+      s = this.s
+    let x = this.x,
+      y = this.y
+    const target = this.hold && energy > 0.1 * FRAME * (x * x + y * y) ? 1 : 0
+    const step = (target - this.amp) / FRAME
+    for (let i = 2 * FRAME; i < 3 * FRAME; i++) {
+      this.amp += step
+      frame[i] -= x * this.amp
+      const next = c * x + s * y
+      y = c * y - s * x
+      x = next
+    }
+    this.amp = target
+    this.x = x
+    this.y = y
+  }
+}
+
+class VoiceGate extends VoiceProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'mode', defaultValue: 1, automationRate: 'k-rate' },
@@ -65,12 +179,13 @@ class VoiceGate extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super()
     this.limiter = new PeakLimiter()
+    // Keep the two fundamentals first, then their second and third harmonics.
+    this.hum = [50, 60, 100, 120, 150, 180].map((hz) => new HumLine(hz))
     this.dry = new Float32Array(FRAME * 3)
     this.output = new Float32Array(FRAME)
     this.levels = new Float32Array(12)
     this.edges = new Float32Array(16)
     this.route = 0
-    this.port.onmessage = () => this.reset()
     if (!processorOptions?.module) return
     try {
       const api = new WebAssembly.Instance(processorOptions.module, {
@@ -92,6 +207,8 @@ class VoiceGate extends AudioWorkletProcessor {
     this.route = 0
     this.pos = this.hold = this.gain = 0
     this.limiter.reset()
+    this.humEnergy = this.humFrames = 0
+    for (const line of this.hum) line.reset()
     this.edges.fill(0)
     this.level = this.treble = 1
     this.lastInput = this.clickHold = this.low = this.quiet = 0
@@ -99,11 +216,25 @@ class VoiceGate extends AudioWorkletProcessor {
     this.detail = this.clean = 0
     this.hot = this.warnAfter = 0
     this.damping = 1
-    this.speechLevel = 0
+    this.speechLevel = this.ambient = 0
     this.x = this.y = this.previous = 0
     this.dry.fill(0)
     this.output.fill(0)
     this.levels.fill(0)
+  }
+
+  rejectHum() {
+    let energy = 0
+    for (let i = 2 * FRAME; i < 3 * FRAME; i++) energy += this.dry[i] ** 2
+    this.humEnergy += energy
+    for (let j = 0; j < this.hum.length; j++) this.hum[j].observe(this.dry)
+    for (let j = 0; j < this.hum.length; j++) this.hum[j].filter(this.dry, energy)
+    if (++this.humFrames === 10) {
+      for (let j = 0; j < this.hum.length; j++) {
+        this.hum[j].detect(this.humEnergy, j < 2 || this.hum[j % 2].hold > 0)
+      }
+      this.humFrames = this.humEnergy = 0
+    }
   }
 
   // Compare the high-frequency energy of a burst against both sides. An
@@ -119,7 +250,7 @@ class VoiceGate extends AudioWorkletProcessor {
     return Math.max(e[j], e[j + 1]) > Math.max(0.012, 5 * before, 5 * after)
   }
 
-  // Balanced automatic gain only lifts confirmed quiet speech. Never
+  // Automatic gain only lifts confirmed quiet speech. Never
   // normalize a pause, click or the very first frame of a new talkspurt.
   // At 10 ms/frame, 1.006 is about 5 dB/s. Leave ordinary voices at unity.
   nextLevel(enabled, speech, loudest) {
@@ -140,7 +271,16 @@ class VoiceGate extends AudioWorkletProcessor {
   // Measure 2.5 ms sections. Even a very high neural speech probability
   // on one percussive sound is insufficient to open the microphone.
   frame(strong, bypass, leveling) {
+    this.rejectHum()
     const dry = this.dry
+    // Move the high-pass cutoff from ~69 Hz towards ~12 Hz only for
+    // clean speech. Keep rejecting DC even in a quiet room.
+    for (let i = 2 * FRAME; i < 3 * FRAME; i++) {
+      const x = dry[i]
+      this.y = x - this.x + (0.991 + 0.0075 * this.quiet) * this.y
+      this.x = x
+      dry[i] = this.y
+    }
     const levels = this.levels
     levels.copyWithin(0, 4)
     // A frame of history, the output frame and two frames of look-ahead.
@@ -183,7 +323,17 @@ class VoiceGate extends AudioWorkletProcessor {
     // In a noisy room, quieter background chatter should not keep reopening
     // the gate after a nearby speaker stops. Let the reference decay with time.
     this.speechLevel *= 0.997
-    const floor = strong ? Math.max(0.0007, Math.min(0.016, this.speechLevel * 0.09)) : 0.00045
+    // Gradually tighten strong mode over 400 ms of uninterrupted sound.
+    // Release within 40 ms of a quiet gap for the next soft callout.
+    if (strong) {
+      this.ambient = Math.max(0, Math.min(1, this.ambient + (rms > 0.0012 ? 0.025 : -0.25)))
+      // After a real pause, release the loudness reference as well. A
+      // whisper after a shout must not be treated as distant chatter.
+      if (!this.ambient) this.speechLevel *= 0.96
+    }
+    const floor = strong
+      ? Math.max(0.0007, Math.min(0.016, this.speechLevel * (0.09 + 0.18 * this.ambient)))
+      : 0.00045
     const threshold = Math.max(floor, loudest * 0.2)
     let sustained = 0
     for (let j = 0; j < levels.length; j++) if (levels[j] > threshold) sustained++
@@ -212,17 +362,17 @@ class VoiceGate extends AudioWorkletProcessor {
     let residual = 0
     if (!strong) for (let i = 0; i < FRAME; i++) residual += (dry[i] - this.pcm[i] / SCALE) ** 2
     const clarity = Math.max(0, 1 - (7 * residual) / (energy + 1e-8))
+    // Both gain profiles need an estimate of room noise during pauses.
+    if (!speech && !impulse && !decay) {
+      this.noiseFloor += (rms - this.noiseFloor) * (rms < this.noiseFloor ? 0.25 : 0.045)
+    }
     if (!strong) {
-      // Estimate the noise floor in pauses only. Restore low harmonics
-      // and more original detail when the room and the model agree.
-      if (!speech && !impulse && !decay) {
-        this.noiseFloor += (rms - this.noiseFloor) * (rms < this.noiseFloor ? 0.25 : 0.045)
-      }
+      // Restore low harmonics and detail only in balanced mode.
       const quiet = 1 / (1 + (this.noiseFloor / 0.0012) ** 2)
       const trust = speech ? quiet * Math.min(1, 1.55 * clarity) : 0
       this.quiet += (trust - this.quiet) * (speech ? 0.4 : 0.15)
     }
-    const levelStep = (this.nextLevel(leveling && !strong, speech, loudest) - this.level) / FRAME
+    const levelStep = (this.nextLevel(leveling, speech, loudest) - this.level) / FRAME
     const target = speech ? 1 : 0
     const end = this.detail + (target - this.detail) * (speech ? 0.5 : 0.12)
     const step = (end - this.detail) / FRAME
@@ -231,15 +381,33 @@ class VoiceGate extends AudioWorkletProcessor {
     // A fading consonant can look like a decaying switch. Preserve it during
     // active speech and duck a sharp click only near its peak.
     const talking = this.detail > 0.28
-    const transient = impulse || (decay && !talking)
-    // When suppression is already strong, avoid filtering the same
-    // consonant twice. Still reduce strikes while speech is absent.
+    // In push-to-talk, the gate stays open even for an isolated strike.
+    const isolatedClick = bypass && clicks && !speech && this.detail < 0.01
+    const transient = impulse || (decay && !talking) || isolatedClick
+    // A key strike can coincide with an open mic. Keep the lower voice
+    // intact while reducing treble for the duration of the burst.
     const suppression = strong ? 1 : Math.min(1, this.noiseFloor / 0.01)
-    const minTreble = 0.05 + 0.75 * this.detail * suppression
+    const minTreble = 0.025 + 0.105 * this.detail * suppression
     const clickGain = strong ? 0.045 : 0.12
     const start = talking ? Math.max(0, peakAt - 24) : 0
     const stop = talking ? peakAt + 48 : FRAME
     const fall = (1 - clickGain) / Math.min(24, peakAt + 1)
+    // Split the signal into bands only around a detected strike. Apply
+    // the low-pass in both directions to keep the bass phase aligned.
+    // Reuse the model buffer after mixing. No extra frame of latency.
+    for (let i = 0; i < FRAME; i++) {
+      this.clean += cleanStep
+      const mix = strong ? 0 : 0.08 + this.clean
+      this.output[i] = ((1 - mix) * this.pcm[i]) / SCALE + mix * dry[i]
+    }
+    const split = clicks || this.clickHold || this.treble < 1
+    if (split) {
+      let tail = this.output[FRAME - 1]
+      for (let i = FRAME - 1; i >= 0; i--) {
+        tail += 0.11 * (this.output[i] - tail)
+        this.pcm[i] = tail
+      }
+    }
     for (let i = 0; i < FRAME; i++) {
       this.gain = Math.min(1, Math.max(0, this.gain + (open ? 1 / 96 : -1 / 720)))
       this.damping =
@@ -247,16 +415,20 @@ class VoiceGate extends AudioWorkletProcessor {
           ? Math.max(clickGain, this.damping - fall)
           : Math.min(1, this.damping + 1 / 96)
       this.detail += step
-      this.clean += cleanStep
-      const mix = strong ? 0 : 0.08 + this.clean
-      const sample = ((1 - mix) * this.pcm[i]) / SCALE + mix * dry[i]
+      const sample = this.output[i]
       // For a resonant key strike, briefly attenuate the upper band
       // while preserving the low voice underneath. No extra buffering.
-      if (i % 120 === 0 && clicks & (1 << (i / 120))) this.clickHold = FRAME
+      if (i % 120 === 0 && clicks & (1 << (i / 120))) {
+        const k = 4 + i / 120
+        this.clickHold = Math.max(
+          this.clickHold,
+          talking && edges[k + 2] < 0.2 * Math.max(edges[k], edges[k + 1]) ? 240 : FRAME,
+        )
+      }
       if (this.clickHold) this.clickHold--
       const treble = this.clickHold ? minTreble : 1
       this.treble += Math.min(1 / 168, Math.max(-1 / 36, treble - this.treble))
-      this.low += 0.058 * (sample - this.low)
+      this.low += 0.11 * ((split ? this.pcm[i] : sample) - this.low)
       this.level += levelStep
       const filtered = sample * this.treble + this.low * (1 - this.treble)
       this.output[i] = filtered * this.gain * this.damping * this.level
@@ -278,7 +450,7 @@ class VoiceGate extends AudioWorkletProcessor {
     }
   }
 
-  process(inputs, outputs, parameters) {
+  render(inputs, outputs, parameters) {
     const input = inputs[0][0]
     const output = outputs[0][0]
     const route = input ? parameters.route[0] : 0
@@ -318,13 +490,9 @@ class VoiceGate extends AudioWorkletProcessor {
     }
 
     // AudioWorklet render quanta need not divide 480. All frame storage is
-    // reused. Move the high-pass cutoff from ~69 Hz towards ~12 Hz only
-    // for clean speech. Keep rejecting DC even in a quiet room.
+    // reused, including the frequency estimation and cancellation state.
     for (let i = 0; i < output.length; i++) {
-      const x = input[i]
-      this.y = x - this.x + (0.991 + 0.0075 * this.quiet) * this.y
-      this.x = x
-      this.dry[2 * FRAME + this.pos] = this.y
+      this.dry[2 * FRAME + this.pos] = input[i]
       output[i] = this.output[this.pos]
       if (++this.pos === FRAME) {
         this.frame(mode === 2, bypass, parameters.leveling[0])

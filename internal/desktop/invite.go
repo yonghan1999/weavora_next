@@ -15,7 +15,8 @@ const (
 )
 
 var (
-	inviteCode  = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+	inviteCode  = regexp.MustCompile(`^([A-Za-z0-9_-]{22}|room=[a-f0-9]{32})$`)
+	domainTLD   = regexp.MustCompile(`^[A-Za-z]+$`)
 	domainLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
 
@@ -26,7 +27,7 @@ func LaunchInvite(args []string) (string, error) {
 		return "", nil
 	}
 	if len(args) != 2 || inviteLink(args[1]) == "" {
-		return "", errors.New("邀请链接格式无效，请向房主索取新的链接。")
+		return "", errors.New(Text("邀请链接格式无效，请向房主索取新的链接。", "This invite link is invalid. Ask the host for a new one."))
 	}
 	return args[1], nil
 }
@@ -56,22 +57,75 @@ func inviteLink(raw string) string {
 			return ""
 		}
 	}
-	host := u.Hostname()
-	if strings.HasPrefix(u.Host, "[") {
-		if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() || ip.Zone() != "" {
+	if !publicInviteHost(u.Hostname(), strings.HasPrefix(u.Host, "[")) {
+		return ""
+	}
+	if strings.HasPrefix(code, "room=") {
+		// Permanent links must round-trip through the web client's canonical
+		// origin check before they reach the signed-in room interface.
+		if u.Host != strings.ToLower(u.Host) || u.Port() == "443" || strings.HasPrefix(u.Port(), "0") {
 			return ""
-		}
-	} else {
-		if len(host) > 253 {
-			return ""
-		}
-		for _, label := range strings.Split(host, ".") {
-			if !domainLabel.MatchString(label) {
-				return ""
-			}
 		}
 	}
 	return origin + "/#" + code
+}
+
+// Match the client's publicNode policy without DNS lookups. The browser
+// already canonicalizes the origin when constructing a protocol activation.
+var excludedInviteNets = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.175.48.0/24"),
+	netip.MustParsePrefix("192.31.196.0/24"),
+	netip.MustParsePrefix("192.52.193.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2620:4f:8000::/48"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func publicInviteHost(host string, bracketed bool) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is6() != bracketed || ip.String() != host || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return false
+		}
+		if ip.Is6() && ip.As16()[0]>>5 != 1 {
+			return false
+		}
+		for _, block := range excludedInviteNets {
+			if block.Contains(ip) {
+				return false
+			}
+		}
+		return true
+	}
+	if bracketed || len(host) > 253 {
+		return false
+	}
+	host = strings.ToLower(host)
+	for _, suffix := range []string{".localhost", ".local", ".lan", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 || !domainTLD.MatchString(labels[len(labels)-1]) {
+		return false
+	}
+	for _, label := range labels {
+		if !domainLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }
 
 // ListenInvites queues a cold start before the WebView is ready. After mounting

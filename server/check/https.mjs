@@ -16,7 +16,13 @@ const [rust, caddy] = process.argv.slice(2)
 if (!rust || !caddy) throw Error('Run npm run build, then node server/check/https.mjs <rust binary> <caddy>')
 const home = mkdtempSync(join(tmpdir(), 'weavora-tls-'))
 const env = {
-  ...process.env,
+  // Exercise the normal public path with no outbound mail server. Never
+  // inherit a real delivery account or the simulated mailbox switch.
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith('WEAVORA_') && name !== 'CREDENTIALS_DIRECTORY',
+    ),
+  ),
   HOME: home,
   XDG_CONFIG_HOME: join(home, '.config'),
   XDG_DATA_HOME: join(home, '.local', 'share'),
@@ -25,6 +31,7 @@ const env = {
 const domain = 'join.weavora.test'
 const official = 'wss://api.weavora.nullptr.work/ws'
 const alias = 'ws://101.42.1.164/ws'
+const reserved = new Set()
 const center = '127.0.0.1:' + (await port())
 const securePort = await port()
 const management = '127.0.0.1:' + securePort
@@ -55,10 +62,44 @@ async function stop(child) {
 async function port() {
   const server = createServer().listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const port = server.address().port
+  const available = server.address().port
   server.close()
-  return port
+  if (reserved.has(available)) return port()
+  reserved.add(available)
+  return available
 }
+
+// Starting Chromium is not a guarantee that Caddy has bound the HTTPS
+// listeners or that its upstreams are ready. Check each verified route.
+async function waitForProxy(url) {
+  const ca = readFileSync(join(home, 'ca.crt'))
+  await expect
+    .poll(
+      () =>
+        new Promise((resolve) => {
+          const req = request(
+            url + '/healthz',
+            {
+              ca,
+              lookup: (_host, options, done) => {
+                if (options.all) done(null, [{ address: '127.0.0.1', family: 4 }])
+                else done(null, '127.0.0.1', 4)
+              },
+            },
+            (res) => {
+              res.resume()
+              resolve(res.statusCode)
+            },
+          )
+          req.on('error', (err) => resolve(err.code || err.message))
+          req.setTimeout(1200, () => req.destroy(Error('Health check timed out')))
+          req.end()
+        }),
+      { timeout: 12000, message: 'Expected Caddy and the signal service at ' + url },
+    )
+    .toBe(204)
+}
+
 function provisionTLS() {
   run(
     'openssl',
@@ -222,7 +263,7 @@ const frames = []
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 let browser, app
 async function client(name, server, dual, invite, signalMode, preferredCenter) {
-  const p = await browser.newPage()
+  const p = await browser.newPage({ locale: 'zh-CN' })
   const connections = []
   const transport = localCenters[preferredCenter ?? official]
   const directory = []
@@ -540,7 +581,8 @@ try {
     ].join('\n') + '\n',
   )
   const proxy = start(caddy, 'run', '--config', 'Caddyfile', '--adapter', 'caddyfile')
-  app = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } })
+  await Promise.all([waitForProxy(origin), waitForProxy('https://' + management)])
+  app = await preview({ preview: { host: '127.0.0.1', port: 38261, strictPort: true, open: false } })
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM,
     env,
@@ -556,16 +598,57 @@ try {
       '--autoplay-policy=no-user-gesture-required',
     ],
   })
-  const web = await browser.newPage()
+  const web = await browser.newPage({ locale: 'zh-CN' })
   await web.goto(origin + '/#broken')
   await expect(web.locator('#open')).toBeHidden()
-  for (const path of ['/', '/v1/register', '/v1/heartbeat']) {
+  for (const path of [
+    '/',
+    '/v1/register',
+    '/v1/heartbeat',
+    '/v1/account/code',
+    '/v1/rooms/list',
+    '/v1/social/list',
+  ]) {
     const res = await fetch('http://' + center + path, {
       method: path === '/' ? 'GET' : 'POST',
       redirect: 'error',
     })
     assert.equal(res.status, 404)
   }
+  // Real origin, preflight, certificates, proxy headers and response body.
+  // Keep account requests away from the WebSocket-only node.
+  const account = await browser.newPage({ locale: 'en-US' })
+  const trustedService = 'https://' + new URL(localCenters[official]).host
+  await account.addInitScript((service) => {
+    localStorage.weavora = JSON.stringify({ center: service.replace(/^https:/, 'wss:') + '/ws', stun: '' })
+  }, trustedService)
+  await account.goto(app.resolvedUrls.local[0])
+  await button(account, 'Sign in with email').click()
+  await account.getByLabel('Email address', { exact: true }).fill('loopback-mail@example.test')
+  const sent = account.waitForResponse(trustedService + '/v1/account/code')
+  await button(account, 'Send code').click()
+  assert.equal((await sent).status(), 503)
+  await expect(account.getByRole('dialog').getByRole('alert')).toContainText('send email')
+  const statuses = await account.evaluate(async (service) => {
+    const result = []
+    for (const path of ['account/me', 'rooms/list', 'social/list']) {
+      const response = await fetch(service + '/v1/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'b'.repeat(64) },
+        credentials: 'omit',
+        redirect: 'error',
+        body: '{}',
+      })
+      result.push([response.status, (await response.json()).error, response.headers.get('Cache-Control')])
+    }
+    return result
+  }, trustedService)
+  assert.deepEqual(
+    statuses,
+    Array.from({ length: 3 }, () => [401, 'unauthorized', 'no-store']),
+  )
+  await account.close()
+  console.log('PASS verified HTTPS mail-unavailable status and authenticated desktop CORS preflight')
   const a = await client('甲', 'wss://' + authority + '/ws', true, undefined, 'custom')
   await button(a.p, '创建房间').click()
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
@@ -643,6 +726,7 @@ try {
   await button(d.p, '改用手动邀请').click()
   await expect(d.p.getByPlaceholder('房主发来的邀请')).toHaveValue('')
   const recovered = serve()
+  await waitForProxy(origin)
   await button(a.p, '邀请队友').click()
   // Generating the manual offer resizes the dialog while the service
   // reconnects. Use the keyboard so the tab cannot move under the pointer.
@@ -707,6 +791,8 @@ try {
   for (const secret of [
     password,
     'incorrect-passphrase',
+    'loopback-mail@example.test',
+    'b'.repeat(64),
     fragment.slice(1),
     officialCode,
     ...transferred,

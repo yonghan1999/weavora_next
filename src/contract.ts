@@ -14,20 +14,28 @@ export interface Flags {
 export type IPFamily = 'IPv4' | 'IPv6'
 export interface Member extends Profile, Flags {
   id: string
+  accountId?: string
+  silenced?: boolean // host-enforced, independent of the member's own mute control
   ip: string
   status: 'connecting' | 'connected' | 'reconnecting'
   ping?: number // ms
   loss?: number // percent
   family?: IPFamily
-  path?: 'direct' | 'nat' | 'relay'
+  path?: 'direct' | 'nat' | 'relay' | 'turn'
+  jitter?: number // ms
   relayPing?: number // authenticated round trip through the current intermediary
   via?: string // member ID, only for an established relay path
+  viaSecond?: string
 }
 export interface Message extends Profile {
   id: string
   from: string // empty for system messages
+  // Local UI event. Player text and names never become translation keys.
+  notice?: { key: string; values?: Record<string, string> }
   time: number
   text: string
+  image?: string
+  recalled?: boolean
 }
 export type InviteStatus = 'off' | 'public' | 'private' | 'timeout' | 'unreachable' | 'no-mapping'
 export interface ConnectionIssue {
@@ -72,6 +80,15 @@ export interface RoomState {
   error: string
 }
 export interface Network {
+  turn?: () => Promise<RTCIceServer[]> // fetch a short-lived credential only on fallback
+  admission?: {
+    userId: string
+    hostId: string
+    invite: string // exact current entry from the center, empty on the session coordinator
+    muted?: boolean
+    proof: () => Promise<string>
+    verify: (deviceKey: string, proof: string) => Promise<{ userId: string; muted: boolean }>
+  }
   allowLocal?: boolean // explicit local mode, never inferred from STUN failures
   stun: string[]
   server: string // optional WS or WSS signal endpoint
@@ -86,6 +103,10 @@ export interface RoomEngine {
   readonly files: FileTransfers
   readonly screens: ScreenShare
   create(name: string, max: number, password?: string): void
+  setRoom(name: string, max: number): void
+  canShare(id: string): boolean
+  ensureSharing(id: string): Promise<void>
+  refreshEntry(invite: string): void
   join(invite: string, password?: string, guestFirst?: boolean): Promise<void>
   setVoiceQuality(quality: VoiceQuality): void
   setStun(urls: string[]): void // changes future connections without interrupting active peers
@@ -93,7 +114,10 @@ export interface RoomEngine {
   accept(input: string): Promise<void> // consume a manual reply, request or confirmation
   revoke(): void // host; renew all codes and invalidate pending invites
   kick(id: string): void
+  moderate(accountId: string, action: 'mute' | 'unmute' | 'kick'): void
   send(text: string): void
+  sendImage(file: File): Promise<void>
+  recall(id: string): void
   flags(change: Partial<Flags>): void
   profile(profile: Profile): void
   game(id: string, packet: Uint8Array): void // target member ID

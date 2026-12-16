@@ -146,9 +146,9 @@ test('bursts are shared, high load defers new pairs and congestion drops only un
     for (const id of 'CD') for (let n = 0; n < 100; n++) send('B', id, Kind.game, 1520)
     return ['C', 'D'].map((id) => frames.filter((f) => f === `B>${id} game 1520`).length)
   })
-  // Each pair has a 64 KiB burst, including the 23-byte header.
-  expect(burst).toEqual([42, 42])
-  await page.clock.fastForward(200)
+  // Two pairs share a 64 KiB game burst, including the 23-byte header.
+  expect(burst).toEqual([21, 21])
+  await page.clock.fastForward(100)
   const busy = await page.evaluate(() => {
     const { Kind, send, frames, relay } = window.switchTest
     relay.tick()
@@ -177,20 +177,51 @@ test('bursts are shared, high load defers new pairs and congestion drops only un
   })
 })
 
-test('the shared byte budget closes only the pair whose ordered frame would be lost', async ({ page }) => {
+test('a short image burst preserves ordered delivery for the last recipient and allows other pairs to continue', async ({
+  page,
+}) => {
   const result = await page.evaluate(() => {
     const { Kind, send, connect, frames, relay } = window.switchTest
     connect('B', 'C')
     connect('B', 'D')
     frames.length = 0
     for (const id of 'CCCD') send('B', id, Kind.control, 40_000)
+    send('B', 'D', Kind.control, 50)
     send('B', 'C', Kind.control)
     return { frames, load: relay.load }
   })
   expect(result).toEqual({
-    frames: [...Array(3).fill('B>C control 40000'), 'D>B stop 0', 'B>D stop 0', 'B>C control 32'],
-    load: 1,
+    frames: [...Array(3).fill('B>C control 40000'), 'B>C control 32'],
+    load: 2,
   })
+  await page.clock.runFor(250)
+  expect(await page.evaluate(() => window.switchTest.frames.slice(-2))).toEqual([
+    'B>D control 40000',
+    'B>D control 50',
+  ])
+})
+
+test('deep queues close just the flooded route and queued messages never outlive a departure', async ({
+  page,
+}) => {
+  const before = await page.evaluate(() => {
+    const { Kind, send, connect, frames, relay } = window.switchTest
+    connect('B', 'C')
+    connect('B', 'D')
+    connect('B', 'E')
+    frames.length = 0
+    for (const id of 'CCCDDDE') send('B', id, Kind.control, 40000)
+    const load = relay.load
+    relay.drop('E'.repeat(22))
+    return { load, active: relay.load, frames }
+  })
+  expect(before).toEqual({
+    load: 2,
+    active: 1,
+    frames: [...Array(3).fill('B>C control 40000'), 'D>B stop 0', 'B>D stop 0', 'E>B stop 0', 'B>E stop 0'],
+  })
+  await page.clock.runFor(3000)
+  expect(await page.evaluate(() => window.switchTest.frames)).toEqual(before.frames)
 })
 
 test('unanswered offers and active routes with a silent leg expire independently', async ({ page }) => {
@@ -278,4 +309,53 @@ test('four pairs sustain 56 kbit/s in both directions alongside the game budget'
     return ['voice', 'game'].map((kind) => frames.filter((f) => f.includes(kind)).length)
   })
   expect(counts).toEqual([12_000, 12_000])
+})
+
+test('local saturation prevents new forwarding even when a peer ignores the advertised limit', async ({
+  page,
+}) => {
+  const observed = await page.evaluate(() => {
+    const { relay, connect, send, frames, Kind } = window.switchTest
+    connect('B', 'C')
+    relay.setPressure([{ id: 'B'.repeat(22), pressure: 100 }])
+    frames.length = 0
+    send('B', 'D', Kind.offer)
+    send('C', 'B', Kind.voice)
+    send('C', 'B', Kind.control)
+    return { frames, load: relay.load }
+  })
+  expect(observed).toEqual({ frames: ['D>B stop 0', 'C>B voice 32', 'C>B control 32'], load: 1 })
+})
+
+test('simultaneous game bursts leave all four pairs room for speech and a maximum-size ordered message', async ({
+  page,
+}) => {
+  const observed = await page.evaluate(() => {
+    const { connect, gaming, send, Kind, frames, relay } = window.switchTest
+    const pairs = ['BC', 'DE', 'FG', 'BD']
+    for (const [a, b] of pairs) {
+      gaming.add(a)
+      gaming.add(b)
+      connect(a, b)
+    }
+    frames.length = 0
+    for (const [a, b] of pairs) {
+      for (let i = 0; i < 150; i++) send(a, b, Kind.game, 1520)
+    }
+    const games = pairs.map(([a, b]) => frames.filter((frame) => frame === a + '>' + b + ' game 1520').length)
+    for (let i = 0; i < 10; i++) {
+      for (const [a, b] of pairs) {
+        send(a, b, Kind.voice, 164)
+        send(b, a, Kind.voice, 164)
+      }
+    }
+    send('C', 'B', Kind.control, 40000)
+    return {
+      games,
+      voice: frames.filter((frame) => frame.includes('voice')).length,
+      ordered: frames.at(-1),
+      active: relay.load,
+    }
+  })
+  expect(observed).toEqual({ games: [10, 10, 10, 10], voice: 80, ordered: 'C>B control 40000', active: 4 })
 })

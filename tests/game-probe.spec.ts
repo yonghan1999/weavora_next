@@ -1,14 +1,18 @@
 import { expect, test, type Page } from '@playwright/test'
+import { audit } from './uiAudit'
 
 const token = 'a'.repeat(64)
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
 
 // Exercise real roster changes over WebRTC, with only the Windows APIs stubbed.
 // The Go probe tests exercise UDP sockets separately.
-async function desktop(page: Page, name: string) {
-  await page.addInitScript((name) => {
-    localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
-  }, name)
+async function desktop(page: Page, name: string, theme = 'iris') {
+  await page.addInitScript(
+    ({ name, theme }) => {
+      localStorage.setItem('weavora', JSON.stringify({ name, theme, lanMode: true, stun: '' }))
+    },
+    { name, theme },
+  )
   await page.route('**/desktop/**', (route) => route.fulfill({ status: 204 }))
   await page.route('**/lan/**', (route) =>
     route.fulfill({ json: { local: '', addresses: [], rooms: [], warning: '' } }),
@@ -23,14 +27,14 @@ test('only enabled peers can test game UDP; show measured loss and clear results
   const host = await browser.newPage()
   const guest = await browser.newPage()
   try {
-    await desktop(host, '晴朗')
+    await desktop(host, '晴朗', 'light')
     await desktop(guest, '雨滴')
     const requests: unknown[] = []
     await host.route('**/game/test', (route) => {
       const req = route.request()
       requests.push([req.method(), req.headers().authorization, req.postDataJSON()])
-      const first = requests.length === 1
-      return route.fulfill({ json: { sent: 10, received: first ? 9 : 0, averageMs: first ? 27.4 : 0 } })
+      const received = [9, 0, 1, 10][requests.length - 1] ?? 0
+      return route.fulfill({ json: { sent: 10, received, averageMs: received ? 27.4 : 0 } })
     })
     await click(host, '创建房间')
     await click(host, '创建并进入')
@@ -57,7 +61,11 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     await expect(host.getByText('测试联机')).toBeVisible()
     expect(requests).toEqual([])
     await click(host, '测试联机')
-    await expect(host.locator('.game-probe')).toContainText('测试通过 · 9/10 次回复')
+    const probe = host.locator('.game-probe')
+    await expect(probe).toContainText('部分收到 · 9/10 次回复')
+    await expect(probe).toContainText('暂停下载')
+    await audit(host, 'game-partial-zh')
+    await expect(probe.locator('.green')).toHaveCount(0)
     await expect(host.locator('.game-probe')).toContainText('27.4 ms')
     await expect(host.locator('.game-probe')).toContainText('丢包　10%')
     expect(requests).toEqual([
@@ -73,11 +81,90 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     await click(host, '重新测试')
     await expect(host.locator('.game-probe')).toContainText('没收到队友的回复')
     await expect(host.locator('.game-probe')).toContainText('丢包　100%')
+    // The host switches language without leaving the game or changing
+    // the remote player name. The probe still uses the same local API.
+    await host.evaluate(async () => {
+      const path = '/src/i18n.ts'
+      const { setLanguage }: typeof import('../src/i18n') = await import(path)
+      setLanguage('en')
+    })
+    await expect(probe).toContainText('No response')
+    await expect(probe).toContainText('Packet loss 100%')
+    await expect(probe).not.toContainText(/[\p{Script=Han}]/u)
+    await probe.getByRole('button').click()
+    await expect(probe).toContainText('Partial response · 1/10 replies')
+    await expect(probe).toContainText('pause downloads')
+    await expect(probe.locator('.green')).toHaveCount(0)
+    await expect(probe).not.toContainText(/[\p{Script=Han}]/u)
+    for (const [width, height] of [
+      [760, 520],
+      [960, 640],
+    ]) {
+      await host.setViewportSize({ width, height })
+      await expect(probe.getByRole('button', { name: 'Test again' })).toBeVisible()
+      if (width === 760) await audit(host, 'game-partial-en')
+      expect(await probe.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+    await probe.getByRole('button').click()
+    await expect(probe.locator('.green')).toContainText('Connected · 10/10 replies')
+    await expect(probe).not.toContainText('pause downloads')
+    await host.evaluate(async () => {
+      const path = '/src/i18n.ts'
+      const { setLanguage }: typeof import('../src/i18n') = await import(path)
+      setLanguage('zh-CN')
+    })
+    await expect(probe).toContainText('测试通过 · 10/10 次回复')
+    await audit(host, 'game-success-zh')
     await click(guest, '关闭联机')
     await expect(host.locator('.game-probe')).toHaveCount(0)
     await expect(host.getByText('游戏联机　未开启')).toBeVisible()
   } finally {
     await host.close()
     await guest.close()
+  }
+})
+
+test('game checks survive routine stats refreshes but never carry over to a different route', async ({
+  page,
+}) => {
+  await desktop(page, '晴朗')
+  await page.route('**/game/test', (route) =>
+    route.fulfill({ json: { sent: 10, received: 10, averageMs: 12 } }),
+  )
+  await page.evaluate(async () => {
+    const path = '/src/rtc.ts'
+    const { Room }: typeof import('../src/rtc') = await import(path)
+    const create = Room.prototype.create
+    Room.prototype.create = function (...args) {
+      create.apply(this, args)
+      const [me] = this.state.members
+      const peer = { ...me, id: 'peer', name: '山风', game: true, ip: '10.42.0.4' }
+      this.state = { ...this.state, members: [me, peer] }
+      // Direct stats can arrive after a probe starts. A move to a different
+      // relay is a new route even if the virtual game addresses stay the same.
+      window.addEventListener('direct-stats', () => this['edit']('peer', { path: 'nat', ping: 28 }))
+      window.addEventListener('via-team', () => this['edit']('peer', { path: 'relay', via: 'first' }))
+      window.addEventListener('via-peer', () => this['edit']('peer', { path: 'relay', via: 'other' }))
+      window.addEventListener('via-server', () => this['edit']('peer', { path: 'turn', via: undefined }))
+    }
+  })
+  await click(page, '创建房间')
+  await click(page, '创建并进入')
+  await click(page, '游戏联机')
+  await click(page, '授权并开启联机')
+  await expect(page.getByTitle('复制游戏地址')).toBeVisible()
+  await page.locator('.person').filter({ hasText: '山风' }).click()
+  const probe = page.locator('.game-probe')
+  await click(page, '测试联机')
+  await expect(probe).toContainText('测试通过')
+  await audit(page, 'game-direct-zh')
+  await page.evaluate(() => window.dispatchEvent(new Event('direct-stats')))
+  await expect(page.locator('.game-details')).toContainText('28 ms')
+  await expect(probe).toContainText('测试通过')
+  for (const route of ['via-team', 'via-peer', 'via-server']) {
+    await page.evaluate((name) => window.dispatchEvent(new Event(name)), route)
+    await expect(probe).toContainText('自动测试 10 次')
+    await click(page, '测试联机')
+    await expect(probe).toContainText('测试通过')
   }
 })

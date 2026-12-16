@@ -41,8 +41,9 @@ async function observe(player: Client, id: string) {
       async audio() {
         const stats = await link.pc.getStats()
         return (
-          [...stats.values()].find((r) => r.type === 'inbound-rtp' && r.kind === 'audio')?.packetsReceived ??
-          0
+          [...stats.values()].find(
+            (r) => r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === track.id,
+          )?.packetsReceived ?? 0
         )
       },
       state: () => ({

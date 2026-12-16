@@ -21,7 +21,7 @@ main {
   --line: #2b2d3c;
   --muted: #969aae;
   --tint: #aca2ff;
-  --accent: #7460ee;
+  --accent: #725ce6;
   --high: #8875ff;
   height: 100dvh;
   display: flex;
@@ -35,7 +35,7 @@ main.blue {
   --layer: #121e2a;
   --soft: #1b2a3b;
   --line: #25384c;
-  --accent: #267ac9;
+  --accent: #2374c1;
   --high: #328ee4;
   --tint: #82cfff;
 }
@@ -204,7 +204,7 @@ nav button:hover {
 }
 .btn.primary:hover:not(:disabled),
 .send:hover:not(:disabled) {
-  background: var(--high);
+  background: color-mix(in srgb, var(--accent) 87%, black);
 }
 .btn.danger,
 .off {
@@ -434,9 +434,15 @@ header .user {
   letter-spacing: 1.5px;
   margin: 8px 0 25px;
 }
-.glass {
-  border-color: #ffffff26;
-  background: #ffffff13;
+/* Keep the secondary action readable over the bright part of the landscape. */
+.hero .btn.glass {
+  color: white;
+  border-color: #ffffff40;
+  background: #212348c2;
+}
+.hero .btn.glass:hover:not(:disabled) {
+  color: white;
+  background: #363767;
 }
 .paste,
 .code,
@@ -547,9 +553,6 @@ dialog::backdrop {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 18px;
-}
-.dialogbar .icon {
-  margin-right: -6px;
 }
 .field {
   display: flex;
@@ -1263,7 +1266,8 @@ header .network {
   gap: 16px;
   margin-top: 14px;
 }
-.lobby-tools button {
+.lobby-tools > .row {
+  position: relative;
   gap: 14px;
   padding: 22px 20px;
   background: var(--layer);
@@ -1274,7 +1278,23 @@ header .network {
     border-color 0.15s,
     background 0.15s;
 }
-.lobby-tools button:hover:not(:disabled) {
+.lobby-tools button {
+  padding: 0;
+  font-weight: 600;
+  text-align: start;
+}
+/* The action has a short accessible name and a separate explanation.
+   Its click target still covers the entire card. */
+.lobby-tools button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+}
+.lobby-tools button:active:not(:disabled) {
+  transform: none;
+}
+.lobby-tools > .row:has(button:hover:enabled) {
   background: var(--soft);
   border-color: color-mix(in srgb, var(--tint) 45%, var(--line));
 }
@@ -1288,7 +1308,7 @@ header .network {
   color: var(--tint);
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
-.lobby-tools button:last-child .tool-icon {
+.lobby-tools > .row:last-child .tool-icon {
   color: #65d5bf;
 }
 .lobby-tools small {
@@ -1296,7 +1316,7 @@ header .network {
   margin-top: 5px;
   line-height: 1.6;
 }
-.lobby-tools button > svg {
+.lobby-tools > .row > svg {
   color: var(--muted);
 }
 .internet > p {
@@ -1335,7 +1355,7 @@ header .network {
   }
 }
 @media (max-width: 860px), (max-height: 600px) {
-  .lobby-tools button {
+  .lobby-tools > .row {
     padding: 16px 14px;
     gap: 10px;
   }
@@ -1424,7 +1444,7 @@ header .network {
   padding: 0 12px;
 }
 .invite-ticket .btn:hover {
-  background: var(--high);
+  background: color-mix(in srgb, var(--accent) 87%, black);
 }
 .invite-ticket small {
   color: #c3c6db;

@@ -1,0 +1,328 @@
+import { pathToFileURL } from 'node:url'
+import { expect, type Page } from '@playwright/test'
+import { audit } from './uiAudit'
+import { test } from './clubServer'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+test('switching language keeps a saved room, mic state and draft intact', async ({ club, page }) => {
+  await club.attach(page)
+  await page.goto('/')
+  await expect(page.getByPlaceholder('输入你的昵称')).toBeVisible()
+  await audit(page, 'welcome-zh')
+  await page.setViewportSize({ width: 760, height: 520 })
+  await page.locator('header select').selectOption('en')
+  await expect(page.getByRole('heading', { name: 'Welcome to Weavora' })).toBeVisible()
+  await audit(page, 'welcome-en')
+  await button(page, 'Sign in with email').click()
+  await audit(page, 'login-en')
+  await page.keyboard.press('Escape')
+  await page.locator('header select').selectOption('auto')
+  await club.login(page, 'taylor@example.test', 'Taylor')
+  await expect(page.locator('.club-empty')).toBeVisible()
+  await audit(page, 'lobby-zh')
+  await page.locator('header select').selectOption('en')
+  await audit(page, 'lobby-en')
+  await page.locator('.club-profile').click()
+  await expect(page.locator('.account-device')).toBeVisible()
+  await audit(page, 'account-en')
+  await page.keyboard.press('Escape')
+  await button(page, 'Create room').click()
+  await page.getByLabel('Room name').fill('Night Raiders')
+  await audit(page, 'create-en')
+  await button(page, 'Create and join').click()
+  await expect(page.locator('.roomname h2')).toHaveText('Night Raiders')
+  await audit(page, 'room-en')
+  await page.locator('.composer textarea').fill('Unsent')
+  await page.locator('header select').selectOption('zh-CN')
+  await expect(page.locator('.roomname h2')).toHaveText('Night Raiders')
+  await expect(page.locator('.composer textarea')).toHaveValue('Unsent')
+  await expect(page.getByTitle('打开麦克风')).toBeVisible()
+  await page.setViewportSize({ width: 1080, height: 680 })
+  await audit(page, 'room-zh')
+  await button(page, '组队指南').click()
+  await expect(page.getByRole('article')).toContainText('进入同一局游戏')
+  await expect(page.getByRole('article')).toContainText('10.20.30.2:54321')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.composer textarea')).toHaveValue('Unsent')
+  await expect(page.getByTitle('打开麦克风')).toBeVisible()
+  await button(page, '管理房间').click()
+  await expect(button(page, '房间设置')).toBeVisible()
+  await audit(page, 'manage-zh')
+  await page.keyboard.press('Escape')
+  await button(page, '离开房间').click()
+  await button(page, '确认离开').click()
+  await expect(page.locator('.club-item')).toBeVisible()
+  await audit(page, 'lobby-joined')
+})
+
+test('system English on first launch and manual Chinese choice survive reload', async ({ browser }) => {
+  const page = await browser.newPage({ locale: 'en-US' })
+  await page.goto('/')
+  await expect(page.getByPlaceholder('Enter your nickname')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await page.getByPlaceholder('Enter your nickname').fill('Player')
+  await button(page, 'Enter lobby').click()
+  await expect(button(page, 'Create room')).toBeVisible()
+  await audit(page, 'guest-lobby')
+  // The helper text describes the action. The entire tile is still clickable.
+  const tools = page.locator('.lobby-tools')
+  const sound = button(page, 'Voice settings')
+  await expect(sound).toHaveAccessibleDescription(/microphone|mic/i)
+  for (const tile of await tools.locator(':scope > .row').all()) {
+    expect(
+      await tile.evaluate((item) => {
+        const { left, top, width, height } = item.getBoundingClientRect()
+        const action = item.querySelector('button')
+        return [
+          [0.1, 0.5],
+          [0.5, 0.74],
+          [0.9, 0.5],
+        ].every(
+          ([x, y]) =>
+            document.elementFromPoint(left + width * x, top + height * y)?.closest('button') === action,
+        )
+      }),
+    ).toBe(true)
+  }
+  await page.locator('header select').selectOption('zh-CN')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+  await expect(button(page, '创建房间')).toBeVisible()
+  await page.close()
+})
+
+test('the light palette stays legible in the compact English lobby, dialogs, chat and voice controls', async ({
+  club,
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'weavora',
+      JSON.stringify({ theme: 'light', center: 'wss://join.example.org/ws', stun: '' }),
+    )
+  })
+  await club.attach(page)
+  await page.setViewportSize({ width: 760, height: 520 })
+  await page.goto('/')
+  await expect(button(page, '邮箱登录')).toBeVisible()
+  await audit(page, 'light-start')
+  await club.login(page, 'oak@example.test', 'TallOak')
+  await page.locator('header select').selectOption('en')
+  await expect(page.locator('main.light .club-empty')).toBeVisible()
+  await audit(page, 'light-lobby')
+  await button(page, 'Quick start').click()
+  const guide = page.getByRole('dialog', { name: 'Quick start' })
+  await guide.getByRole('button', { name: 'Watch in full screen' }).click()
+  await expect(guide.getByRole('article')).toContainText('1080p')
+  await audit(page, 'game-guide-light')
+  await page.keyboard.press('Escape')
+  await button(page, 'Friends').click()
+  await expect(page.locator('dialog')).toBeVisible()
+  await audit(page, 'light-friends')
+  await page.keyboard.press('Escape')
+  await page.getByTitle('Settings', { exact: true }).click()
+  await button(page, 'Voice').click()
+  await expect(button(page, 'Test mic')).toBeInViewport({ ratio: 1 })
+  await audit(page, 'light-voice')
+  await page.keyboard.press('Escape')
+  await button(page, 'Create room').click()
+  await page.getByLabel('Room name').fill('The Deepwoods')
+  await button(page, 'Create and join').click()
+  await expect(page.locator('.roomname h2')).toHaveText('The Deepwoods')
+  await page.locator('.composer textarea').fill('Ready for the next run?')
+  await page.locator('.composer textarea').press('Enter')
+  await expect(page.getByText('Ready for the next run?', { exact: true })).toBeVisible()
+  await audit(page, 'light-room')
+  await page.locator('header select').selectOption('zh-CN')
+  await button(page, '邀请队友').click()
+  await button(page, '生成邀请链接').click()
+  await expect(page.getByLabel('房间邀请链接')).toBeVisible()
+  await audit(page, 'light-invite')
+  await page.keyboard.press('Escape')
+  await button(page, '管理房间').click()
+  await button(page, '房间设置').click()
+  await audit(page, 'light-manage')
+})
+
+test('the offline player guide works in both languages with no external resources', async ({ page }) => {
+  const network: string[] = []
+  page.on('request', (req) => {
+    if (!req.url().startsWith('file:')) network.push(new URL(req.url()).protocol)
+  })
+  await page.setViewportSize({ width: 380, height: 690 })
+  await page.goto(pathToFileURL('QuickStart.html').href)
+  await expect(page.locator('main:visible h1')).toHaveText('和异地的队友玩同一局')
+  for (const [language, label] of [
+    ['en', 'English'],
+    ['zh', '简体中文'],
+  ]) {
+    await page.getByRole('link', { name: label }).click()
+    await expect(page.locator('main:visible')).toHaveId(language)
+    const details = page.locator('main:visible summary')
+    for (const item of await details.all()) await item.click()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.evaluate(() => scrollTo(0, 0))
+    await audit(page, 'guide-' + language)
+  }
+  expect(network).toEqual([])
+})
+
+test('keyboard sign-in can immediately correct an invalid email and a rejected code', async ({
+  club,
+  page,
+}) => {
+  await club.attach(page)
+  await page.setViewportSize({ width: 760, height: 520 })
+  await page.goto('/')
+  await page.locator('header select').selectOption('en')
+  await button(page, 'Sign in with email').press('Enter')
+  const address = page.getByLabel('Email address')
+  const otp = page.getByLabel('Email code')
+  const send = button(page, 'Send code')
+  await expect(address).toBeFocused()
+  await page.keyboard.type('a@b')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(send).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(address).toBeFocused()
+  await expect(page.getByRole('alert')).toContainText('Check your email address')
+  const email = 'retry@example.test'
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type(email)
+  await send.press('Enter')
+  const code = await club.code(email)
+  await expect(otp).toBeFocused()
+  await page.keyboard.type(code === '000000' ? '111111' : '000000')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('incorrect or expired')
+  await expect(otp).toBeFocused()
+  await expect(otp).toHaveAttribute('aria-invalid', 'true')
+  await audit(page, 'code-error-en')
+  await page.keyboard.type(code)
+  await expect(otp).toHaveValue(code)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.club-profile')).toBeVisible()
+})
+
+test('English distinguishes the saved room owner from the session host in a compact call', async ({
+  club,
+  page,
+  browser,
+}) => {
+  test.setTimeout(75000)
+  const peer = await browser.newPage({ locale: 'zh-CN', viewport: { width: 760, height: 520 } })
+  try {
+    await page.setViewportSize({ width: 760, height: 520 })
+    await Promise.all([
+      club.login(page, 'owner@example.test', 'EveningStar'),
+      club.login(peer, 'peer@example.test', 'Taylor'),
+    ])
+    for (const player of [page, peer]) await player.locator('header select').selectOption('en')
+    const name = 'The Forest'
+    await button(page, 'Create room').click()
+    await page.getByLabel('Room name').fill(name)
+    await button(page, 'Create and join').click()
+    await expect(page.locator('.person').getByLabel('Owner')).toBeVisible()
+    await button(page, 'Invite players').click()
+    await expect(button(page, 'Members')).toBeVisible()
+    await button(page, 'Create invite link').click()
+    const link = page.getByLabel('Room invite link')
+    await expect(link).toHaveValue(/^https:/)
+    const invite = await link.inputValue()
+    await page.keyboard.press('Escape')
+
+    await button(peer, 'Join room').click()
+    await peer.getByLabel('Room number or invite').fill(invite)
+    await button(peer, 'Request to join').click()
+    await expect(peer.getByText('Request sent', { exact: true })).toBeVisible()
+    await page.locator('.club-manage').click()
+    await button(page, 'Accept').click()
+    await expect(button(page, 'Accept')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await peer.locator('.club-item>.grow').filter({ hasText: name }).click({ timeout: 18000 })
+    await expect(peer.locator('.roomname h2')).toHaveText(name, { timeout: 18000 })
+    // A stale approval banner would sit over the audio controls for four seconds.
+    expect(await peer.locator('.toast').filter({ hasText: 'Request approved' }).count()).toBe(0)
+    await expect(page.locator('.person')).toHaveCount(2, { timeout: 18000 })
+    const joinNotice = page.locator('.messages .system')
+    await expect(joinNotice).toContainText('Taylor joined the room')
+    // A user's own words must never be interpreted as an application string.
+    await peer.locator('.composer textarea').fill('房间连接已恢复。')
+    await peer.locator('.composer textarea').press('Enter')
+    await expect(page.getByText('房间连接已恢复。', { exact: true })).toBeVisible()
+    await page.locator('header select').selectOption('zh-CN')
+    await expect(joinNotice).toContainText('Taylor 加入了房间')
+    await page.locator('header select').selectOption('en')
+    await expect(joinNotice).toContainText('Taylor joined the room')
+    await expect(page.getByText('房间连接已恢复。', { exact: true })).toBeVisible()
+
+    await button(page, 'Share screen').click()
+    await page.getByRole('checkbox', { name: 'Share system audio' }).check()
+    await button(page, 'Choose what to share').click()
+    await expect(button(peer, 'Watch')).toBeVisible({ timeout: 12000 })
+    await audit(page, 'sharing-audio-en')
+    await button(page, 'Stop sharing').click()
+    await button(page, 'Leave room').click()
+    await button(page, 'Confirm and leave').click()
+    await expect(peer.locator('.person')).toHaveCount(1, { timeout: 19000 })
+    await expect(peer.locator('.person').getByLabel('Owner')).toHaveCount(0)
+    await peer.locator('.person').click()
+    await expect(peer.getByRole('dialog')).toContainText('Member · Session host', { timeout: 12000 })
+    await peer.keyboard.press('Escape')
+    await button(peer, 'Room info').click()
+    const members = peer.locator('.club-person')
+    await expect(members.filter({ hasText: 'Taylor' })).toContainText('Member · Session host')
+    await expect(members.filter({ hasText: 'EveningStar' })).toContainText('Owner')
+    await audit(peer, 'session-host-en')
+  } finally {
+    await peer.close()
+  }
+})
+
+test('the in-app guide opens offline, keeps the form intact and follows the current language', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  await page.route('**/desktop/**', (route) => route.fulfill({ status: 204 }))
+  await page.goto('/#native=' + 'a'.repeat(64))
+  const input = page.getByPlaceholder('输入你的昵称')
+  await input.fill('青鸟')
+  const network: string[] = []
+  page.on('request', (req) => network.push(new URL(req.url()).pathname))
+  await page.context().setOffline(true)
+  for (const [lang, label] of [
+    ['zh-CN', '组队指南'],
+    ['en', 'Quick start'],
+  ]) {
+    await page.locator('header select').selectOption(lang)
+    const open = button(page, label)
+    await open.press('Enter')
+    const guide = page.getByRole('dialog', { name: label })
+    await expect(guide.getByRole('article')).toContainText(lang === 'en' ? 'Sign in' : '先选登录方式')
+    const topics = guide.locator('nav button')
+    await expect(topics).toHaveCount(10)
+    for (const item of await topics.all()) {
+      await item.click()
+      await expect(item).toHaveAttribute('aria-pressed', 'true')
+      await expect(guide.locator('article h3')).toHaveText((await item.innerText()).replace(/^\s*\d+\s*/, ''))
+      await expect(guide.locator('article p').first()).not.toBeEmpty()
+    }
+    await expect(guide.getByRole('article')).toContainText('ping')
+    if (lang === 'en') await expect(guide).not.toContainText(/[\p{Script=Han}]/u)
+    await audit(page, 'player-guide-' + lang)
+    await page.keyboard.press('Tab')
+    const article = guide.getByRole('article')
+    await expect(article).toBeFocused()
+    await page.keyboard.press('End')
+    await expect
+      .poll(() => article.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+      .toBeLessThan(2)
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
+    await expect(page.locator('.onboard input:not([type=file])').first()).toHaveValue('青鸟')
+  }
+  expect(network).toEqual([])
+})

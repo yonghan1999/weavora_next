@@ -1,6 +1,6 @@
-# 织界 1.2.3 公共信令节点管理
+# 织界 1.3.0 Alpha 交付候选 · 公共信令节点管理
 
-每台服务器都能独立提供信令。HTTPS 入口还可提供邀请页。只有运营公共目录和九位房间号的中心需要加上 `-registry`、`-public`。Alpha 客户端默认使用 `wss://api.weavora.nullptr.work/ws`。在高级网络设置中可改为其他中心。使用 TLS 时需要可信证书。
+每台服务器都能独立提供信令。HTTPS 入口还可提供邀请页。只有运营公共目录、九位房间号和[账号服务](ACCOUNTS.md)的中心需要加上 `-registry`、`-public`。Alpha 客户端默认使用 `wss://api.weavora.nullptr.work/ws`。在高级网络设置中可改为其他中心。使用 TLS 时需要可信证书。
 
 ## 启动一个中心
 

@@ -17,3 +17,11 @@ nodes.tmp
 admin.sock
 
 __pycache__/
+
+# Runtime account, mail and relay configuration (never pack in a source ZIP)
+accounts.env
+turn.env
+turnserver.conf
+accounts*.sqlite3
+accounts*.sqlite3-*
+test-mail.jsonl

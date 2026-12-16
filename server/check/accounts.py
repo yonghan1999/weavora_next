@@ -1,0 +1,321 @@
+"""Exercise central account HTTP routes with simulated local mail only."""
+import argparse
+import base64
+import hmac
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, closing
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import subprocess
+import tempfile
+from threading import Barrier
+import unittest
+
+ORIGIN = "http://127.0.0.1:38261"
+PROXY = {"X-Forwarded-For": "192.0.2.5", "X-Forwarded-Proto": "https"}
+
+
+class Accounts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "database"
+
+    @contextmanager
+    def server(self, *, center=True, test=False, config=None, turn=None):
+        args = [self.binary, "-listen", "127.0.0.1:0"]
+        if center:
+            args.extend(["-registry", self.state, "-public", "wss://api.weavora.test/ws"])
+        env = {k: v for k, v in os.environ.items() if not k.startswith("WEAVORA_")}
+        if test:
+            env["WEAVORA_ACCOUNT_TEST"] = "1"
+            if turn:
+                env["WEAVORA_TURN_URLS"], env["WEAVORA_TURN_SECRET"] = turn
+        else:
+            args.extend(["-trusted-proxy", "127.0.0.1"])
+        if config is not None:
+            file = self.root / "accounts.env"
+            file.write_text(config)
+            file.chmod(0o600)
+            env["WEAVORA_ACCOUNT_FILE"] = str(file)
+        with subprocess.Popen(args, cwd=self.root, env=env, stderr=subprocess.PIPE) as process:
+            try:
+                first = process.stderr.readline()
+                self.assertTrue(first.startswith(b"weavora-signald 127.0.0.1:"), "server startup failed")
+                self.port = int(first.split()[1].split(b":")[-1])
+                yield process
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+
+    def call(self, path, body=None, token=None, *, status=200, headers=None, method="POST"):
+        fields = {"Content-Type": "application/json", "Origin": ORIGIN}
+        if token:
+            fields["Authorization"] = "Bearer " + token
+        fields.update(headers or {})
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)) as conn:
+            conn.request(method, "/v1/" + path, json.dumps(body or {}), fields)
+            with conn.getresponse() as response:
+                self.assertIn(response.status, status if isinstance(status, tuple) else (status,), path)
+                if response.status == 404:
+                    return
+                if method == "OPTIONS":
+                    self.assertEqual(response.getheader("Access-Control-Allow-Origin"), fields["Origin"])
+                    self.assertIn("Authorization", response.getheader("Access-Control-Allow-Headers"))
+                    return
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                return json.load(response)
+
+    def login(self, address):
+        self.call("account/code", {"email": address, "purpose": "login"})
+        inbox = self.state / "test-mail.jsonl"
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o600)
+        message = json.loads(inbox.read_text().splitlines()[-1])
+        self.assertEqual(message["email"], address)
+        body = {"email": address, "code": message["code"], "device": "PC", "name": "游戏玩家"}
+        auth = self.call("account/login", body)
+        self.assertEqual(self.call("account/login", body, status=400)["error"], "invalid_code")
+        return auth
+
+    def test_restart_keeps_rooms_and_sessions_but_drops_active_leases(self):
+        with self.server(test=True):
+            self.call("account/code", headers={"Origin": "http://127.0.0.1:5173"}, method="OPTIONS", status=204)
+            self.call("account/code", headers=PROXY, status=403)
+            owner = self.login("owner@example.test")
+            guest = self.login("guest@example.test")
+            token = owner["token"]
+            self.call("account/profile", {"name": "游戏队长"}, token)
+            room = self.call("rooms/create", {"name": "临时测试"}, token)["room"]
+            body = {"roomId": room["id"]}
+            claim = self.call("rooms/claim", body, token)
+            self.assertTrue(claim["hosting"])
+            active = dict(body, epoch=claim["epoch"])
+            self.call("account/turn", active, guest["token"], status=403)
+            self.assertEqual(self.call("account/turn", active, token)["iceServers"], [])
+            self.call("social/list", token=token)
+        db = self.state / "accounts-test.sqlite3"
+        self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+        with closing(sqlite3.connect(db)) as conn:
+            tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master")]
+            self.assertIn("rooms", tables)
+            self.assertTrue({"live_rooms", "entry_proofs", "presence", "whispers"}.isdisjoint(tables))
+        data = db.read_bytes()
+        self.assertTrue(all(value.encode() not in data for value in [token, claim["lease"]]))
+        with self.server(test=True):
+            self.assertEqual(self.call("account/me", token=token)["user"]["name"], "游戏队长")
+            rooms = self.call("rooms/list", token=token)["rooms"]
+            self.assertEqual(rooms[0]["id"], room["id"])
+            self.assertFalse(rooms[0]["online"])
+            self.call("account/turn", active, token, status=400)
+            self.call("account/logout", token=token)
+            self.call("account/me", token=token, status=401)
+
+    def test_application_persists_and_withdrawal_cannot_race_an_approval(self):
+        with self.server(test=True):
+            owner = self.login("owner@example.test")["token"]
+            applicant = self.login("player@example.test")
+            player = applicant["token"]
+            target = applicant["user"]["id"]
+            outsider = self.login("outsider@example.test")["token"]
+            room = self.call("rooms/create", {"name": "申请测试"}, owner)["room"]
+            base = {"roomId": room["id"]}
+            invite = self.call("rooms/invite", base, owner)
+            self.call("rooms/join", invite, player)
+            listing = self.call("rooms/list", {}, player)
+            self.assertEqual(listing["rooms"], [])
+            request = listing["pending"][0]
+            self.assertEqual(set(request), {"id", "name", "requestedAt"})
+            self.assertEqual((request["id"], request["name"]), (room["id"], room["name"]))
+            old = dict(base, requestedAt=request["requestedAt"])
+            self.call("rooms/withdraw", old, status=401)
+            self.call("rooms/withdraw", base, player, status=400)
+            self.call("rooms/withdraw", dict(old, userId=target), outsider)
+            self.assertEqual(self.call("rooms/list", {"userId": target}, outsider)["pending"], [])
+        with self.server(test=True):
+            self.assertEqual(self.call("rooms/list", {}, player), listing)
+            self.call("rooms/withdraw", old, player)
+            self.call("rooms/withdraw", old, player)
+            self.assertEqual(self.call("rooms/get", base, owner)["pending"], [])
+            self.call("rooms/join", invite, player)
+            current = self.call("rooms/list", {}, player)["pending"][0]
+            self.assertGreater(current["requestedAt"], old["requestedAt"])
+            self.call("rooms/withdraw", old, player)
+            self.assertEqual(self.call("rooms/list", {}, player)["pending"], [current])
+
+            barrier = Barrier(2, timeout=3)
+
+            def decide(path, user, payload, status):
+                barrier.wait()
+                return self.call(path, payload, user, status=status)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                approval = pool.submit(decide, "rooms/approve", owner, dict(base, userId=target), (200, 403))
+                withdrawal = pool.submit(decide, "rooms/withdraw", player,
+                                         dict(base, requestedAt=current["requestedAt"]), 200)
+            won = approval.result().get("ok", False)
+            self.assertEqual(withdrawal.result().get("status") == "member", won)
+            result = self.call("rooms/list", {}, player)
+            self.assertEqual(result["pending"], [])
+            self.assertEqual([r["id"] for r in result["rooms"]], [room["id"]] if won else [])
+            details = self.call("rooms/get", base, owner)
+            self.assertEqual(details["pending"], [])
+            self.assertEqual(details["room"]["memberCount"], 2 if won else 1)
+
+    def test_host_logout_invalidates_the_entry_immediately_without_disbanding(self):
+        with self.server(test=True):
+            owner = self.login("owner@example.test")
+            guest = self.login("guest@example.test")
+            token = owner["token"]
+            room = self.call("rooms/create", {"name": "会话测试"}, token)["room"]
+            body = {"roomId": room["id"]}
+            invitation = self.call("rooms/invite", body, token)
+            self.call("rooms/join", invitation, guest["token"])
+            self.call("rooms/approve", dict(body, userId=guest["user"]["id"]), token)
+            host = self.call("rooms/claim", body, token)
+            entry = "wss://api.weavora.test/ws#" + "Y" * 22
+            self.call("rooms/publish", dict(body, invite=entry, lease=host["lease"]), token)
+            self.assertTrue(self.call("rooms/claim", body, guest["token"])["invite"] == entry)
+            self.call("account/logout", token=token)
+            next_host = self.call("rooms/claim", body, guest["token"])
+            self.assertTrue(next_host["hosting"])
+            self.assertGreater(next_host["epoch"], host["epoch"])
+            self.assertFalse(next_host.get("invite"))
+            self.assertEqual(self.call("rooms/get", body, guest["token"])["room"]["memberCount"], 2)
+
+    def test_turn_credentials_for_current_members_only(self):
+        url = "turn:relay.example.org:3478?transport=udp"
+        secret = secrets.token_hex(32)
+        with self.server(test=True, turn=(url, secret)):
+            owner = self.login("owner@example.test")
+            token = owner["token"]
+            room = self.call("rooms/create", {"name": "测试中转"}, token)["room"]
+            claim = self.call("rooms/claim", {"roomId": room["id"]}, token)
+            body = {"roomId": room["id"], "epoch": claim["epoch"]}
+            self.call("account/turn", body, status=401)
+            self.call("account/turn", body, self.login("guest@example.test")["token"], status=403)
+            result = self.call("account/turn", body, token)
+            server = result["iceServers"][0]
+            self.assertEqual(server["urls"], [url])
+            name = server["username"]
+            self.assertEqual(int(name.split(":")[0]) * 1000, result["expiresAt"])
+            self.assertFalse(any(value in name for value in [owner["user"]["id"], owner["user"]["email"]]))
+            expected = base64.b64encode(hmac.digest(secret.encode(), name.encode(), "sha1"))
+            self.assertTrue(hmac.compare_digest(server["credential"].encode(), expected))
+            self.assertTrue(secret not in json.dumps(result))
+
+    def test_tls_and_origin_policy_and_production_mail_disabled(self):
+        with self.server(config="WEAVORA_ACCOUNT_ORIGINS=https://web.example.org\n"):
+            self.call("account/me", status=403)
+            self.call("account/me", headers={**PROXY, "X-Forwarded-Proto": "http"}, status=403)
+            self.call("account/me", headers={**PROXY, "Origin": "https://bad.example.org"}, status=403)
+            self.call("account/me", headers={**PROXY, "Origin": "https://web.example.org"},
+                      method="OPTIONS", status=204)
+            self.call("account/me", headers=PROXY, status=401)
+            self.call("account/code", {"email": "example@weavora.test", "purpose": "login"},
+                      headers=PROXY, status=503)
+            self.call("account/login", {"email": "example@weavora.test", "code": "000000"},
+                      headers=PROXY, status=400)
+            self.assertEqual((self.state / "accounts.sqlite3").stat().st_mode & 0o777, 0o600)
+            self.assertFalse((self.state / "test-mail.jsonl").exists())
+
+    def test_publicly_readable_central_credentials_are_rejected(self):
+        file = self.root / "accounts.env"
+        canary = secrets.token_hex(32)
+        file.write_text(f"WEAVORA_TURN_SECRET={canary}\n")
+        file.chmod(0o644)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("WEAVORA_")}
+        env["WEAVORA_ACCOUNT_FILE"] = str(file)
+        result = subprocess.run(
+            [self.binary, "-listen", "127.0.0.1:0", "-registry", self.state,
+             "-public", "wss://api.weavora.test/ws", "-trusted-proxy", "127.0.0.1"],
+            cwd=self.root, env=env, capture_output=True, timeout=4,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(canary.encode() not in result.stdout + result.stderr)
+        self.assertFalse((self.state / "accounts.sqlite3").exists())
+
+    def test_starttls_refuses_an_unencrypted_smtp_server(self):
+        # No messages leave loopback. Refusing the TLS upgrade must stop both
+        # authentication and mail delivery, even if plaintext AUTH is advertised.
+        with socket.socket() as smtp, ThreadPoolExecutor(max_workers=1) as workers:
+            smtp.settimeout(4)
+            smtp.bind(("127.0.0.1", 0))
+            smtp.listen()
+            port = smtp.getsockname()[1]
+            config = f"""WEAVORA_SMTP_HOST=127.0.0.1
+WEAVORA_SMTP_PORT={port}
+WEAVORA_SMTP_TLS=starttls
+WEAVORA_SMTP_USER=sender@example.test
+WEAVORA_SMTP_PASSWORD=test-only
+WEAVORA_SMTP_FROM=sender@example.test
+"""
+            with self.server(config=config):
+                task = workers.submit(self.call, "account/code",
+                                      {"email": "recipient@example.test", "purpose": "login"},
+                                      status=503, headers=PROXY)
+                conn, _ = smtp.accept()
+                with conn, conn.makefile("rb") as wire:
+                    conn.settimeout(3)
+                    conn.sendall(b"220 Local test SMTP\r\n")
+                    self.assertTrue(wire.readline(2048).startswith(b"EHLO "))
+                    conn.sendall(b"250-test\r\n250 AUTH LOGIN PLAIN\r\n")
+                    command = wire.readline(2048).strip()
+                    self.assertIn(command, (b"", b"QUIT", b"STARTTLS"))
+                    if command:
+                        conn.sendall(b"454 TLS unavailable\r\n")
+                self.assertEqual(task.result()["error"], "mail_unavailable")
+                self.assertFalse((self.state / "test-mail.jsonl").exists())
+
+    def test_simultaneous_mail_requests_wait_for_smtp_without_exposing_provider_errors(self):
+        with socket.socket() as smtp, ThreadPoolExecutor(max_workers=12) as workers:
+            smtp.settimeout(4)
+            smtp.bind(("127.0.0.1", 0))
+            smtp.listen(16)
+            config = f"""WEAVORA_SMTP_HOST=127.0.0.1
+WEAVORA_SMTP_PORT={smtp.getsockname()[1]}
+WEAVORA_SMTP_TLS=starttls
+WEAVORA_SMTP_USER=sender@example.test
+WEAVORA_SMTP_PASSWORD=test-only
+WEAVORA_SMTP_FROM=sender@example.test
+"""
+            with self.server(config=config) as process:
+                tasks = [workers.submit(self.call, "account/code",
+                                        {"email": f"peer{i}@example.test", "purpose": "login"},
+                                        status=503, headers=PROXY) for i in range(12)]
+                # A single provider outage must not fill the API workers or
+                # cause all but the first four players to be rate-limited.
+                for _ in range(3):
+                    batch = [smtp.accept()[0] for _ in range(4)]
+                    self.call("account/me", headers=PROXY, status=401)
+                    for conn in batch:
+                        with conn:
+                            conn.sendall(b"421 peer@example.test diagnostic-secret\r\n")
+                for task in tasks:
+                    self.assertEqual(task.result(), {"error": "mail_unavailable"})
+                self.call("account/code", {"email": "peer0@example.test", "purpose": "login"},
+                          headers=PROXY, status=429)
+                process.terminate()
+                process.wait(timeout=3)
+                logs = process.stderr.read()
+                self.assertTrue(b"SMTP delivery failed" in logs)
+                self.assertFalse(any(value in logs for value in [b"test-only", b"@example.test",
+                                                               b"diagnostic-secret"]))
+
+    def test_ordinary_node_has_no_database_or_account_routes(self):
+        with self.server(center=False):
+            for path in ("account/code", "rooms/list", "social/list"):
+                self.call(path, headers=PROXY, status=404)
+            self.assertFalse(self.state.exists())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    Accounts.binary = parser.parse_args().binary.resolve()
+    unittest.main(argv=[__file__])

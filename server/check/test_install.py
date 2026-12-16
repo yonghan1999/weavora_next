@@ -56,7 +56,7 @@ class InstallTest(unittest.TestCase):
         data[:7] = b"\x7fELF\x02\x01\x01"
         data[18] = 62
         sums = []
-        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.2.3\n"),
+        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.3.0\n"),
                               ("register-node.sh", b"#!/bin/sh\nexit 0\n")]:
             sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
             (self.src / name).write_bytes(content)
@@ -97,9 +97,65 @@ class InstallTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "保留的数据"):
             m.preflight(m.config(), "other.example.org", "node")
 
+    def test_center_scopes_account_credentials_and_refreshes_old_systemd(self):
+        cfg = self.install()
+        file = m.ETC / "credentials" / "accounts.env"
+        self.assertEqual(file.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        secret = "not-a-real-password"
+        file.write_text(f"WEAVORA_SMTP_PASSWORD={secret}\n")
+        unit = m.UNITS / m.SIGNAL
+        original = unit.read_text()
+        self.assertIn("LoadCredential=accounts.env:" + str(file), original)
+        self.assertNotIn(secret, original)
+        old = "".join(line for line in original.splitlines(True)
+                      if not line.startswith(("LoadCredential", "Environment=")))
+        unit.write_text(old)
+        self.assertTrue(m.refresh_center(cfg))
+        self.assertEqual(unit.read_text(), original)
+        self.assertFalse(m.refresh_center(cfg))
+        self.assertNotIn(secret, (m.ETC / "install.json").read_text() + self.output.getvalue())
+        file.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "凭据"):
+            m.refresh_center(cfg)
+        file.unlink()
+        file.symlink_to(self.root / "file")
+        with self.assertRaisesRegex(RuntimeError, "凭据"):
+            m.refresh_center(cfg)
+
+    def test_center_docker_never_serializes_smtp_password_and_upgrades_managed_snippets(self):
+        m.install(m.OFFICIAL, "center", None, "amd64", self.src, nginx=True)
+        cfg = m.config()
+        credentials = m.ETC / "credentials" / "accounts.env"
+        credentials.write_text("WEAVORA_SMTP_PASSWORD=private-sentinel\n")
+        self.assertEqual(credentials.stat().st_mode & 0o777, 0o640)
+        compose = m.APP / "compose.yaml"
+        original = json.loads(compose.read_text())
+        signal = original["services"]["signal"]
+        self.assertEqual(signal["environment"], {"WEAVORA_ACCOUNT_FILE": "/weavora-accounts.env"})
+        self.assertTrue(any(isinstance(v, dict) and v["source"] == str(credentials) and v["read_only"]
+                            for v in signal["volumes"]))
+        conf = m.ETC / "nginx-wss.conf"
+        for prefix in ("/v1/account/", "/v1/rooms/", "/v1/social/"):
+            self.assertIn("location ^~ " + prefix, conf.read_text())
+            self.assertNotIn(prefix, (m.ETC / "nginx-ws.conf").read_text())
+        conf.write_text(m.containers.snippet(True, False, accounts=False))
+        del signal["environment"]
+        signal["volumes"].pop()
+        compose.write_text(json.dumps(original))
+        self.assertTrue(m.refresh_center(cfg))
+        self.assertIn("/v1/account/", conf.read_text())
+        self.assertIn("/weavora-accounts.env", compose.read_text())
+        self.assertNotIn("private-sentinel", compose.read_text() + self.output.getvalue())
+        conf.write_text("# keep my edits")
+        self.assertFalse(m.refresh_center(cfg))
+        self.assertEqual(conf.read_text(), "# keep my edits")
+
     def test_node_register_opt_in_and_reuse(self):
         cfg = self.install("node")
         self.assertNotIn("-registry", (m.UNITS / m.SIGNAL).read_text())
+        self.assertNotIn("Credential", (m.UNITS / m.SIGNAL).read_text())
+        self.assertFalse((m.ETC / "credentials").exists())
         self.assertNotIn("-public", (m.UNITS / m.SIGNAL).read_text())
         self.assertNotIn(m.HEART, self.system.call_args.args)
         self.assertIn("register-node.sh run", (m.UNITS / m.HEART).read_text())

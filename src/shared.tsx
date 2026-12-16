@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Camera, Check, Copy, Dices, Minus, Square, X } from 'lucide-react'
 import type { Profile } from './contract'
 import { native, post } from './platform'
@@ -7,6 +7,7 @@ import { voiceQuality } from './voiceQuality'
 import { defaultStun, internetEndpoint, parseServers } from './stun'
 import { OFFICIAL, permittedNode, publicNode, type SignalMode } from './directory'
 import { endpoint } from './rtcSignal'
+import { t } from './i18n'
 
 export const defaults = {
   ...audioDefaults,
@@ -18,6 +19,8 @@ export const defaults = {
   signalMode: 'auto' as SignalMode,
   center: OFFICIAL,
   server: '',
+  history: false,
+  alerts: true,
   tray: false,
   startup: false,
   hotkey: 'KeyV',
@@ -39,19 +42,19 @@ export const hotkeys = [
 
 export function validateCenter(value: string) {
   const center = endpoint(value.trim().replace(/^http/i, 'ws'))
-  if (!publicNode(center)) throw Error('中心服务器需要公网 IP 或域名，路径为 /ws')
+  if (!publicNode(center)) throw Error(t('中心服务器需要公网 IP 或域名，路径为 /ws'))
   return center
 }
 
 export function validateSignalServer({ lanMode, signalMode, server, center }: Settings) {
   if (lanMode || signalMode === 'auto' || signalMode === 'off') return ''
   if (signalMode === 'node') {
-    if (!permittedNode(center, server)) throw Error('请重新选择公共节点')
+    if (!permittedNode(center, server)) throw Error(t('请重新选择公共节点'))
     return server
   }
-  if (!server.trim()) throw Error('请填写自定义邀请地址，或改为自动选择')
+  if (!server.trim()) throw Error(t('请填写自定义邀请地址，或改为自动选择'))
   const url = endpoint(server.trim())
-  if (!internetEndpoint(url)) throw Error('请填写双方可达的公网邀请地址')
+  if (!internetEndpoint(url)) throw Error(t('请填写双方可达的公网邀请地址'))
   return url
 }
 
@@ -71,7 +74,7 @@ export function readSettings(): Settings {
   }
   settings.voiceQuality = voiceQuality(settings.voiceQuality)
   if (!hotkeys.includes(settings.hotkey)) settings.hotkey = defaults.hotkey
-  if (settings.theme !== 'blue') settings.theme = defaults.theme
+  if (!['blue', 'light'].includes(settings.theme)) settings.theme = defaults.theme
   if (!['auto', 'node', 'custom', 'off'].includes(settings.signalMode))
     settings.signalMode = defaults.signalMode
 
@@ -97,14 +100,16 @@ export function readSettings(): Settings {
   return settings
 }
 export function err(e: unknown) {
-  return e instanceof Error ? e.message : '操作失败，请重试'
+  return e instanceof Error ? e.message : t('操作失败，请重试')
 }
 export async function copy(text: string, notice: Notice) {
   try {
     await navigator.clipboard.writeText(text)
-    notice('已复制到剪贴板')
+    notice(t('已复制到剪贴板'))
+    return true
   } catch {
-    notice('无法访问剪贴板，请选中文本后按 Ctrl+C')
+    notice(t('无法访问剪贴板，请选中文本后按 Ctrl+C'))
+    return false
   }
 }
 export function CopyButton({ text, notice, label }: { text: string; notice: Notice; label?: string }) {
@@ -112,13 +117,12 @@ export function CopyButton({ text, notice, label }: { text: string; notice: Noti
   return (
     <button
       type="button"
-      title={label || '复制'}
+      title={label || t('复制')}
       className={label ? 'btn' : 'icon'}
       disabled={!text}
       onClick={() =>
-        copy(text, (m) => {
-          notice(m)
-          if (m.startsWith('已')) {
+        copy(text, notice).then((copied) => {
+          if (copied) {
             set(true)
             setTimeout(() => set(false), 1500)
           }
@@ -146,27 +150,28 @@ export function Title({
     <>
       <header
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target as HTMLElement).closest('button')) run('drag')
+          if (e.button === 0 && !(e.target as HTMLElement).closest('button, select, label, input, a'))
+            run('drag')
         }}
         onDoubleClick={(e) => {
-          if (!(e.target as HTMLElement).closest('button')) run('maximize')
+          if (!(e.target as HTMLElement).closest('button, select, label, input, a')) run('maximize')
         }}
       >
         <img src="/mark.svg" alt="" />
-        <strong>织界</strong>
+        <strong>{t('织界')}</strong>
         <span className="lite">Lite</span>
         <div className="grow" />
         {children}
         {native && (
           <>
             <i className="divider" />
-            <button title="最小化" onClick={() => run('minimize')}>
+            <button title={t('最小化')} onClick={() => run('minimize')}>
               <Minus />
             </button>
-            <button title="最大化或还原" onClick={() => run('maximize')}>
+            <button title={t('最大化或还原')} onClick={() => run('maximize')}>
               <Square size={14} />
             </button>
-            <button title="关闭" className="close" onClick={quit}>
+            <button title={t('关闭')} className="close" onClick={quit}>
               <X />
             </button>
           </>
@@ -197,7 +202,9 @@ export function Modal({
   wide?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  // Close while the dialog is still attached so the browser can restore
+  // keyboard focus to the control that opened it.
+  useLayoutEffect(() => {
     const el = ref.current!
     el.showModal()
     return () => el.close()
@@ -214,7 +221,7 @@ export function Modal({
     >
       <div className="dialogbar">
         <h2>{title}</h2>
-        <button type="button" className="icon" title="关闭弹窗" onClick={close}>
+        <button type="button" className="icon" title={t('关闭弹窗')} onClick={close}>
           <X />
         </button>
       </div>
@@ -228,7 +235,7 @@ export function Avatar({ user, size = 36 }: { user: Profile; size?: number }) {
   return (
     <span style={{ width: size, height: size, background: colors[i % colors.length] }} className="avatar">
       {/^data:image\/(jpeg|webp|png);base64,/.test(user.avatar) ? (
-        <img src={user.avatar} alt="头像" />
+        <img src={user.avatar} alt={t('头像')} />
       ) : (
         <svg viewBox="0 0 64 64" aria-hidden="true">
           <circle r="28" cx="18" cy="10" fill="#fff" opacity=".14" />
@@ -254,7 +261,17 @@ export function Avatar({ user, size = 36 }: { user: Profile; size?: number }) {
     </span>
   )
 }
-export function ProfileField({ value, patch, notice }: { value: Profile; patch: Patch; notice: Notice }) {
+export function ProfileField({
+  value,
+  patch,
+  notice,
+  maxLength = 32,
+}: {
+  value: Profile
+  patch: Patch
+  notice: Notice
+  maxLength?: number
+}) {
   async function pick(file?: File) {
     if (!file) return
     try {
@@ -269,13 +286,13 @@ export function ProfileField({ value, patch, notice }: { value: Profile; patch: 
       bitmap.close()
       patch({ avatar: canvas.toDataURL('image/webp', 0.82) })
     } catch {
-      notice('请选择 8 MB 以内的 PNG、JPG 或 WebP 图片')
+      notice(t('请选择 8 MB 以内的 PNG、JPG 或 WebP 图片'))
     }
   }
   return (
     <>
       <div className="row profile">
-        <label title="上传头像">
+        <label title={t('上传头像')}>
           <Avatar user={value} size={70} />
           <span>
             <Camera size={14} />
@@ -291,17 +308,22 @@ export function ProfileField({ value, patch, notice }: { value: Profile; patch: 
           />
         </label>
         {value.avatar && (
-          <button title="恢复默认头像" type="button" className="icon" onClick={() => patch({ avatar: '' })}>
+          <button
+            title={t('恢复默认头像')}
+            type="button"
+            className="icon"
+            onClick={() => patch({ avatar: '' })}
+          >
             <Dices />
           </button>
         )}
       </div>
       <label className="field">
-        昵称
+        {t('昵称')}
         <input
           autoFocus
-          placeholder="输入你的昵称"
-          maxLength={32}
+          placeholder={t('输入你的昵称')}
+          maxLength={maxLength}
           required
           value={value.name}
           onChange={(e) => patch({ name: e.target.value })}

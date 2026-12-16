@@ -1,4 +1,5 @@
 import modelUrl from '@micdrop/rnnoise/rnnoise.wasm?url'
+import { t } from './i18n'
 
 export interface AudioPrefs {
   input: string
@@ -80,6 +81,28 @@ interface Peer {
   disconnect: () => void
 }
 
+// Disconnect inputs first. Closing a context with an active worklet can
+// retain the entire graph in Chromium, even after its tracks have ended.
+function stopProcessor(node?: AudioWorkletNode) {
+  if (!node) return
+  node.onprocessorerror = null
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timeout)
+      node.port.onmessage = null
+      node.port.close()
+      node.disconnect()
+      resolve()
+    }
+    // A crashed processor or interrupted device may never render again.
+    const timeout = setTimeout(finish, 100)
+    node.port.onmessage = ({ data }) => {
+      if (data === 'stopped') finish()
+    }
+    node.port.postMessage('stop')
+  })
+}
+
 // One stable outbound track is shared by all peer connections. Muting, testing,
 // device changes and permission errors never require renegotiating the mesh.
 export class Voice {
@@ -95,6 +118,7 @@ export class Voice {
   private readonly uplink = this.ctx.createGain()
   private readonly peers = new Map<string, Peer>()
   private readonly volumes = new Map<string, number>()
+  private limiter?: AudioWorkletNode
   private gate?: AudioWorkletNode
   private gateSetup?: 'basic' | 'enhanced' | 'fallback'
   private prefs: AudioPrefs
@@ -150,6 +174,8 @@ export class Voice {
     const fallback = () => {
       if (this.closed) return
       this.mix.disconnect()
+      void stopProcessor(this.limiter)
+      this.limiter = undefined
       const compressor = this.ctx.createDynamicsCompressor()
       compressor.threshold.value = -6
       compressor.knee.value = 6
@@ -164,6 +190,7 @@ export class Voice {
         channelCountMode: 'explicit',
         outputChannelCount: [1],
       })
+      this.limiter = limiter
       limiter.onprocessorerror = fallback
       this.mix.connect(limiter).connect(this.master)
       return true
@@ -178,7 +205,7 @@ export class Voice {
     if (revision !== this.revision) return
     if (!available) {
       this.gateSetup = 'fallback'
-      this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
+      this.onError(t('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。'))
       return
     }
     // A raw microphone only needs the basic gate. Upgrade it on the first
@@ -187,7 +214,7 @@ export class Voice {
     if (revision !== this.revision) return
     this.gateSetup = module ? 'enhanced' : denoise ? 'fallback' : 'basic'
     if (!module && denoise) {
-      this.onError('增强降噪不可用，已切换到系统降噪。')
+      this.onError(t('增强降噪不可用，已切换到系统降噪。'))
       if (this.gate) return
     }
     try {
@@ -204,8 +231,8 @@ export class Voice {
         this.gateSetup = 'fallback'
         if (!enhanced || this.closed || !noiseMode(this.prefs)) return
         gate.parameters.get('leveling')?.setValueAtTime(0, this.ctx.currentTime)
-        this.onError('增强降噪不可用，已切换到系统降噪。')
-        if (this.input && !this.prefs.strongNoise) void this.syncInput(true)
+        this.onError(t('增强降噪不可用，已切换到系统降噪。'))
+        if (this.input && (!this.prefs.strongNoise || this.systemGain(this.prefs))) void this.syncInput(true)
       }
       gate.port.onmessage = ({ data }) => {
         if (this.gate !== gate) return
@@ -215,19 +242,19 @@ export class Voice {
       gate.onprocessorerror = () => {
         if (this.closed || this.gate !== gate) return
         this.input?.disconnect()
-        gate.disconnect()
+        void stopProcessor(gate)
         this.gate = undefined
         this.input?.connect(this.trim)
         fallback()
-        this.onError('语音处理已中断，已恢复基础麦克风输入。')
+        this.onError(t('语音处理已中断，已恢复基础麦克风输入。'))
       }
       gate.connect(this.trim)
-      this.gate?.disconnect()
+      void stopProcessor(this.gate)
       this.gate = gate
     } catch {
       this.gateSetup = 'fallback'
-      if (this.gate) this.onError('增强降噪不可用，已切换到系统降噪。')
-      else this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
+      if (this.gate) this.onError(t('增强降噪不可用，已切换到系统降噪。'))
+      else this.onError(t('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。'))
     }
   }
 
@@ -239,10 +266,10 @@ export class Voice {
     }
   }
 
-  // In balanced mode, level detected speech locally. Browser AGC would
-  // amplify the whole microphone signal before speech detection.
+  // Both denoisers use the local speech leveler. Browser AGC can boost
+  // the first words to clipping before the model even receives them.
   private localLeveling(p: AudioPrefs) {
-    return p.agc && noiseMode(p) === 1 && this.gateSetup === 'enhanced'
+    return p.agc && noiseMode(p) !== 0 && this.gateSetup === 'enhanced'
   }
 
   private systemGain(p: AudioPrefs) {
@@ -287,7 +314,10 @@ export class Voice {
     this.gate?.port.postMessage('reset')
     if (!this.input) return
     this.input.disconnect()
-    for (const t of this.input.mediaStream.getTracks()) t.stop()
+    for (const track of this.input.mediaStream.getTracks()) {
+      track.onmute = track.onunmute = track.onended = null
+      track.stop()
+    }
     this.input = undefined
     this.publishMute()
   }
@@ -317,7 +347,11 @@ export class Voice {
       if (revision !== this.revision) return
       const track = stream.getAudioTracks()[0]
       // Worklet initialization may have failed while permission was pending.
-      if (mode === 1 && this.gateSetup !== 'enhanced' && !audio.noiseSuppression) {
+      if (
+        mode !== 0 &&
+        this.gateSetup !== 'enhanced' &&
+        (!audio.noiseSuppression || audio.autoGainControl !== this.systemGain(this.prefs))
+      ) {
         await track
           .applyConstraints({
             ...audio,
@@ -325,7 +359,7 @@ export class Voice {
             autoGainControl: this.systemGain(this.prefs),
           })
           .catch(() => {
-            if (revision === this.revision) this.onError('无法应用系统语音处理，请检查麦克风设置。')
+            if (revision === this.revision) this.onError(t('无法应用系统语音处理，请检查麦克风设置。'))
           })
         if (revision !== this.revision) return
       }
@@ -345,11 +379,11 @@ export class Voice {
     } catch (error) {
       if (revision !== this.revision) return
       if (error instanceof DOMException && error.name === 'NotAllowedError') {
-        this.onError('未获得麦克风权限，请检查系统和应用的隐私设置。仍可收听和聊天。')
+        this.onError(t('未获得麦克风权限，请检查系统和应用的隐私设置。仍可收听和聊天。'))
       } else {
         this.missingDevice =
           error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)
-        this.onError('麦克风不可用，请检查设备或切换输入。仍可收听和聊天。')
+        this.onError(t('麦克风不可用，请检查设备或切换输入。仍可收听和聊天。'))
       }
     } finally {
       stream?.getTracks().forEach((t) => t.stop())
@@ -388,7 +422,7 @@ export class Voice {
         if (!this.closed) this.controls()
       } catch {
         if (!this.closed && this.prefs.output === output) {
-          this.onError('无法切换到所选扬声器，播放已暂停。请检查设备权限或选择系统默认输出。')
+          this.onError(t('无法切换到所选扬声器，播放已暂停。请检查设备权限或选择系统默认输出。'))
         }
       }
     })
@@ -398,7 +432,7 @@ export class Voice {
   private resume() {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {
-        if (!this.closed) this.onError('无法启动音频，请检查系统声音设置。')
+        if (!this.closed) this.onError(t('无法启动音频，请检查系统声音设置。'))
       })
     }
   }
@@ -463,7 +497,7 @@ export class Voice {
     playout.muted = true
     playout.srcObject = stream
     void playout.play().catch(() => {
-      if (playout.srcObject && !this.closed) this.onError('语音播放失败，请检查设备权限。')
+      if (playout.srcObject && !this.closed) this.onError(t('语音播放失败，请检查设备权限。'))
     })
     const source = this.ctx.createMediaStreamSource(stream)
     const gain = this.ctx.createGain()
@@ -510,6 +544,9 @@ export class Voice {
     for (const peer of this.peers.values()) peer.disconnect()
     this.peers.clear()
     this.track.stop()
-    void this.ctx.close()
+    this.mix.disconnect()
+    const retired = [stopProcessor(this.gate), stopProcessor(this.limiter)]
+    this.gate = this.limiter = undefined
+    void Promise.all(retired).then(() => this.ctx.close())
   }
 }

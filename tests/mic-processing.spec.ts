@@ -19,13 +19,20 @@ async function microphone(page: Page, prefs: Partial<AudioPrefs> = {}, deferDevi
       oscillator.start()
       const requests: MediaTrackConstraints[] = []
       const updates: MediaTrackConstraints[] = []
+      const captures: MediaStreamTrack[] = []
       // Observe the actual worklet control and inject runtime failures
       // without replacing its processing or reaching into Voice's graph.
       let gate: AudioWorkletNode
+      const processors: { node: AudioWorkletNode; name: string; stopped: boolean }[] = []
       window.AudioWorkletNode = class extends AudioWorkletNode {
         constructor(...args: ConstructorParameters<typeof AudioWorkletNode>) {
           super(...args)
           if (args[1] === 'voice-gate') gate = this
+          const processor = { node: this, name: args[1], stopped: false }
+          processors.push(processor)
+          this.port.addEventListener('message', ({ data }) => {
+            if (data === 'stopped') processor.stopped = true
+          })
         }
       }
       let release!: () => void
@@ -37,6 +44,7 @@ async function microphone(page: Page, prefs: Partial<AudioPrefs> = {}, deferDevi
         requests.push(constraints.audio)
         const input = ctx.createMediaStreamDestination()
         level.connect(input)
+        captures.push(input.stream.getAudioTracks()[0])
         if (deferDevice) {
           input.stream.getAudioTracks()[0].applyConstraints = async (settings) => {
             updates.push(settings ?? {})
@@ -62,6 +70,8 @@ async function microphone(page: Page, prefs: Partial<AudioPrefs> = {}, deferDevi
       return {
         voice,
         level,
+        captures,
+        processors,
         leveling: () => gate.parameters.get('leveling')?.value,
         failModel: () => gate.port.dispatchEvent(new MessageEvent('message', { data: 'fallback' })),
         // Chromium 158 routes "error" here, while 160 uses "processorerror".
@@ -88,6 +98,50 @@ async function microphone(page: Page, prefs: Partial<AudioPrefs> = {}, deferDevi
     { prefs, deferDevice },
   )
 }
+
+test('device changes, mute and leave release mic listeners and retire both audio processors', async ({
+  page,
+}) => {
+  const mic = await microphone(page, { rawVoice: true })
+  try {
+    const sample = await mic.evaluate(async ({ voice, track, captures, processors, warnings }) => {
+      const live = () => captures.filter((t) => t.readyState === 'live').length
+      const counts = [live()]
+      // The first switch replaces the basic gate with an RNNoise processor.
+      for (const change of [{ rawVoice: false }, { input: 'second' }, { muted: true }, { muted: false }]) {
+        await voice.configure(change)
+        counts.push(live())
+      }
+      voice.close()
+      return {
+        counts: [...counts, live()],
+        outgoing: track.readyState,
+        handlers: captures.filter((t) => t.onmute || t.onunmute || t.onended).length,
+        nodes: processors.map((p) => p.name).sort(),
+        warnings,
+      }
+    })
+    expect(sample).toEqual({
+      counts: [1, 1, 1, 0, 1, 0],
+      outgoing: 'ended',
+      handlers: 0,
+      nodes: ['voice-gate', 'voice-gate', 'voice-mix'],
+      warnings: [],
+    })
+    await expect
+      .poll(() =>
+        mic.evaluate(({ processors }) =>
+          processors.every(
+            ({ node, stopped }) =>
+              stopped && !node.onprocessorerror && !node.port.onmessage && node.context.state === 'closed',
+          ),
+        ),
+      )
+      .toBe(true)
+  } finally {
+    await mic.evaluate((m) => m.dispose())
+  }
+})
 
 test('balanced denoises once and changing mic profiles preserves the outgoing track', async ({ page }) => {
   const mic = await microphone(page, { agc: false })
@@ -117,7 +171,7 @@ test('balanced denoises once and changing mic profiles preserves the outgoing tr
   }
 })
 
-test('balanced adjusts gain locally without reopening the mic and never stacks gain controls', async ({
+test('balanced and strong adjust gain locally without reopening the mic and never stacks gain controls', async ({
   page,
 }) => {
   const mic = await microphone(page)
@@ -131,7 +185,11 @@ test('balanced adjusts gain locally without reopening the mic and never stacks g
     expect(await mic.evaluate(({ profiles }) => profiles())).toEqual([[false, true, false]])
 
     await mic.evaluate(({ voice }) => voice.configure({ strongNoise: true }))
+    await expect.poll(local).toBe(1)
+    await mic.evaluate(({ voice }) => voice.configure({ agc: false }))
     await expect.poll(local).toBe(0)
+    await mic.evaluate(({ voice }) => voice.configure({ agc: true }))
+    await expect.poll(local).toBe(1)
     await mic.evaluate(({ voice }) => voice.configure({ strongNoise: false }))
     await expect.poll(local).toBe(1)
     await mic.evaluate(({ voice }) => voice.configure({ rawVoice: true }))
@@ -140,7 +198,7 @@ test('balanced adjusts gain locally without reopening the mic and never stacks g
     await expect.poll(local).toBe(0)
     expect(await mic.evaluate(({ profiles }) => profiles())).toEqual([
       [false, true, false],
-      [true, true, true],
+      [true, true, false],
       [false, true, false],
       [false, true, false],
       [false, true, true],
@@ -153,29 +211,35 @@ test('balanced adjusts gain locally without reopening the mic and never stacks g
   }
 })
 
-for (const failure of ['failModel', 'failProcessor'] as const) {
-  test(`balanced restores system gain after a runtime error (${failure})`, async ({ page }) => {
-    const mic = await microphone(page)
-    try {
-      await expect.poll(() => mic.evaluate((m) => m.leveling())).toBe(1)
-      await mic.evaluate((m, failure) => m[failure](), failure)
-      await expect.poll(() => mic.evaluate(({ voice, track }) => voice.available && track.enabled)).toBe(true)
-      // Only a model failure keeps the gate connected and rendering.
-      if (failure === 'failModel') await expect.poll(() => mic.evaluate((m) => m.leveling())).toBe(0)
-      else
-        expect(await mic.evaluate(({ warnings }) => warnings)).toContainEqual(
-          expect.stringContaining('语音处理已中断'),
-        )
-      await mic.evaluate(({ voice }) => voice.configure({ agc: false }))
-      expect(await mic.evaluate(({ profiles }) => profiles())).toEqual([
-        [false, true, false],
-        [true, true, true],
-        [true, true, false],
-      ])
-    } finally {
-      await mic.evaluate((m) => m.dispose())
-    }
-  })
+for (const strongNoise of [false, true]) {
+  for (const failure of ['failModel', 'failProcessor'] as const) {
+    test(`${strongNoise ? 'strong' : 'balanced'} restores system gain after a runtime error (${failure})`, async ({
+      page,
+    }) => {
+      const mic = await microphone(page, { strongNoise })
+      try {
+        await expect.poll(() => mic.evaluate((m) => m.leveling())).toBe(1)
+        await mic.evaluate((m, failure) => m[failure](), failure)
+        await expect
+          .poll(() => mic.evaluate(({ voice, track }) => voice.available && track.enabled))
+          .toBe(true)
+        // Only a model failure keeps the gate connected and rendering.
+        if (failure === 'failModel') await expect.poll(() => mic.evaluate((m) => m.leveling())).toBe(0)
+        else
+          expect(await mic.evaluate(({ warnings }) => warnings)).toContainEqual(
+            expect.stringContaining('语音处理已中断'),
+          )
+        await mic.evaluate(({ voice }) => voice.configure({ agc: false }))
+        expect(await mic.evaluate(({ profiles }) => profiles())).toEqual([
+          [strongNoise, true, false],
+          [true, true, true],
+          [true, true, false],
+        ])
+      } finally {
+        await mic.evaluate((m) => m.dispose())
+      }
+    })
+  }
 }
 
 test('raw voice bypasses both denoisers and automatic gain, retaining echo and the previous profile', async ({
@@ -197,10 +261,10 @@ test('raw voice bypasses both denoisers and automatic gain, retaining echo and t
     })
     expect(result).toEqual({
       requests: [
-        [true, true, true],
+        [true, true, false],
         [false, true, false],
         [false, false, false],
-        [true, false, true],
+        [true, false, false],
       ],
       live: true,
       warnings: [],
@@ -323,37 +387,39 @@ test('when RNNoise fails, balanced requests browser suppression before opening t
   }
 })
 
-test('late worklet failure restores browser suppression and gain on the pending mic request', async ({
-  page,
-}) => {
-  // A valid, empty module compiles on the main thread, then fails to
-  // initialize inside the worklet while the permission dialog is open.
-  await page.route(/\.wasm$/, (route) =>
-    route.fulfill({
-      contentType: 'application/wasm',
-      body: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
-    }),
-  )
-  const mic = await microphone(page, {}, true)
-  try {
-    const result = await mic.evaluate(({ profiles, updates, track, warnings }) => ({
-      requests: profiles(),
-      updates,
-      live: track.enabled,
-      warnings,
-    }))
-    expect(result).toEqual({
-      requests: [[false, true, false]],
-      updates: [
-        expect.objectContaining({ noiseSuppression: true, echoCancellation: true, autoGainControl: true }),
-      ],
-      live: true,
-      warnings: [expect.stringContaining('系统降噪')],
-    })
-  } finally {
-    await mic.evaluate((m) => m.dispose())
-  }
-})
+for (const strongNoise of [false, true]) {
+  test(`late worklet failure restores system processing during permission request (${strongNoise ? 'strong' : 'balanced'})`, async ({
+    page,
+  }) => {
+    // A valid, empty module compiles on the main thread, then fails to
+    // initialize inside the worklet while the permission dialog is open.
+    await page.route(/\.wasm$/, (route) =>
+      route.fulfill({
+        contentType: 'application/wasm',
+        body: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+      }),
+    )
+    const mic = await microphone(page, { strongNoise }, true)
+    try {
+      const result = await mic.evaluate(({ profiles, updates, track, warnings }) => ({
+        requests: profiles(),
+        updates,
+        live: track.enabled,
+        warnings,
+      }))
+      expect(result).toEqual({
+        requests: [[strongNoise, true, false]],
+        updates: [
+          expect.objectContaining({ noiseSuppression: true, echoCancellation: true, autoGainControl: true }),
+        ],
+        live: true,
+        warnings: [expect.stringContaining('系统降噪')],
+      })
+    } finally {
+      await mic.evaluate((m) => m.dispose())
+    }
+  })
+}
 
 test('low mic volume scales the outgoing audio without closing activation, and zero immediately disables it', async ({
   page,

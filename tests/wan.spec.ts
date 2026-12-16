@@ -33,6 +33,7 @@ async function gateway(alias: string, { allowInbound = false, delayFirst = false
     allowInbound,
     blocked: 0,
     blockMappings: 0,
+    blockFrom: Infinity,
     firstCheck: 0,
     blockedUntil: 0,
     get opened() {
@@ -124,6 +125,7 @@ function route(from: NAT, to: NAT, dropAll = false) {
       if (
         dropAll ||
         to.mappings.indexOf(target) < to.blockMappings ||
+        to.mappings.indexOf(target) >= to.blockFrom ||
         performance.now() < from.blockedUntil ||
         (!target.opened && !to.allowInbound) ||
         !target.internal
@@ -317,6 +319,7 @@ async function peer(
                   ice: iceKey(signed.sdp),
                 })
                 if (noAnswers && signed.type === 'answer') return
+                if (fault === 'lost first answer' && signed.round === 1 && signed.type === 'answer') return
                 if (previous) await receive?.(previous)
                 previous = event
               }
@@ -371,7 +374,12 @@ async function peer(
         async received() {
           const stats = await activePC().getStats()
           const rows = [...stats.values()]
-          const audio = rows.find((row) => row.type === 'inbound-rtp' && row.kind === 'audio')
+          const mic = activePC()
+            .getTransceivers()
+            .find((t) => t.receiver.track.kind === 'audio')
+          const audio = rows.find(
+            (row) => row.type === 'inbound-rtp' && row.kind === 'audio' && row.mid === mic?.mid,
+          )
           const ip = rows.find((row) => row.type === 'data-channel' && row.label === 'ip')
           const bins = new Float32Array(spectrum.frequencyBinCount)
           spectrum.getFloatFrequencyData(bins)
@@ -794,6 +802,8 @@ for (const scenario of [
   'missing reverse answers',
   'initial answer failure',
   'round 2 gathering failure',
+  'late original path',
+  'lost first answer',
 ]) {
   test('automatic WAN signaling with ' + scenario, async ({ page, launchOptions, baseURL, signald }) => {
     test.setTimeout(65_000)
@@ -809,6 +819,7 @@ for (const scenario of [
     // those mappings. The guest must make a new offer with new credentials.
     a.blockMappings = blocked + (a6 ? 1 : 0)
     b.blockMappings = blocked
+    if (scenario === 'late original path') a.blockFrom = b.blockFrom = 1
     route(a, b)
     route(b, a)
     try {
@@ -848,7 +859,10 @@ for (const scenario of [
         }
         return
       }
-      await expect.poll(() => Math.min(a.blocked, b.blocked)).toBeGreaterThan(0)
+      // With a missing first answer the host can't start checks yet.
+      await expect
+        .poll(() => (scenario === 'lost first answer' ? a.blocked : Math.min(a.blocked, b.blocked)))
+        .toBeGreaterThan(0)
       if (scenario === 'cancel' || scenario === 'revoke' || scenario === 'deadline') {
         if (scenario === 'cancel') await guest.evaluate(({ room }) => room.leave())
         else if (scenario === 'revoke') await host.evaluate(({ room }) => room.revoke())
@@ -881,8 +895,16 @@ for (const scenario of [
       }
       for (let i = 0; i < blocked; i++) {
         const index = i + (a6 && i > 0 ? 1 : 0)
-        await expect.poll(() => a.mappings[index].opened && b.mappings[i].opened).toBe(true)
-        await other.clock.fastForward(12_100)
+        await expect
+          .poll(() => (scenario === 'lost first answer' || a.mappings[index].opened) && b.mappings[i].opened)
+          .toBe(true)
+        await other.clock.fastForward(scenario === 'late original path' ? 4600 : 12_100)
+        if (scenario === 'late original path') {
+          await expect.poll(() => a.mappings[1].opened && b.mappings[1].opened).toBe(true)
+          // Only the first pair can succeed. A sequential teardown would
+          // strand the room on a blocked second pair and time out.
+          a.blockMappings = b.blockMappings = 0
+        }
       }
       const connected = !['blocked', 'password'].includes(scenario)
       await expect

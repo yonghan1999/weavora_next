@@ -20,7 +20,8 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric x.y.z 
 const base = `WeavoraLite-${version}-Windows-x64`
 const app = 'release/app'
 const exe = `${app}/WeavoraLite.exe`
-const docs = ['LICENSE', 'README.md', 'CHANGELOG.md']
+const playerReadme = 'README.windows.md'
+const docs = ['LICENSE', 'QuickStart.html', 'README.md', 'CHANGELOG.md']
 const run = (cmd, args, env = process.env) => execFileSync(cmd, args, { stdio: 'inherit', env })
 const output = (cmd, args, env = process.env) => execFileSync(cmd, args, { encoding: 'utf8', env }).trim()
 
@@ -65,15 +66,32 @@ function archive(name, paths, directory = '') {
   for (const path of paths) {
     const file = join(directory, path)
     if (!lstatSync(file).isFile()) throw new Error(`Not a regular file: ${file}`)
-    files[path] = readFileSync(file)
+    // A Windows checkout has no useful Unix execute bits. Preserve the
+    // index modes so Linux can run the bundled installer and Zig wrapper.
+    const bytes = readFileSync(file)
+    files[path] = directory
+      ? bytes
+      : [bytes, { os: 3, attrs: (executable.has(path) ? 0o100755 : 0o100644) << 16 }]
   }
   writeFileSync(`release/${name}`, zipSync(files))
 }
 
 // Never include credentials, test recordings or other untracked files in the source ZIP.
-const sources = existsSync('.git') ? output('git', ['ls-files', '-z']).split('\0').filter(Boolean) : null
+const executable = new Set()
+const sources = existsSync('.git')
+  ? output('git', ['ls-files', '--stage', '-z'])
+      .split('\0')
+      .filter(Boolean)
+      .map((entry) => {
+        const match = /^(100644|100755) [0-9a-f]+ 0\t([^\0]+)$/.exec(entry)
+        if (!match) throw new Error('Cannot package non-regular or unmerged Git entries')
+        const [, mode, file] = match
+        if (mode === '100755') executable.add(file)
+        return file
+      })
+  : null
 if (sources) {
-  for (const file of [...docs, 'main.go', 'build/icon.ico', 'scripts/package.mjs']) {
+  for (const file of [...docs, playerReadme, 'main.go', 'build/icon.ico', 'scripts/package.mjs']) {
     if (!sources.includes(file)) throw new Error(`Missing tracked file: ${file}`)
   }
 } else {
@@ -123,7 +141,23 @@ if (windows) {
     env,
   )
 }
-for (const file of docs) copyFileSync(file, join(app, file))
+// The full developer README and linked operator manuals live in the source ZIP.
+// Keep the client self-contained, including the links in historical notes.
+for (const file of ['LICENSE', 'QuickStart.html']) copyFileSync(file, join(app, file))
+copyFileSync(playerReadme, join(app, 'README.md'))
+const notes = readFileSync('CHANGELOG.md', 'utf8').replace(
+  /\[([^\]]+)\]\(((?:server|docs)\/[^)#\s]+)(?:#[^)]*)?\)/g,
+  '$1（`$2`）',
+)
+writeFileSync(join(app, 'CHANGELOG.md'), notes)
+for (const file of docs.filter((entry) => entry.endsWith('.md'))) {
+  const contents = readFileSync(join(app, file), 'utf8')
+  for (const [, href] of contents.matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (!/^(?:https?:|#)/.test(href) && !docs.includes(href.split('#')[0])) {
+      throw new Error(`Missing local link in Windows ${file}: ${href}`)
+    }
+  }
+}
 notices()
 
 const installer = `${base}-Setup.exe`

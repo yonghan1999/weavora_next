@@ -254,7 +254,7 @@ test('a player can see who relays a game and how many pairs they help', async ({
         relayPairs: 1,
         members: [
           me,
-          { ...me, id: 'host', name: '飞鸟' },
+          { ...me, id: 'host', name: '飞鸟', path: 'relay', via: 'via', relayPing: 74, loss: 2 },
           { ...me, id: 'via', name: '白露' },
           {
             ...me,
@@ -284,6 +284,11 @@ test('a player can see who relays a game and how many pairs they help', async ({
   await expect(details).toContainText('通过 白露 中转')
   await expect(details).toContainText('自动切回')
   await expect(details).not.toContainText(/P2P|IPv4|延迟|丢包|42 ms/)
+  await page.keyboard.press('Escape')
+  await page.locator('.person').filter({ hasText: '飞鸟' }).click()
+  await details.locator('summary').click()
+  await expect(details).toContainText('74 ms')
+  await expect(details).toContainText('2%')
 })
 
 test('join preview matches the actual microphone policy when the player normally speaks freely', async ({

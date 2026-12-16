@@ -128,7 +128,9 @@ def system(*args):
 
 def unit(host, role, heartbeat=False):
     start = f"{APP}/current/weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1"
-    if role == "center":
+    credentials = ""
+    if role == "center" and not heartbeat:
+        credentials = f"LoadCredential=accounts.env:{ETC}/credentials/accounts.env\nEnvironment=WEAVORA_ACCOUNT_FILE=%d/accounts.env\n"
         start += f" -registry {STATE} -public {endpoint(host)}"
     if heartbeat:
         start = f"{APP}/current/register-node.sh run {STATE}/registration"
@@ -142,7 +144,7 @@ Group=weavora
 StateDirectory=weavora
 StateDirectoryMode=0700
 UMask=0077
-ExecStart={start}
+{credentials}ExecStart={start}
 Restart={'on-abnormal' if heartbeat else 'on-failure'}
 RestartSec=3
 LimitNOFILE=4096
@@ -349,7 +351,7 @@ def build_id(directory, version):
 
 
 @contextlib.contextmanager
-def verified(arch, source, current="1.2.3"):
+def verified(arch, source, current="1.3.0"):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         version = staged_files(directory, arch, source)
@@ -424,6 +426,38 @@ def uninstall(cfg):
         print("已停用并删除托管程序。保留证书、审核和注册数据，重新注册前请先核对原申请。")
 
 
+def account_file(docker):
+    # /etc/weavora must remain traversable to read the public proxy settings.
+    # Only root can traverse this private subdirectory on the host. A single
+    # file is bind-mounted read-only for container group 65532.
+    directory = ETC / "credentials"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != os.geteuid()
+            or directory.stat().st_mode & 0o077):
+        raise RuntimeError("中心凭据目录必须由 root 私有，权限 0700")
+    path = directory / "accounts.env"
+    if not os.path.lexists(path):
+        write(path, """# Weavora central settings. Values are literal. Do not quote them.
+# WEAVORA_SMTP_HOST=smtp.example.org
+# WEAVORA_SMTP_PORT=465
+# WEAVORA_SMTP_TLS=tls
+# WEAVORA_SMTP_USER=mailer@example.org
+# WEAVORA_SMTP_PASSWORD=
+# WEAVORA_SMTP_FROM=mailer@example.org
+# WEAVORA_TURN_URLS=turn:relay.example.org:3478?transport=udp
+# WEAVORA_TURN_SECRET=
+# WEAVORA_ACCOUNT_ORIGINS=https://play.example.org
+""", 0o600)
+    info = path.lstat()
+    if (path.is_symlink() or not path.is_file() or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or info.st_mode & 0o037 or info.st_size > 16384):
+        raise RuntimeError("请核对中心凭据文件，须由 root 管理，不允许软链接或其他用户写入")
+    if docker and os.geteuid() == 0:
+        os.chown(path, 0, 65532)
+    path.chmod(0o640 if docker else 0o600)
+    return path
+
+
 def nginx_snippets(role):
     # Never replace an operator's edits or leave a server block with a
     # dangling include on uninstall. Identical files can be reused.
@@ -459,6 +493,7 @@ def deploy(cfg, email, arch, folder, build):
     snippets = nginx_snippets(role) if nginx else {}
     ETC.mkdir(mode=0o755, exist_ok=True)
     ETC.chmod(0o755)
+    credentials = account_file(docker) if role == "center" else None
     save(cfg)
     try:
         APP.mkdir()
@@ -473,7 +508,7 @@ def deploy(cfg, email, arch, folder, build):
                 # The mounted file must also work under Docker user remapping.
                 write(APP / "Caddyfile", containers.caddyfile(host, email))
             spec = containers.spec(APP, primary(cfg) if role == "center" else None,
-                                   nginx, cfg.get("alias"), project=cfg["project"])
+                                   nginx, cfg.get("alias"), project=cfg["project"], credentials=credentials)
             spec["name"] = cfg["project"]
             write(APP / "compose.yaml", json.dumps(spec, indent=2) + "\n", 0o600)
             containers.Stack(APP, cfg).start()
@@ -510,6 +545,8 @@ def deploy(cfg, email, arch, folder, build):
         uninstall(cfg)
         raise
     print(f"安装完成。信令地址 {primary(cfg)}，以后运行 sudo weavora 管理。")
+    if role == "center":
+        print(f"启用账号需 HTTPS 和 SMTP，请用 sudoedit {credentials} 配置，保存后运行 sudo weavora reload-accounts。")
     if nginx:
         print("在宿主机对应的 Nginx server 块内按需添加以下配置。HTTP 与 HTTPS 应使用不同的 server 块。")
         print(f"  include {ETC}/nginx-wss.conf;  # HTTPS，含邀请页")
@@ -573,6 +610,62 @@ def restore(cfg):
     save({k: v for k, v in cfg.items() if k != "pending"})
 
 
+def refresh_center(cfg):
+    """Add credential mounting to an older managed installation, retaining operator settings."""
+    if cfg["role"] != "center":
+        return False
+    docker = bool(cfg.get("project"))
+    path = account_file(docker)
+    changed = False
+    if docker:
+        compose = APP / "compose.yaml"
+        original = bundle.read_file(compose, 1 << 20)
+        spec = json.loads(original)
+        if spec.get("name") != cfg["project"]:
+            raise RuntimeError("Docker 项目与安装记录不符")
+        containers.attach_credentials(spec["services"]["signal"], path)
+        if spec != json.loads(original):
+            write(compose, json.dumps(spec, indent=2) + "\n", 0o600)
+            changed = True
+        if cfg.get("proxy") == "host-nginx":
+            conf = ETC / "nginx-wss.conf"
+            previous = containers.snippet(True, False, accounts=False)
+            current = containers.snippet(True, False)
+            existing = bundle.read_file(conf, 65536).decode() if os.path.lexists(conf) else ""
+            if existing in ("", previous):
+                write(conf, current)
+                print("已更新 HTTPS 片段，请在宿主机检查 nginx -t 并重载 Nginx。")
+            elif existing != current:
+                print("保留自定义 Nginx 片段，请手动添加中心 HTTPS 账号、房间、好友接口。")
+    else:
+        service = UNITS / SIGNAL
+        text = bundle.read_file(service, 65536).decode()
+        current = unit(cfg["host"], "center")
+        previous = "".join(line for line in current.splitlines(True)
+                           if not line.startswith(("LoadCredential=", "Environment=WEAVORA_ACCOUNT_FILE=")))
+        if text == previous:
+            write(service, current)
+            system("daemon-reload")
+            changed = True
+        elif text != current and "WEAVORA_ACCOUNT_FILE" not in text:
+            raise RuntimeError("保留自定义 systemd 配置，需先按 ACCOUNTS.md 配置 LoadCredential")
+    return changed
+
+
+def update(cfg, folder, build):
+    store(folder, build)
+    changed = refresh_center(cfg)
+    if changed and build == cfg["active"]:
+        restart(cfg)
+    else:
+        switch(cfg, build)
+    # Refresh the management command even when the old updater already
+    # installed the same executable. Read from the verified bootstrap only.
+    if HERE != APP:
+        for name in ("tls.py", "bundle.py", "manage.py", "containers.py"):
+            write(APP / name, (HERE / name).read_text())
+
+
 def switch(cfg, build):
     old = cfg["active"]
     check_build(old)
@@ -627,7 +720,7 @@ def status(cfg):
 
 def options():
     p = argparse.ArgumentParser(description="织界信令服务 · systemd 或 Docker Compose 部署和管理，省略命令进入菜单")
-    p.add_argument("action", nargs="?", choices=list(ACTIONS))
+    p.add_argument("action", nargs="?", choices=[*ACTIONS, "reload-accounts"])
     p.add_argument("--docker", action="store_true", help="通过本机 Docker Compose 安装中心或普通节点")
     p.add_argument("--nginx", action="store_true", help="通过 Docker Compose 安装，复用宿主机 Nginx")
     p.add_argument("--insecure", action="store_true", help="仅 --nginx，主入口使用明文 HTTP/WS")
@@ -688,7 +781,8 @@ def main():
     if source or action not in ("install-center", "install-node", "update"):
         os.environ.pop("GH_TOKEN", None)
     installing = action.startswith("install-")
-    print(f"织界 · {ACTIONS[action]} · Linux {arch}")
+    label = "重载中心配置" if action == "reload-accounts" else ACTIONS[action]
+    print(f"织界 1.3.0 Alpha 交付候选 · {label} · Linux {arch}")
     if installing:
         role = action.split("-")[1]
         default = OFFICIAL if role == "center" else ""
@@ -734,7 +828,7 @@ def main():
         print(f"将向中心 {center} 公开本节点地址、提交申请并启用持续心跳。")
     elif action == "uninstall":
         print("将停用托管服务并删除程序，保留证书、账号和注册数据。")
-    elif action in ("update", "rollback"):
+    elif action in ("update", "rollback", "reload-accounts"):
         print("切换服务会中断信令并使房间号失效，保留审核与注册记录。")
     if installing or action == "update":
         print("服务包来源", source or "GitHub Actions 最近成功的 main 构建")
@@ -789,8 +883,13 @@ def main():
             restore(cfg)
         elif action == "update":
             with verified(arch, source, cfg["active"]) as (folder, build):
-                store(folder, build)
-                switch(cfg, build)
+                update(cfg, folder, build)
+        elif action == "reload-accounts":
+            if cfg["role"] != "center":
+                raise RuntimeError("只有中心支持账号配置")
+            refresh_center(cfg)
+            restart(cfg)
+            print("中心已重启，请核对邮件投递和入房状态。")
         elif action == "rollback":
             if not cfg.get("previous"):
                 raise RuntimeError("没有可回滚的版本")

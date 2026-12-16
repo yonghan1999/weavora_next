@@ -8,7 +8,7 @@ const browser = await chromium.launch({
 })
 const errors = []
 async function connect(name, expectLaunch = false) {
-  const p = await browser.newPage({ viewport: { width: 960, height: 640 } })
+  const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 960, height: 640 } })
   p.setDefaultTimeout(6000)
   p.on('pageerror', (e) => errors.push(e.message))
   p.on('console', (e) => {
@@ -25,6 +25,14 @@ async function connect(name, expectLaunch = false) {
   })
   await p.goto(url)
   await p.getByPlaceholder('输入你的昵称').fill(name)
+  if (!expectLaunch) {
+    await p.getByTitle('组队指南').click()
+    const guide = p.getByRole('dialog', { name: '组队指南' })
+    await guide.getByRole('button', { name: '传大文件' }).click()
+    assert.match(await guide.getByRole('article').innerText(), /软件不设文件大小上限/)
+    await p.keyboard.press('Escape')
+    assert.equal(await p.getByPlaceholder('输入你的昵称').inputValue(), name)
+  }
   await p.getByRole('button', { name: '进入大厅' }).click()
   await p.getByRole('heading', { name: '在线联机', exact: true }).waitFor()
   // The first WebView receives the queued protocol launch through the real
@@ -39,6 +47,29 @@ async function connect(name, expectLaunch = false) {
   await p.getByTitle('网络设置').click()
   await p.getByText('高级网络设置', { exact: true }).click()
   if (expectLaunch) {
+    // The embedded WebView may contact all three private account API
+    // sections using HTTPS. Neither its local bridge token nor cookies
+    // belong to those origins. No network request leaves this fixture.
+    const target = 'https://app.weavora.test:9443/v1/'
+    const seen = []
+    await p.route(target + '**', (route) => {
+      assert.ok(!route.request().headers().authorization)
+      assert.ok(!route.request().headers().cookie)
+      seen.push(new URL(route.request().url()).pathname)
+      return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { ok: true } })
+    })
+    await p.evaluate(async (base) => {
+      for (const path of ['account/code', 'rooms/list', 'social/list']) {
+        const response = await fetch(base + path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'omit',
+          body: '{}',
+        })
+        if (!(await response.json()).ok) throw Error('Account route missing')
+      }
+    }, target)
+    assert.deepEqual(seen, ['/v1/account/code', '/v1/rooms/list', '/v1/social/list'])
     // Exercise the production connect-src rules. Intercept all directory
     // requests before they leave the browser, including the default center.
     const calls = []

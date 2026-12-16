@@ -1,18 +1,42 @@
+import { t } from './i18n'
+import desktop from './locales/desktop'
 import type { RoomEngine } from './contract'
 
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')
 export const native = Boolean(key)
+// Windows can use a different language than the current UI. Match only
+// known local diagnostics, never a returned room name, address or invite.
+const localErrors = new Map<string, string>()
+for (const [zh, en] of Object.entries(desktop)) {
+  localErrors.set(zh, zh)
+  localErrors.set(en, zh)
+}
+function localError(message: string, fallback: string) {
+  // Go joins several settings errors with newlines. Wrapped driver errors
+  // append OS-specific text, which may include local paths or addresses.
+  const lines = message.trim().split(/\r?\n/)
+  const keys = lines.map((line) => localErrors.get(line.split('：', 1)[0]))
+  const known = keys.filter((key): key is string => !!key)
+  return known.length ? known.map((key) => t(key)).join('\n') : t(fallback)
+}
+
 export async function post<T = void>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
-  if (!native) throw Error('请使用 Windows 客户端')
-  const res = await fetch('/' + path, {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify(data ?? {}),
-    signal,
-  })
-  if (!res.ok) throw Error((await res.text()).trim() || '本机操作失败')
-  if (res.status !== 204) return res.json()
+  if (!native) throw Error(t('请使用 Windows 客户端'))
+  let res: Response
+  try {
+    res = await fetch('/' + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data ?? {}),
+      signal,
+    })
+    if (res.ok && res.status !== 204) return await res.json()
+  } catch (e) {
+    if (signal?.aborted) throw e
+    throw Error(t('本机操作失败'))
+  }
+  if (!res.ok) throw Error(localError(await res.text().catch(() => ''), '本机操作失败'))
   return undefined as T
 }
 export type LAN = {
@@ -51,7 +75,7 @@ export class GameLink {
           room.game(m.id, packet)
       }
     }
-    ws.onclose = () => ready(false, reason || '游戏联机已断开，请重试')
+    ws.onclose = () => ready(false, localError(reason, '游戏联机已断开，请重试'))
   }
   receive(id: string, data: Uint8Array) {
     const peer = this.room.state.members.find((m) => m.id === id)

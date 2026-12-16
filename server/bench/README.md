@@ -2,6 +2,21 @@
 
 用相同的信令数据比较 Go 与 Rust 的本地明文 WebSocket 进程，再单独测量 Rust 发布包和 Caddy 的 HTTPS/WSS 开销。工具仅向自己启动的回环进程发起连接。长时间测试使用同一个进程反复建房，覆盖两分钟房主恢复期结束后的房间回收。
 
+## 1.3.0 交付候选
+
+在 Linux 6.18.64 x86-64 上用 Go 1.26.12、Rust 1.100.1 和 Caddy 2.11.9 复测。使用本次 Linux AMD64 包的静态可执行文件。每组 3 轮，分别在 128 个房间完成 384 次信令往返，表中为各阶段常驻内存中位数，单位 MiB。每次采样前等待 500 毫秒。只有信令进程和反向代理参与，未开启账号、房间数据库或中转。
+
+| 进程 | 空载 | 512 条连接 | 交换后仍在线 | 断开后 |
+| --- | ---: | ---: | ---: | ---: |
+| Go · 明文对照 | 7.31 | 23.66 | 35.42 | 35.43 |
+| Rust · 明文 | 2.30 | 5.52 | 10.88 | 2.58 |
+| Rust · 加密入口的后端 | 2.22 | 5.54 | 10.89 | 2.62 |
+| Caddy · 加密入口 | 46.23 | 97.35 | 99.67 | 99.67 |
+
+[明文对照](paired-1.3.0.csv)中，Rust 在信令交换后少占用约 69.3% 常驻内存。[加密入口](tls-1.3.0.csv)的内存主要用于反向代理。两类测试中每个进程的文件描述符数在断开后都回到初始值。以上是本地信令负载，不能据此估计主站的在线账号上限和视频中转成本。
+
+同一静态服务进程另做[一小时建房和退出](soak-1.3.0.csv)。3,600.004 秒内创建 2,880 个房间，建立 11,520 条连接，校验 8,640 次往返。61 次采样的文件描述符均为 10。初始 RSS 为 2,312 KiB，最大采样值 2,604 KiB，最后为 2,596 KiB。最后 30 次采样在 2,584 至 2,604 KiB 之间，累计 CPU 时间为 13.57 秒。这些数字在断开后采集，不包含连接活跃时的峰值。测试包中的可执行文件 SHA-256 为 `c05bf5d4e22c61822fef352fb316588c8b710d0d4a901bf587d08c9d35df38c8`。
+
 ## 1.2.0 普通信令回归
 
 沿用下方 WSS 测试方法，用 AMD64 musl 包和 Caddy 2.11.9 做 3 轮，128 个房主、384 个访客每轮完成一轮信令，[原始数据](tls-1.2.0.csv)共 1,152 次往返。交换后 RSS 中位数为后端 10.14 MiB 和代理 98.68 MiB，全部断开后分别为 1.85 和 98.69 MiB。该负载没有开启注册中心和号码连接，不能用于推算整个官方中心的资源上限。
@@ -34,7 +49,7 @@ Linux x86-64，Go 1.26.12，Rust 1.100.1，Caddy 2.11.9。每种配置各 6 轮�
 
 ## 复现方法
 
-在 Linux x86-64 的项目根目录执行。需要 Rust stable、Go 1.26、Python 3、OpenSSL 和 Caddy 2。工具读取子进程的 `/proc/<pid>/smaps_rollup`、`status`、`stat`、`fd`。每个进程建议允许至少 2048 个打开的文件描述符，Caddy 每条代理连接需要至少两个套接字。
+在 Linux x86-64 的项目根目录执行。需要 Rust stable、Go 1.26、Python 3、OpenSSL、Caddy 2、GNU ar 和 Zig 0.14.1。工具读取子进程的 `/proc/<pid>/smaps_rollup`、`status`、`stat`、`fd`。每个进程建议允许至少 2048 个打开的文件描述符，Caddy 每条代理连接需要至少两个套接字。
 
 ```sh
 set -eu
@@ -45,18 +60,18 @@ go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$out/go-signald" ./cmd/s
 go -C server/bench build -buildvcs=false -o "$out/bench" .
 rustup target add x86_64-unknown-linux-musl
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-cargo build --locked --release --manifest-path server/Cargo.toml --target-dir "$out/target"
+export CC_x86_64_unknown_linux_musl="$PWD/scripts/musl-cc.sh"
+export AR_x86_64_unknown_linux_musl=ar
 cargo build --locked --release --manifest-path server/Cargo.toml --target-dir "$out/target" --target x86_64-unknown-linux-musl
-native="$out/target/release/weavora-signald"
 static="$out/target/x86_64-unknown-linux-musl/release/weavora-signald"
-"$out/bench" -rounds 6 "$out/go-signald" "$native" > "$out/results.csv"
-"$out/bench" -rounds 6 -caddy "$(command -v caddy)" "$static" > "$out/tls.csv"
+"$out/bench" -rounds 3 -settle 500ms "$out/go-signald" "$static" > "$out/results.csv"
+"$out/bench" -rounds 3 -settle 500ms -caddy "$(command -v caddy)" "$static" > "$out/tls.csv"
 python3 server/bench/summary.py "$out/results.csv" "$out/tls.csv"
 "$out/bench" -soak 1h "$static" > "$out/soak.csv"
 python3 server/bench/summary.py "$out/soak.csv"
 ```
 
-每轮启动新进程。明文测试的奇数轮先运行 Go，偶数轮先运行 Rust。TLS 测试使用静态链接的 musl 版本，配套 Caddy 在随机回环端口终止 TLS，覆盖转发来源地址。工具生成临时自签证书，只有本次负载客户端信任它，全程校验证书及地址。测试结束后删除临时密钥。明文与 TLS 结果的差异也包含不同分配器的影响。
+每轮启动新进程。明文测试的奇数轮先运行 Go，偶数轮先运行 Rust。TLS 测试使用静态链接的 musl 版本，配套 Caddy 在随机回环端口终止 TLS，覆盖转发来源地址。工具生成临时自签证书，只有本次负载客户端信任它，全程校验证书及地址。测试结束后删除临时密钥。本次明文与 TLS 后端使用同一可执行文件。1.1.0 的明文 Rust 对照使用 glibc 构建。
 
 ## 负载与指标
 

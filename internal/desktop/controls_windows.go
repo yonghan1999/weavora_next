@@ -52,8 +52,8 @@ func (w *window) trayMenu(hwnd, event uintptr) {
 		}
 		defer user.NewProc("DestroyMenu").Call(menu)
 		add := user.NewProc("AppendMenuW")
-		add.Call(menu, 0, 1, uintptr(unsafe.Pointer(utf("显示织界"))))
-		add.Call(menu, 0, 2, uintptr(unsafe.Pointer(utf("退出织界"))))
+		add.Call(menu, 0, 1, uintptr(unsafe.Pointer(utf(Text("显示织界", "Show Weavora Lite")))))
+		add.Call(menu, 0, 2, uintptr(unsafe.Pointer(utf(Text("退出织界", "Quit Weavora Lite")))))
 		var p point
 		user.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
 		foreground.Call(hwnd)
@@ -112,10 +112,10 @@ func (w *window) configure(hwnd uintptr, opts options) error {
 	var failed []error
 	w.tray = opts.Tray
 	if w.tray && !w.hasIcon {
-		failed = append(failed, errors.New("系统托盘不可用"))
+		failed = append(failed, errors.New(Text("系统托盘不可用", "The system tray is unavailable.")))
 	}
 	if opts.Startup != nil && setStartup(*opts.Startup) != nil {
-		failed = append(failed, errors.New("无法更新开机启动设置"))
+		failed = append(failed, errors.New(Text("无法更新开机启动设置", "Could not change the launch at startup setting.")))
 	}
 	if opts.Hotkeys != w.shortcuts {
 		if !opts.Hotkeys {
@@ -127,7 +127,7 @@ func (w *window) configure(hwnd uintptr, opts options) error {
 			second, _, _ := register.Call(hwnd, 2, ctrlShiftNoRepeat, 'D')
 			if first == 0 || second == 0 {
 				w.unregister(hwnd)
-				failed = append(failed, errors.New("全局静音快捷键已被占用"))
+				failed = append(failed, errors.New(Text("全局静音快捷键已被占用", "A global mute shortcut is already in use.")))
 			} else {
 				w.shortcuts = true
 			}
@@ -145,7 +145,7 @@ func (w *window) configure(hwnd uintptr, opts options) error {
 		if key != 0 {
 			if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, 1, 20, 0); ok == 0 {
 				w.ptt = 0
-				failed = append(failed, errors.New("无法启动按键说话"))
+				failed = append(failed, errors.New(Text("无法启动按键说话", "Could not enable push to talk.")))
 			}
 		}
 	}

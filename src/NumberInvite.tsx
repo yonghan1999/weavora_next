@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { useEffect, useState } from 'react'
 import { LoaderCircle, ShieldCheck } from 'lucide-react'
 import { numberCenter } from './directory'
@@ -20,24 +21,24 @@ export function NumberCard({ number, error, notice }: { number?: string; error?:
     return (
       <p className="row invite-loading" aria-live="polite">
         <LoaderCircle className="spin" />
-        {error ? error + '。正在重试，也可以先用下方邀请。' : '正在获取房间号…'}
+        {error ? t('{error}。正在重试，也可以先用下方邀请。', { error }) : t('正在获取房间号…')}
       </p>
     )
   return (
     <div className="room-number invite-ticket">
       <div className="row">
         <label>
-          九位房间号
+          {t('九位房间号')}
           <input
-            aria-label="九位房间号"
+            aria-label={t('九位房间号')}
             value={grouped(number)}
             readOnly
             onFocus={(e) => e.target.select()}
           />
         </label>
-        <CopyButton text={number} label="复制房间号" notice={notice} />
+        <CopyButton text={number} label={t('复制房间号')} notice={notice} />
       </div>
-      <small>让队友在大厅输入房间号，双方核对校验码后再同意。</small>
+      <small>{t('让队友在大厅输入房间号，双方核对校验码后再同意。')}</small>
     </div>
   )
 }
@@ -46,10 +47,10 @@ function Check({ check }: { check: string }) {
   return (
     <div className="room-number check-number">
       <span className="row">
-        <ShieldCheck size={16} /> 核对校验码
+        <ShieldCheck size={16} /> {t('核对校验码')}
       </span>
       <strong data-testid="number-check">{check}</strong>
-      <small>和队友通个电话，确认你们看到的六位数字完全一致。</small>
+      <small>{t('和队友通个电话，确认你们看到的六位数字完全一致。')}</small>
     </div>
   )
 }
@@ -70,15 +71,15 @@ export function NumberApproval({
     return () => clearTimeout(timer)
   }, [])
   return (
-    <Modal title="有人申请加入房间" close={() => reply(false)}>
+    <Modal title={t('有人申请加入房间')} close={() => reply(false)}>
       <Check check={request.check} />
-      <p>{full ? '房间已满。' : '同意后，对方可以凭邀请再次进房。只同意你认识的队友。'}</p>
+      <p>{full ? t('房间已满。') : t('同意后，对方可以凭邀请再次进房。只同意你认识的队友。')}</p>
       <div className="row actions">
         <button className="btn" onClick={() => reply(false)}>
-          拒绝加入
+          {t('拒绝加入')}
         </button>
         <button className="btn primary" disabled={full || !ready} onClick={() => reply(true)}>
-          同意加入
+          {t('同意加入')}
         </button>
       </div>
     </Modal>
@@ -122,7 +123,7 @@ export function NumberJoin({
         setInvite(url + '#' + code)
         timer = window.setTimeout(() => {
           setInvite('')
-          setError('核对超时，请重新申请')
+          setError(t('核对超时，请重新申请'))
         }, 60_000)
       },
       (e) => {
@@ -135,7 +136,7 @@ export function NumberJoin({
     }
   }, [center, number])
   return (
-    <Modal title={'加入 ' + grouped(number)} close={close}>
+    <Modal title={t('加入 {number}', { number: grouped(number) })} close={close}>
       {error ? (
         <p role="alert" className="diagnostic-error">
           {error}
@@ -145,34 +146,35 @@ export function NumberJoin({
           {check && <Check check={check} />}
           {node && (
             <div className="invite-origin">
-              本次邀请服务<b dir="ltr">{new URL(node).host}</b>
+              {t('本次邀请服务')}
+              <b dir="ltr">{new URL(node).host}</b>
               {node.startsWith('ws:') && (
-                <small className="diagnostic-error">邀请服务未加密，连接信息可能被截获或篡改。</small>
+                <small className="diagnostic-error">{t('邀请服务未加密，连接信息可能被截获或篡改。')}</small>
               )}
-              <small>只在这次使用。进房时麦克风和游戏联机都会关闭。</small>
+              <small>{t('只在这次使用。进房时麦克风和游戏联机都会关闭。')}</small>
             </div>
           )}
           {invite ? (
-            <p>房主已同意。确认校验码一致后再连接，不一致请取消。</p>
+            <p>{t('房主已同意。确认校验码一致后再连接，不一致请取消。')}</p>
           ) : (
             <p className="row" aria-live="polite">
               <LoaderCircle className="spin" />
-              {check ? '等待房主确认，最多 60 秒…' : '正在查找房间…'}
+              {check ? t('等待房主确认，最多 60 秒…') : t('正在查找房间…')}
             </p>
           )}
         </>
       )}
       <div className="row actions">
         <button className="btn" onClick={close}>
-          取消加入
+          {t('取消加入')}
         </button>
         {error ? (
           <button className="btn primary" onClick={retry}>
-            重新输入邀请
+            {t('重新输入邀请')}
           </button>
         ) : (
           <button className="btn primary" disabled={!invite || !check} onClick={() => join(invite)}>
-            已核对，连接房间
+            {t('已核对，连接房间')}
           </button>
         )}
       </div>

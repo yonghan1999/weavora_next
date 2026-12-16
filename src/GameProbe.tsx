@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { t } from './i18n'
 import { Activity, LoaderCircle } from 'lucide-react'
 import { post } from './platform'
 import { err } from './shared'
@@ -30,38 +31,45 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
     }
   }
 
+  const complete = result && result.received === result.sent
+  const partial = result && result.received > 0 && !complete
+
   return (
     <section className="game-probe">
       <div className="row">
         <div className="grow">
-          <b>游戏连接测试</b>
+          <b>{t('游戏连接测试')}</b>
           <div role="status">
             {busy ? (
-              '等待队友回复…'
+              t('等待队友回复…')
             ) : result ? (
-              <span className={result.received ? 'green' : ''}>
-                {result.received ? '测试通过' : '没收到队友的回复'} · {result.received}/{result.sent} 次回复
+              <span className={complete ? 'green' : partial ? 'gold' : ''}>
+                {complete ? t('测试通过') : partial ? t('部分收到') : t('没收到队友的回复')} ·{' '}
+                {t('{received}/{sent} 次回复', { received: result.received, sent: result.sent })}
               </span>
             ) : error ? (
-              '未完成测试'
+              t('未完成测试')
             ) : (
-              '自动测试 10 次，约需 4 秒'
+              t('自动测试 10 次，约需 4 秒')
             )}
           </div>
         </div>
         <button className="btn" onClick={run} disabled={busy}>
           {busy ? <LoaderCircle className="spin" /> : <Activity />}
-          {busy ? '测试中' : result || error ? '重新测试' : '测试联机'}
+          {busy ? t('测试中') : result || error ? t('重新测试') : t('测试联机')}
         </button>
       </div>
       {result && (
         <div className="row">
-          <span>平均延迟　{result.received ? result.averageMs.toFixed(1) + ' ms' : '—'}</span>
-          <span>丢包　{Math.round((1 - result.received / result.sent) * 100)}%</span>
+          <span>
+            {t('平均延迟　{time}', { time: result.received ? result.averageMs.toFixed(1) + ' ms' : '—' })}
+          </span>
+          <span>{t('丢包　{loss}%', { loss: Math.round((1 - result.received / result.sent) * 100) })}</span>
         </div>
       )}
       {error && <small role="alert">{error}</small>}
-      {result?.received === 0 && <small>请确认双方使用同一版本，并检查防火墙是否允许织界联网。</small>}
+      {partial && <small>{t('游戏可能会卡顿。建议双方先暂停下载，再测一次。')}</small>}
+      {result?.received === 0 && <small>{t('请确认双方使用同一版本，并检查防火墙是否允许织界联网。')}</small>}
     </section>
   )
 }

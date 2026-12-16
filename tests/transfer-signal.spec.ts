@@ -1,63 +1,10 @@
+import { simulateInternet } from './internetFixture'
 import { expect, type Page } from '@playwright/test'
 import { test } from './signald'
 
 const scenarios = ['code', 'lanCode', 'online', 'relay'] as const
 type Route = (typeof scenarios)[number]
 const onlineNode = 'wss://node.weavora.test/ws'
-
-// Only signed descriptions see a public alias. Native WebRTC only gets the
-// original local candidates, and all WebSockets use the loopback fixture.
-async function simulateInternet(pages: Page[], signal: string) {
-  const originals = new Map<string, string>()
-  for (const page of pages) {
-    await page.exposeFunction('candidateForTest', (alias: string, native?: string) => {
-      if (native) originals.set(alias, native)
-      const line = originals.get(alias)
-      if (!line) throw Error('Unknown test candidate')
-      return line
-    })
-    await page.addInitScript(
-      ({ signal, node }) => {
-        const { candidateForTest } = window as unknown as {
-          candidateForTest(alias: string, native?: string): Promise<string>
-        }
-        window.WebSocket = class extends WebSocket {
-          constructor(url: string | URL) {
-            if (String(url) !== node) throw Error('Unexpected signaling endpoint')
-            super(signal)
-          }
-        }
-        window.RTCPeerConnection = class extends RTCPeerConnection {
-          get localDescription() {
-            const native = super.localDescription
-            if (!native) return null
-            const sdp = native.sdp.replace(/^a=candidate:.*$/gm, (line) => {
-              const fields = line.split(/\s+/)
-              if (fields[2].toLowerCase() !== 'udp' || fields[7] !== 'host') return line
-              fields[4] = '8.8.8.8'
-              const alias = fields.join(' ')
-              void candidateForTest(alias, line)
-              return alias
-            })
-            return new RTCSessionDescription({ type: native.type, sdp })
-          }
-          async setRemoteDescription(description: RTCSessionDescriptionInit) {
-            const lines = await Promise.all(
-              description
-                .sdp!.split('\r\n')
-                .map((line) => (line.startsWith('a=candidate:') ? candidateForTest(line) : line)),
-            )
-            await super.setRemoteDescription({ type: description.type, sdp: lines.join('\r\n') })
-          }
-          async addIceCandidate() {
-            throw Error('No additional candidates in this IPv4 fixture')
-          }
-        }
-      },
-      { signal, node: onlineNode },
-    )
-  }
-}
 
 async function player(page: Page, name: string, url: string, route: Route) {
   await page.goto('/mark.svg')
@@ -142,7 +89,7 @@ for (const route of scenarios) {
       const pages = await Promise.all([1, 2, 3].map(() => browser.newPage()))
       try {
         const url = route === 'online' ? onlineNode : signald.url
-        if (route === 'online') await simulateInternet([page, ...pages], signald.url)
+        if (route === 'online') await simulateInternet([page, ...pages], signald.url, onlineNode)
         const [a, b, c, d] = await Promise.all(
           [page, ...pages].map((p, i) => player(p, 'ABCD'[i], url, route)),
         )

@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AudioLines,
-  ChevronDown,
   Copy,
   Crown,
   Gamepad2,
@@ -9,14 +8,10 @@ import {
   Headphones,
   LockKeyhole,
   LogOut,
-  MessageSquare,
-  Ticket,
   Mic,
   MicOff,
-  Send,
   Settings as Gear,
   Signal,
-  Smile,
   UserPlus,
   Users,
   Volume2,
@@ -24,23 +19,26 @@ import {
 } from 'lucide-react'
 import { type RoomEngine, type Member } from './contract'
 import { type Voice } from './audio'
-import { ChatHeader } from './ScreenPanel'
+import { Chat } from './Chat'
+import { MemberFriendAction, type useFriends } from './Friends'
+import { type RoomLease } from './roomLease'
+import { type Role, roleName } from './account'
+import { t } from './i18n'
 import { GameProbe } from './GameProbe'
-import { FileButton, FileActivity } from './FilePanel'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from './shared'
 
 function Person({
   m,
   via,
   self,
-  host,
+  role,
   voice,
   show,
 }: {
   m: Member
   via?: string
   self: boolean
-  host: boolean
+  role?: Role | 'host'
   voice: Voice
   show: () => void
 }) {
@@ -55,20 +53,24 @@ function Person({
       <div className="grow">
         <div className="row">
           <b>{m.name}</b>
-          {self && <small>我</small>}
-          {host && <Crown className="gold" size={15} aria-label="房主" />}
+          {self && <small>{t('我')}</small>}
+          {(role === 'owner' || role === 'host') && (
+            <Crown className="gold" size={15} aria-label={role === 'owner' ? roleName(role) : t('房主')} />
+          )}
+          {role === 'admin' && <small className="green">{roleName(role)}</small>}
         </div>
         {m.status !== 'connected' ? (
-          <small>{m.status === 'connecting' ? '连接中…' : '重新连接…'}</small>
+          <small>{m.status === 'connecting' ? t('连接中…') : t('重新连接…')}</small>
         ) : (
           <>
             {m.game && <small>{m.ip}</small>}
+            {m.silenced && <small>{t('已禁言')}</small>}
             {via ? (
               <small className="relay-status">
-                通过 <span title={via}>{via}</span> 中转
+                {t('通过')} <span title={via}>{via}</span> {t('中转')}
               </small>
             ) : (
-              !m.game && <small>{self || m.ping === undefined ? '已加入' : m.ping + ' ms'}</small>
+              !m.game && <small>{self || m.ping === undefined ? t('已加入') : m.ping + ' ms'}</small>
             )}
           </>
         )}
@@ -78,170 +80,6 @@ function Person({
     </button>
   )
 }
-const faces = Array.from('😀😅😂🥳😘😎🤔🫠🙃😭😡🤯😴💀👀👏👍👎🙏🤝💪❤️✨🎉🎮🎯🔥🚀🍗🏆'.replace('️', ''))
-function Chat({
-  room,
-  notice,
-  invite,
-}: {
-  room: RoomEngine
-  notice: Notice
-  invite: (mode?: 'number') => void
-}) {
-  const s = room.state
-  const [text, set] = useState(''),
-    [emoji, pick] = useState(false),
-    [unread, count] = useState(0)
-  const panel = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLTextAreaElement>(null),
-    pinned = useRef(true)
-  const last = s.messages.at(-1)
-  useEffect(() => {
-    if (!last) return
-    if (!pinned.current || document.hidden) count((n) => n + 1)
-    if (pinned.current || last.from === s.me) bottom()
-  }, [last?.id])
-  useEffect(() => {
-    document.title = unread ? '(' + unread + ') 织界 Lite' : '织界 Lite'
-    return () => {
-      document.title = '织界 Lite'
-    }
-  }, [unread])
-  function bottom() {
-    if (panel.current) panel.current.scrollTop = panel.current.scrollHeight
-    pinned.current = true
-    if (!document.hidden) count(0)
-  }
-  function send() {
-    if (text.trim() && s.phase === 'connected') {
-      room.send(text)
-      set('')
-      pick(false)
-      input.current?.focus()
-    }
-  }
-  return (
-    <section className="chat">
-      <ChatHeader room={room} notice={notice} />
-      <div
-        className="messages"
-        ref={panel}
-        onClick={() => pick(false)}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 40
-          if (pinned.current && !document.hidden) count(0)
-        }}
-      >
-        <div className="welcome">
-          <MessageSquare />
-          <h2>欢迎来到 {s.name}</h2>
-          <p>
-            {s.members.length > 1
-              ? '点击队友头像可调节音量，双方开启游戏联机后还能测试连接。'
-              : !s.host
-                ? '房间里只剩你一人，可以继续查看聊天记录。'
-                : s.number
-                  ? '把房间号发给队友，收到申请后一起核对六位数字。'
-                  : '可以先开麦聊天，游戏联机按需开启。'}
-          </p>
-          <small>离开房间后，本机的聊天记录会自动清除。</small>
-          {s.host === s.me && s.members.length === 1 && (
-            <button className="link" onClick={() => invite(s.number ? 'number' : undefined)}>
-              {s.number ? (
-                <>
-                  <Ticket />
-                  查看房间号
-                </>
-              ) : (
-                <>
-                  <UserPlus />
-                  {s.messages.length ? '邀请新队友' : '邀请第一位队友'}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-        {s.messages.map((m) =>
-          m.from ? (
-            <div className="message" key={m.id}>
-              <Avatar user={m} />
-              <div>
-                <div className="row">
-                  <b>{m.name}</b>
-                  {m.from === s.host && <Crown size={14} className="gold" />}
-                  <small>
-                    {new Date(m.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
-                  </small>
-                </div>
-                <div className="msgtext">{m.text}</div>
-              </div>
-              <button title="复制消息" className="icon" onClick={() => copy(m.text, notice)}>
-                <Copy />
-              </button>
-            </div>
-          ) : (
-            <div className="system" key={m.id}>
-              {m.text}
-            </div>
-          ),
-        )}
-      </div>
-      <FileActivity room={room} notice={notice} />
-      <div className="composer row">
-        {!!unread && (
-          <button className="unread" onClick={bottom}>
-            {unread} 条新消息 <ChevronDown />
-          </button>
-        )}
-        {emoji && (
-          <div className="emoji">
-            {faces.map((x) => (
-              <button
-                key={x}
-                onClick={() => {
-                  if (text.length + x.length <= 2000) set(text + x)
-                  pick(false)
-                  input.current?.focus()
-                }}
-              >
-                {x}
-              </button>
-            ))}
-          </div>
-        )}
-        <FileButton room={room} notice={notice} />
-        <button className="icon" title="表情" onClick={() => pick(!emoji)}>
-          <Smile size={21} />
-        </button>
-        <textarea
-          ref={input}
-          rows={1}
-          placeholder="发消息给队友…"
-          maxLength={2000}
-          value={text}
-          onFocus={() => pick(false)}
-          onChange={(e) => set(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              send()
-            }
-          }}
-        />
-        <button
-          className="send"
-          title="发送"
-          disabled={!text.trim() || s.phase !== 'connected'}
-          onClick={send}
-        >
-          <Send />
-        </button>
-      </div>
-    </section>
-  )
-}
-
 interface Props {
   room: RoomEngine
   voice: Voice
@@ -252,17 +90,51 @@ interface Props {
   settings: (tab: number) => void
   game: () => void
   loading: boolean
+  lease?: RoomLease
+  social?: ReturnType<typeof useFriends>
+  openChat?: (id: string) => void
+  manage?: () => void
   leave: () => void
 }
-export function RoomView({ room, voice, p, patch, notice, invite, settings, game, loading, leave }: Props) {
+export function RoomView({
+  room,
+  voice,
+  p,
+  patch,
+  notice,
+  invite,
+  settings,
+  game,
+  loading,
+  leave,
+  lease,
+  manage,
+  social,
+  openChat,
+}: Props) {
   const s = room.state,
     host = s.host === s.me,
-    hostless = s.phase === 'connected' && !s.host,
+    hostless = !lease && s.phase === 'connected' && !s.host,
     me = s.members.find((m) => m.id === s.me)
   const [selected, show] = useState('')
   const [volumes, adjust] = useState<Record<string, number>>({})
   const m = s.members.find((m) => m.id === selected)
-  const relayName = (peer: Member) => s.members.find((item) => item.id === peer.via)?.name || '队友'
+  const contact =
+    m && m.id !== s.me && m.accountId && m.accountId !== lease?.userId
+      ? lease?.details.members.find((person) => person.id === m.accountId)
+      : undefined
+  const role = (member: Member) => lease?.details.members.find((m) => m.id === member.accountId)?.role
+  const selectedRole = m && role(m)
+  const relayName = (peer: Member) =>
+    [peer.via, peer.viaSecond]
+      .filter(Boolean)
+      .map((id) => s.members.find((item) => item.id === id)?.name || t('队友'))
+      .join(' → ')
+  // Direct connection stats may arrive late. Reset the measurement only
+  // when the actual path changes, not when the first stats become available.
+  const probePath =
+    m?.path === 'relay' ? [m.path, m.via, m.viaSecond].join('/') : m?.path === 'turn' ? 'turn' : 'direct'
+  const silenced = !!(me?.silenced || lease?.mine?.muted)
   const connected = s.members.filter((m) => m.id !== s.me && m.status === 'connected').length
   return (
     <>
@@ -277,36 +149,43 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
               <div role="status">
                 <small className="row">
                   <Signal size={15} className={connected ? 'green' : ''} />
-                  {connected ? '房主离线，仍可和队友联机' : '房主离线，暂无队友在线'}
+                  {connected ? t('房主离线，仍可和队友联机') : t('房主离线，暂无队友在线')}
                 </small>
-                <small className="row">暂时无法邀请或管理成员</small>
+                <small className="row">{t('暂时无法邀请或管理成员')}</small>
               </div>
             ) : (
               <small className="row">
                 <Signal size={15} className={connected ? 'green' : ''} />
                 {connected
-                  ? connected + ' 位队友在线'
+                  ? t('{n} 位队友在线', { n: connected })
                   : s.members.length > 1
-                    ? '正在建立连接'
-                    : '等待队友加入'}
+                    ? t('正在建立连接')
+                    : t('等待队友加入')}
               </small>
             )}
             {!!s.relayPairs && (
               <small className="row relay-status">
                 <Waypoints size={15} />
-                正在为 {s.relayPairs} 对队友中转
+                {t('正在为 {n} 对队友中转', { n: s.relayPairs })}
               </small>
             )}
           </div>
-          {host && (
+          {(lease ? lease.manager : host) && (
             <button className="btn primary" onClick={() => invite()}>
               <UserPlus />
-              邀请队友
+              {t('邀请队友')}
+            </button>
+          )}
+          {lease && (
+            <button className="btn club-manage" onClick={manage}>
+              <Users size={16} />
+              {lease.manager ? t('管理房间') : t('房间信息')}
+              {!!lease.details.pending.length && <span className="pill">{lease.details.pending.length}</span>}
             </button>
           )}
           <h5 className="row">
             <Users size={15} />
-            房间成员
+            {t('房间成员')}
             <span className="grow" />
             {s.members.length} / {s.max}
           </h5>
@@ -315,17 +194,26 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
               <Person
                 key={m.id}
                 m={m}
-                via={m.path === 'relay' ? relayName(m) : undefined}
-                host={m.id === s.host}
+                via={m.path === 'relay' ? relayName(m) : m.path === 'turn' ? t('服务器') : undefined}
+                role={lease ? role(m) : m.id === s.host ? 'host' : undefined}
                 self={m.id === s.me}
                 voice={voice}
                 show={() => show(m.id)}
               />
             ))}
           </div>
-          {(s.error || s.progress) && <small className="warning">{s.error || s.progress}</small>}
+          {(s.error || lease?.warning || s.progress) && (
+            <small className="warning">{s.error || lease?.warning || s.progress}</small>
+          )}
         </aside>
-        <Chat room={room} notice={notice} invite={invite} />
+        <Chat
+          room={room}
+          notice={notice}
+          invite={invite}
+          lease={lease}
+          history={p.history}
+          alerts={p.alerts}
+        />
       </div>
       <footer className="row">
         <button className="row myprofile" onClick={() => settings(0)}>
@@ -333,26 +221,29 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
           <div>
             <b>{p.name}</b>
             <small>
-              {p.muted
-                ? '已静音'
-                : me?.muted
-                  ? '麦克风未就绪'
-                  : p.ptt
-                    ? '按住 ' + p.hotkey.replace('Key', '') + ' 说话'
-                    : '自由说话'}
+              {silenced
+                ? t('已禁言')
+                : p.muted
+                  ? t('已静音')
+                  : me?.muted
+                    ? t('麦克风未就绪')
+                    : p.ptt
+                      ? t('按住 {key} 说话', { key: p.hotkey.replace('Key', '') })
+                      : t('自由说话')}
             </small>
           </div>
         </button>
         <button
           className={'sound ' + (p.muted ? 'off' : '')}
-          title={p.muted ? '打开麦克风' : '关闭麦克风'}
+          disabled={silenced}
+          title={silenced ? t('已禁言') : p.muted ? t('打开麦克风') : t('关闭麦克风')}
           onClick={() => patch({ muted: !p.muted })}
         >
           {p.muted ? <MicOff /> : <Mic />}
         </button>
         <button
           className={'sound ' + (p.deaf ? 'off' : '')}
-          title={p.deaf ? '打开耳机' : '关闭耳机'}
+          title={p.deaf ? t('打开耳机') : t('关闭耳机')}
           onClick={() => patch({ deaf: !p.deaf })}
         >
           {p.deaf ? <HeadphoneOff /> : <Headphones />}
@@ -361,31 +252,31 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
         <input
           className="volume"
           type="range"
-          aria-label="音量"
+          aria-label={t('音量')}
           value={p.volume}
           onChange={(e) => patch({ volume: +e.target.value })}
         />
-        <button title="音频设置" className="icon" onClick={() => settings(1)}>
+        <button title={t('音频设置')} className="icon" onClick={() => settings(1)}>
           <Gear />
         </button>
         <div className="grow" />
         {me?.game && (
-          <button className="link" title="复制游戏地址" onClick={() => copy(me.ip, notice)}>
+          <button className="link" title={t('复制游戏地址')} onClick={() => copy(me.ip, notice)}>
             {me.ip}
             <Copy size={14} />
           </button>
         )}
         <button className={'btn ' + (me?.game ? 'enabled' : '')} onClick={game}>
           <Gamepad2 />
-          {loading ? '取消连接' : me?.game ? '关闭联机' : '游戏联机'}
+          {loading ? t('取消连接') : me?.game ? t('关闭联机') : t('游戏联机')}
         </button>
         <button className="btn danger" onClick={leave}>
           <LogOut />
-          离开房间
+          {t('离开房间')}
         </button>
       </footer>
       {m && (
-        <Modal title="成员信息" close={() => show('')}>
+        <Modal title={t('成员信息')} close={() => show('')}>
           <h3 className="row">
             <Avatar user={m} />
             {m.name}
@@ -393,22 +284,48 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
           {m.id !== s.me && m.status === 'connected' && (
             <details className="game-details">
               <summary>
-                连接详情
+                {t('连接详情')}
                 {m.path === 'relay'
-                  ? ' · 通过 ' + relayName(m) + ' 中转'
+                  ? ' · ' + t('通过 {name} 中转', { name: relayName(m) })
                   : m.ping !== undefined && ' · ' + m.ping + ' ms'}
               </summary>
-              {m.path === 'relay' ? (
+              {m.path === 'turn' ? (
+                <p>{t('正通过服务器中转。直连恢复后会自动切回。')}</p>
+              ) : m.path === 'relay' ? (
                 <>
-                  {m.relayPing !== undefined && <p>中转往返延迟　{m.relayPing} ms</p>}
-                  <p>直连恢复后会自动切回。</p>
+                  {m.relayPing !== undefined && <p>{t('中转往返延迟　{n} ms', { n: m.relayPing })}</p>}
+                  {m.relayPing !== undefined && m.loss !== undefined && (
+                    <p>
+                      {t('丢包')}
+                      {'　'}
+                      {m.loss}%
+                    </p>
+                  )}
+                  <p>{t('直连恢复后会自动切回。')}</p>
                 </>
               ) : (
                 <>
-                  {m.path && <p>连接方式　{m.path === 'nat' ? 'P2P 直连（NAT 穿透）' : 'P2P 直连'}</p>}
-                  {m.family && <p>网络协议　{m.family}</p>}
+                  {m.path && (
+                    <p>
+                      {t('连接方式')}
+                      {'　'}
+                      {m.path === 'nat' ? t('P2P 直连（NAT 穿透）') : t('P2P 直连')}
+                    </p>
+                  )}
+                  {m.family && (
+                    <p>
+                      {t('网络协议')}
+                      {'　'}
+                      {m.family}
+                    </p>
+                  )}
                   <p>
-                    网络延迟　{m.ping !== undefined ? m.ping + ' ms' : '—'}　　丢包　
+                    {t('网络延迟')}
+                    {'　'}
+                    {m.ping !== undefined ? m.ping + ' ms' : '—'}
+                    {'　　'}
+                    {t('丢包')}
+                    {'　'}
                     {m.loss !== undefined ? m.loss + '%' : '—'}
                   </p>
                 </>
@@ -417,28 +334,28 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
           )}
           {m.game ? (
             <p>
-              游戏地址　
+              {t('游戏地址')}　
               <button className="link" onClick={() => copy(m.ip, notice)}>
                 {m.ip}
                 <Copy size={14} />
               </button>
               <br />
-              <small>在游戏中输入开服队友的地址。请用房间邀请带队友进织界。</small>
+              <small>{t('在游戏中输入开服队友的地址。请用房间邀请带队友进织界。')}</small>
             </p>
           ) : (
-            <p>游戏联机　未开启</p>
+            <p>{t('游戏联机　未开启')}</p>
           )}
           {m.id !== s.me &&
             m.game &&
             m.status === 'connected' &&
             (me?.game && s.phase === 'connected' ? (
-              <GameProbe key={m.id + m.ip + me.ip} local={me.ip} peer={m.ip} />
+              <GameProbe key={[m.id, m.ip, me.ip, probePath].join(':')} local={me.ip} peer={m.ip} />
             ) : (
-              <small>双方都开启游戏联机后，就能在这里测试连接。</small>
+              <small>{t('双方都开启游戏联机后，就能在这里测试连接。')}</small>
             ))}
           {m.id !== s.me && (
             <Range
-              label="成员音量"
+              label={t('成员音量')}
               value={volumes[m.id] ?? 100}
               onChange={(v) => {
                 adjust({ ...volumes, [m.id]: v })
@@ -446,7 +363,24 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
               }}
             />
           )}
-          {host && m.id !== s.me && (
+          {selectedRole && (
+            <p>
+              {roleName(selectedRole)}
+              {m.id === s.host && selectedRole !== 'owner' && ' · ' + t('本次联机主持人')}
+            </p>
+          )}
+          {contact && social && openChat && (
+            <MemberFriendAction
+              user={contact}
+              social={social}
+              notice={notice}
+              openChat={(id) => {
+                show('')
+                openChat(id)
+              }}
+            />
+          )}
+          {!lease && host && m.id !== s.me && (
             <button
               className="btn danger full"
               onClick={() => {
@@ -454,7 +388,7 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
                 show('')
               }}
             >
-              移出房间并撤销邀请
+              {t('移出房间并撤销邀请')}
             </button>
           )}
         </Modal>

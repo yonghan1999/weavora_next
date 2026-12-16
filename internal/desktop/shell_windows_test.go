@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/wailsapp/go-webview2/pkg/edge"
 	"golang.org/x/sys/windows"
 )
 
@@ -19,9 +21,94 @@ func TestDesktopLayout(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("Windows x64 only")
 	}
+	if unsafe.Sizeof(placement{}) != 44 || unsafe.Sizeof(monitorInfo{}) != 40 {
+		t.Fatal("layout does not match WINDOWPLACEMENT or MONITORINFO")
+	}
 	if unsafe.Sizeof(windowClass{}) != 80 || unsafe.Sizeof(message{}) != 48 || unsafe.Sizeof(notifyIconData{}) != 976 {
 		t.Fatal("layout does not match x64 WNDCLASSEXW, MSG and NOTIFYICONDATAW")
 	}
+}
+
+// Exercise the actual COM slots on Windows without loading WebView2 or
+// creating a visible window. A cancelled request may complete during teardown.
+func TestViewerCancelsPendingPopupOnce(t *testing.T) {
+	var events []string
+	record := func(event string) edge.ComProc {
+		return edge.NewComProc(func(_ uintptr) uintptr {
+			events = append(events, event)
+			return 0
+		})
+	}
+	args := &popupArgs{vtbl: new([11]edge.ComProc)}
+	args.vtbl[6] = edge.NewComProc(func(_, handled uintptr) uintptr {
+		if handled == 1 {
+			events = append(events, "blocked")
+		}
+		return 0
+	})
+	args.vtbl[2] = record("args released")
+	deferral := &edge.ICoreWebView2Deferral{Vtbl: &edge.ICoreWebView2DeferralVtbl{}}
+	deferral.Vtbl.Complete = record("completed")
+	deferral.Vtbl.AddRef = record("unexpected AddRef")
+	deferral.Vtbl.Release = record("deferral released")
+	v := &viewer{hwnd: 1, full: fullscreen{active: true}}
+	old := &viewerRequest{window: v, args: args, deferral: deferral}
+	v.request = old
+	v.wndProc(v.hwnd, wmDestroy, 0, 0)
+	if v.hwnd != 0 || v.request != nil || v.full.active {
+		t.Fatal("viewer state survived destruction")
+	}
+	next := &viewerRequest{window: v}
+	v.request = next
+	old.finish(false)
+	// A controller supplied to a stale completion is borrowed. Close only
+	// that controller, without releasing or replacing the new request.
+	table := new([26]edge.ComProc)
+	table[24] = record("stale controller closed")
+	table[2] = record("unexpected controller release")
+	old.created(0, (*edge.ICoreWebView2Controller)(unsafe.Pointer(&table)))
+	want := []string{"blocked", "completed", "deferral released", "args released", "stale controller closed"}
+	if v.request != next || !slices.Equal(events, want) {
+		t.Fatalf("unexpected popup cleanup: %v", events)
+	}
+}
+
+// An HWND_MESSAGE receives posted callbacks on this thread without opening
+// a window on an interactive desktop or changing the foreground application.
+func TestViewerDefersFullscreenAndClose(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const messageOnly = ^uintptr(2) // HWND_MESSAGE
+	hwnd, _, err := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(utf("STATIC"))),
+		0, 0, 0, 0, 0, 0, messageOnly, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer destroyWindow.Call(hwnd)
+	v := &viewer{hwnd: hwnd}
+	var enabled int32
+	table := new([61]edge.ComProc)
+	table[54] = edge.NewComProc(func(_ uintptr, out *int32) uintptr {
+		*out = enabled
+		return 0
+	})
+	core := (*edge.ICoreWebView2)(unsafe.Pointer(&table))
+	check := func(msg, wp uintptr) {
+		t.Helper()
+		var received message
+		ok, _, _ := user.NewProc("PeekMessageW").Call(uintptr(unsafe.Pointer(&received)), hwnd, msg, msg, 1)
+		if ok == 0 || received.HWND != hwnd || received.WParam != wp || v.hwnd != hwnd || v.full.active {
+			t.Fatalf("expected deferred message %#x, got %+v", msg, received)
+		}
+	}
+	enabled = 1
+	v.fullscreenChanged(core)
+	check(wmFullscreen, 1)
+	enabled = 0
+	v.fullscreenChanged(core)
+	check(wmFullscreen, 0)
+	v.closeRequested()
+	check(wmClose, 0)
 }
 
 // Run locally in a Windows desktop session with WEAVORA_DESKTOP_TEST=1.
@@ -56,7 +143,9 @@ func TestDesktopWebView2(t *testing.T) {
             let closeEvents = 0
             addEventListener('weavora-close', () => {
                 if (++closeEvents === 1) {
-                    setTimeout(() => fetch("/desktop/close?events=" + closeEvents, {method:"POST"}), 100)
+                    // Simulate a room handoff that uses the full three-second
+                    // wait, followed by a short temporary sign-out.
+                    setTimeout(() => fetch("/desktop/close?events=" + closeEvents, {method:"POST"}), 3500)
                 }
             })
             fetch("/start", {method: "POST"})

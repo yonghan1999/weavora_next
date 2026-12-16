@@ -1,0 +1,321 @@
+import { OFFICIAL, publicNode } from './directory'
+import { locale, t } from './i18n'
+import { validResponse } from './accountResponse'
+import { native } from './platform'
+import { forgetLogin, loadLogin, rememberLogin, type LocalProfile, type SavedLogin } from './loginVault'
+
+export type User = { id: string; name: string }
+export type Account = User & { email: string }
+export type Device = { id: string; device: string; current: boolean; createdAt: number; expiresAt: number }
+export type CodePurpose = 'login' | 'change' | 'new' | 'delete'
+export type Role = 'owner' | 'admin' | 'member'
+export type Membership = User & { role: Role; muted: boolean }
+export type SavedRoom = {
+  id: string
+  name: string
+  role: Role
+  ownerId: string
+  max: number
+  online: boolean
+  memberCount: number
+  pendingCount?: number
+  hostId: string | null
+  epoch: number | null
+  updatedAt: number
+}
+export type JoinRequest = { id: string; name: string; requestedAt: number }
+export type RoomDetails = { room: SavedRoom; members: Membership[]; pending: User[]; banned: User[] }
+export type Presence = 'online' | 'away' | 'busy' | 'invisible'
+export type Friend = User & { online: boolean; status: Exclude<Presence, 'invisible'> | 'offline' }
+export type Friends = { friends: Friend[]; incoming: User[]; outgoing: User[]; blocked: User[] }
+export type DirectMessage = { id: string; from: string; text: string; time: number }
+
+export function roleName(value: Role) {
+  // English distinguishes the saved room owner from the current call host.
+  if (value === 'owner') return locale() === 'en' ? t('房间所有者') : t('房主')
+  return value === 'admin' ? t('管理员') : t('成员')
+}
+
+const messages: Record<string, string> = {
+  unauthorized: '登录已过期，请重新登录。',
+  invalid_email: '请检查邮箱地址。',
+  invalid_name: '昵称请使用 1 到 20 个字符。',
+  invalid_code: '验证码不正确或已过期，请检查后重试。',
+  email_taken: '这个邮箱已经绑定了另一个账号。',
+  busy: '操作太频繁，请稍后再试。',
+  mail_unavailable: '暂时无法发送邮件，请稍后再试或先以游客身份进入。',
+  tls_required: '登录需要安全连接，请检查主站地址。',
+  invalid_request: '请检查填写的内容。',
+  invalid_response: '主站返回的内容不完整，请重试或检查主站版本。',
+  room_full: '房间已满或人数上限过低。',
+  not_found: '没有找到这条记录，请刷新后重试。',
+  forbidden: '你没有权限执行此操作，请联系房主。',
+  lease_expired: '本次联机已结束，请重新进入房间。',
+  invalid_proof: '入房验证失效，请重新进入房间。',
+  offline: '好友暂不在线，消息没有发出。',
+  turn_unavailable: '备用线路暂时不可用。',
+  unavailable: '暂时连不上主站，请检查网络后重试。',
+}
+export class LocalSignOutError extends Error {}
+export class ServiceError extends Error {
+  constructor(readonly code: string) {
+    super(t(Object.hasOwn(messages, code) ? messages[code] : '服务暂时不可用，请稍后再试。'))
+  }
+}
+export function accountServer(input: string) {
+  const value = input.trim()
+  const parsed = /^(?:https:\/\/|wss:\/\/)?([^/?#\\@\s]+)(?:\/ws|\/)?$/i.exec(value)
+  if (!parsed) throw new ServiceError('tls_required')
+  try {
+    const url = new URL('wss://' + parsed[1] + '/ws').href
+    if (publicNode(url)) return url
+  } catch {
+    // Do not leak a malformed server URL into any error or log.
+  }
+  throw new ServiceError('tls_required')
+}
+
+export function secureOrigin(center: string) {
+  if (!publicNode(center) || !center.startsWith('wss:')) throw new ServiceError('tls_required')
+  return new URL(center).origin.replace(/^wss:/, 'https:')
+}
+
+export function parseRoomInvite(text: string) {
+  const match = /^https:\/\/([^/?#\\@\s]+)\/#room=([0-9a-f]{32})$/.exec(text.trim())
+  if (!match) return
+  try {
+    const center = accountServer(match[1])
+    if (new URL(center).host !== match[1].toLowerCase()) return
+    return { center, invite: match[2] }
+  } catch {
+    return
+  }
+}
+
+async function request<T>(
+  center: string,
+  path: string,
+  body: object,
+  token?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const base = secureOrigin(center)
+  if (!/^(account|rooms|social)\/[a-z]+$/.test(path)) throw new ServiceError('invalid_request')
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const timer = setTimeout(abort, path === 'account/code' ? 18000 : 9500)
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
+  try {
+    const res = await fetch(base + '/v1/' + path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { Authorization: 'Bearer ' + token }),
+      },
+      cache: 'no-store',
+      keepalive: path === 'account/logout' || path === 'rooms/release',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    })
+    const data = await res.json()
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new ServiceError('unavailable')
+    if (!res.ok || data.error)
+      throw new ServiceError(typeof data.error === 'string' ? data.error : 'unavailable')
+    if (!validResponse(path, data)) throw new ServiceError('invalid_response')
+    return data
+  } catch (err) {
+    if (err instanceof ServiceError || signal?.aborted) throw err
+    throw new ServiceError('unavailable')
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+// Each account client is bound to exactly one verified HTTPS origin. Neither
+// invite links nor public discovery nodes can redirect account credentials.
+export class AccountClient {
+  private closed = false
+  private deleting = false
+  private expiredWhileDeleting = false
+  readonly #token: string
+  private vaultId?: string
+  private guestCenter: string
+  private writing = Promise.resolve()
+  profile: LocalProfile = { avatar: '', history: false }
+  private readonly lifetime = new AbortController()
+  constructor(
+    readonly center: string,
+    token: string,
+    readonly user: Account,
+    private readonly expiresAt: number,
+    saved?: SavedLogin,
+  ) {
+    secureOrigin(center)
+    this.#token = token
+    this.guestCenter = saved?.guestCenter ?? center
+    if (saved) {
+      this.vaultId = saved.id
+      this.profile = { avatar: saved.avatar, history: saved.history, network: saved.network }
+    }
+    if (
+      !/^[a-f0-9]{64}$/.test(token) ||
+      !/^[a-f0-9]{32}$/.test(user.id) ||
+      !user.name ||
+      !user.email ||
+      !Number.isSafeInteger(expiresAt)
+    )
+      throw new ServiceError('unauthorized')
+  }
+  expired?: () => void
+  async call<T = { ok: true }>(path: string, body: object = {}): Promise<T> {
+    if (this.closed) throw new ServiceError('unauthorized')
+    const deleting = path === 'account/delete'
+    if (deleting && this.deleting) throw new ServiceError('busy')
+    if (deleting) this.deleting = true
+    try {
+      const result = await request<T>(this.center, path, body, this.#token, this.lifetime.signal)
+      // A successful deletion revokes the session immediately. A concurrent
+      // inbox or rooms poll must not preempt the local history cleanup.
+      if (deleting) this.dispose()
+      return result
+    } catch (e) {
+      const denied = e instanceof ServiceError && e.code === 'unauthorized'
+      if (!this.closed && (denied || (deleting && this.expiredWhileDeleting))) {
+        if (this.deleting && !deleting) this.expiredWhileDeleting = true
+        else {
+          this.dispose()
+          this.expired?.()
+        }
+      }
+      if (this.closed && !denied) throw new ServiceError('unauthorized')
+      throw e
+    } finally {
+      if (deleting) this.deleting = false
+    }
+  }
+  async code(purpose: CodePurpose, email: string) {
+    return this.call('account/code', { email, purpose, language: locale() })
+  }
+  private credential() {
+    return {
+      guestCenter: this.guestCenter,
+      center: this.center,
+      token: this.#token,
+      expiresAt: this.expiresAt,
+      ...this.profile,
+    }
+  }
+  get remembered() {
+    return !!this.vaultId
+  }
+  async remember(enabled: boolean, guestCenter = this.center, signal?: AbortSignal) {
+    this.guestCenter = guestCenter
+    if (enabled) this.vaultId = await rememberLogin(this.credential(), undefined, signal)
+    else await forgetLogin(undefined, signal)
+  }
+  setLocalProfile(next: LocalProfile) {
+    this.profile = next
+    const id = this.vaultId
+    if (!id || this.closed) return Promise.resolve()
+    this.writing = this.writing
+      .catch(() => {})
+      .then(async () => {
+        if (this.vaultId === id && !this.closed) await rememberLogin(this.credential(), id)
+      })
+    return this.writing
+  }
+  forget() {
+    const id = this.vaultId
+    this.vaultId = undefined
+    return id ? forgetLogin(id) : Promise.resolve(false)
+  }
+  dispose() {
+    this.closed = true
+    this.lifetime.abort()
+  }
+  // Explicit sign-out removes local access immediately, even offline.
+  // Keep the revocation request independent of pending UI work.
+  async signOut() {
+    const pending = this.closed
+      ? Promise.resolve(true)
+      : request(this.center, 'account/logout', {}, this.#token).then(
+          () => true,
+          () => false,
+        )
+    this.dispose()
+    try {
+      await this.forget()
+    } catch {
+      throw new LocalSignOutError()
+    }
+    if (!(await pending)) throw new ServiceError('unavailable')
+  }
+  async endTemporarySession() {
+    if (!this.remembered && !this.closed) await this.signOut().catch(() => {})
+  }
+  async saveProfile(name: string) {
+    const { user } = await this.call<{ user: Account }>('account/profile', { name })
+    this.user.name = user.name
+  }
+  rooms() {
+    return this.call<{ rooms: SavedRoom[]; pending: JoinRequest[] }>('rooms/list')
+  }
+  withdraw({ id, requestedAt }: JoinRequest) {
+    return this.call<{ ok: true; status?: 'member' }>('rooms/withdraw', { roomId: id, requestedAt })
+  }
+  details(roomId: string) {
+    return this.call<RoomDetails>('rooms/get', { roomId })
+  }
+}
+
+export function loginCode(center: string, email: string, signal?: AbortSignal) {
+  return request<{ ok: boolean }>(
+    center,
+    'account/code',
+    { email, purpose: 'login', language: locale() },
+    undefined,
+    signal,
+  )
+}
+export async function login(
+  center: string,
+  email: string,
+  code: string,
+  name: string,
+  signal?: AbortSignal,
+  remember = false,
+) {
+  const device = native ? 'Weavora · Windows' : 'Weavora · Web'
+  const result = await request<{ user: Account; token: string; expiresAt: number }>(
+    center,
+    'account/login',
+    { email, code, device, remember, ...(name.trim() && { name: name.trim() }) },
+    undefined,
+    signal,
+  )
+  return new AccountClient(center, result.token, result.user, result.expiresAt)
+}
+
+export async function restoreLogin(guestCenter: string = OFFICIAL, signal?: AbortSignal) {
+  const saved = await loadLogin()
+  // A changed guest configuration must neither receive a saved token nor
+  // automatically revive a different authority's login.
+  if (!saved || saved.guestCenter !== guestCenter || signal?.aborted) return
+  const center = saved.center
+  if (saved.expiresAt <= Date.now()) {
+    await forgetLogin(saved.id)
+    return
+  }
+  try {
+    const { user } = await request<{ user: Account }>(center, 'account/me', {}, saved.token, signal)
+    return new AccountClient(center, saved.token, user, saved.expiresAt, saved)
+  } catch (e) {
+    if (e instanceof ServiceError && e.code === 'unauthorized') await forgetLogin(saved.id)
+    throw e
+  }
+}

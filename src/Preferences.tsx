@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react'
 import { AudioLines, Globe, Headphones, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
+import { Language } from './AccountPanel'
+import { type AccountClient } from './account'
+import { locale, t } from './i18n'
+import { clearAccountHistory } from './chatHistory'
 import { Voice } from './audio'
 import { voiceProfiles, voiceQuality } from './voiceQuality'
 import { deviceId } from './rtc'
@@ -24,6 +28,7 @@ import {
 const sections = ['个人资料', '语音与音频', '网络设置', '通用设置']
 const icons = [UserRound, Headphones, Globe, SlidersHorizontal]
 export function Preferences({
+  client,
   settings: p,
   patch,
   notice,
@@ -32,6 +37,7 @@ export function Preferences({
   initial,
   ip,
 }: {
+  client?: AccountClient
   settings: Settings
   patch: Patch
   notice: Notice
@@ -41,6 +47,22 @@ export function Preferences({
   ip?: string
 }) {
   const [tab, set] = useState(initial)
+  const [confirmFor, confirm] = useState<AccountClient>()
+  const [clearing, clearBusy] = useState(false)
+  const confirming = !!client && client === confirmFor && !voice
+  async function clearHistory() {
+    if (!confirming || clearing) return
+    clearBusy(true)
+    try {
+      await clearAccountHistory(client.center, client.user.id)
+      notice(t('已清除当前账号在本机的所有房间聊天记录'))
+    } catch {
+      notice(t('清除失败，请检查设备存储权限。'))
+    } finally {
+      clearBusy(false)
+      confirm(undefined)
+    }
+  }
   const [draft, update] = useState(p)
   const [id, identify] = useState('')
   const [test, monitor] = useState(false)
@@ -65,7 +87,7 @@ export function Preferences({
       audio
         .devices()
         .then(list)
-        .catch(() => notice('没找到音频设备，请检查耳机和麦克风'))
+        .catch(() => notice(t('没找到音频设备，请检查耳机和麦克风')))
     }
     refresh()
     navigator.mediaDevices?.addEventListener('devicechange', refresh)
@@ -92,43 +114,69 @@ export function Preferences({
     patch(v)
     if (!voice) void audio.configure(v)
   }
-  function save() {
+  const [saving, busy] = useState(false)
+  function dismiss() {
+    if (!saving && !confirming) close()
+  }
+  async function save() {
+    if (saving || confirming) return
     try {
       const name = draft.name.trim()
-      if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('请填写有效昵称')
-      const urls = validateServers(draft.stun)
-      const { signalMode, lanMode } = draft
-      const center = validateCenter(draft.center)
-      const server = validateSignalServer({ ...draft, center })
-      patch({ name, avatar: draft.avatar, server, center, signalMode, stun: urls.join('\n'), lanMode })
+      if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error(t('请填写有效昵称'))
+      // Device, voice and general settings are already live. Never
+      // restore their initial values from the profile/network draft.
+      const changed: Partial<Settings> = {}
+      if (name !== p.name) changed.name = name
+      if (draft.avatar !== p.avatar) changed.avatar = draft.avatar
+      const network = ['stun', 'server', 'center', 'signalMode', 'lanMode'] as const
+      if (network.some((key) => draft[key] !== p[key])) {
+        const urls = validateServers(draft.stun)
+        const { signalMode, lanMode } = draft
+        const center = validateCenter(draft.center)
+        const server = validateSignalServer({ ...draft, center })
+        Object.assign(changed, { server, center, signalMode, stun: urls.join('\n'), lanMode })
+      }
+      if (client && name !== client.user.name) {
+        busy(true)
+        await client.saveProfile(name)
+      }
+      if (Object.keys(changed).length) patch(changed)
       close()
     } catch (e) {
       notice(err(e))
+    } finally {
+      busy(false)
     }
   }
   return (
-    <Modal title="设置" close={save} wide>
-      <div className="prefs">
+    <Modal title={t('设置')} close={dismiss} wide>
+      <div className="prefs" inert={saving} aria-busy={saving}>
         <nav>
           {sections.map((s, i) => {
             const Icon = icons[i]
             return (
-              <button className={tab === i ? 'on' : ''} key={s} onClick={() => set(i)}>
+              <button className={tab === i ? 'on' : ''} aria-label={t(s)} key={s} onClick={() => set(i)}>
                 <Icon />
-                {s}
+                {s === '网络设置' && locale() === 'en' ? t('网络') : t(s)}
               </button>
             )
           })}
         </nav>
-        <section>
+        <section key={tab}>
           {tab === 0 && (
             <>
-              <ProfileField value={draft} patch={pref} notice={notice} />
-              <p>加入房间后，队友才能看到你的头像和昵称。</p>
+              <ProfileField value={draft} patch={pref} notice={notice} maxLength={client ? 20 : undefined} />
+              <p>
+                {!client
+                  ? t('加入房间后，队友才能看到你的头像和昵称。')
+                  : client.remembered
+                    ? t('昵称会同步到账号。已勾选「保持登录」，头像保存在本机，退出登录后清除。')
+                    : t('昵称会同步到账号。未勾选「保持登录」，头像仅本次登录有效。')}
+              </p>
               <details className="device-info">
-                <summary>查看设备编号</summary>
-                <code>{id || '正在准备设备编号…'}</code>
-                <p>此编号用于识别这台设备。用于验证身份的密钥只保存在本机。</p>
+                <summary>{t('查看设备编号')}</summary>
+                <code>{id || t('正在准备设备编号…')}</code>
+                <p>{t('此编号用于识别这台设备。用于验证身份的密钥只保存在本机。')}</p>
               </details>
             </>
           )}
@@ -137,25 +185,47 @@ export function Preferences({
               <div className="audio-fields">
                 {(['input', 'output'] as const).map((key) => (
                   <label className="field" key={key}>
-                    {key === 'input' ? '麦克风' : '扬声器'}
+                    {key === 'input' ? t('麦克风') : t('扬声器')}
                     <select value={p[key]} onChange={(e) => sound({ [key]: e.target.value })}>
-                      <option value="">系统默认设备</option>
+                      <option value="">{t('系统默认设备')}</option>
                       {devices[key === 'input' ? 'inputs' : 'outputs']
                         .filter((d) => d.deviceId && d.deviceId !== 'default')
                         .map((d, i) => (
                           <option key={d.deviceId} value={d.deviceId}>
-                            {d.label || '设备 ' + (i + 1)}
+                            {d.label || t('设备 {number}', { number: i + 1 })}
                           </option>
                         ))}
                     </select>
                   </label>
                 ))}
               </div>
-              <Range label="麦克风音量" value={p.gain} onChange={(gain) => sound({ gain })} />
-              <Range label="扬声器音量" value={p.volume} onChange={(volume) => sound({ volume })} />
+              <Range label={t('麦克风音量')} value={p.gain} onChange={(gain) => sound({ gain })} />
+              <Range label={t('扬声器音量')} value={p.volume} onChange={(volume) => sound({ volume })} />
+              <div className="row">
+                <button className="btn" onClick={async () => monitor(await audio.test(!test))}>
+                  {test ? (
+                    <>
+                      <StopCircle />
+                      {t('停止测试')}
+                    </>
+                  ) : (
+                    <>
+                      <AudioLines />
+                      {t('麦克风测试')}
+                    </>
+                  )}
+                </button>
+                <meter aria-label={t('处理后的麦克风音量')} value={test ? level : 0} max={1} />
+              </div>
+              <p className="audio-hint">{t('建议戴耳机试听。测试期间队友听不到你。')}</p>
+              {test && overloaded && (
+                <p role="alert" className="mic-overload">
+                  {t('麦克风输入过响，可能破音。请稍微远离麦克风，或调低 Windows 输入音量。')}
+                </p>
+              )}
               <div className="audio-fields">
                 <label className="field">
-                  语音音质
+                  {t('语音音质')}
                   <select
                     value={p.voiceQuality}
                     onChange={(e) => patch({ voiceQuality: voiceQuality(e.target.value) })}
@@ -163,14 +233,14 @@ export function Preferences({
                   >
                     {Object.entries(voiceProfiles).map(([key, { label, kbps }]) => (
                       <option key={key} value={key}>
-                        {label} · {key === 'auto' ? '16–' : ''}
+                        {t(label)} · {key === 'auto' ? '16–' : ''}
                         {kbps} kbps
                       </option>
                     ))}
                   </select>
                 </label>
                 <label className="field">
-                  麦克风降噪
+                  {t('麦克风降噪')}
                   <select
                     disabled={p.rawVoice}
                     value={p.rawVoice || !p.noise ? 'off' : p.strongNoise ? 'strong' : 'balanced'}
@@ -178,51 +248,29 @@ export function Preferences({
                       sound({ noise: target.value !== 'off', strongNoise: target.value === 'strong' })
                     }
                   >
-                    <option value="balanced">均衡 · 减弱键鼠声</option>
-                    <option value="strong">强力 · 适合网吧</option>
-                    <option value="off">关闭降噪</option>
+                    <option value="balanced">{t('均衡 · 减弱键鼠声')}</option>
+                    <option value="strong">{t('强力 · 适合网吧')}</option>
+                    <option value="off">{t('关闭降噪')}</option>
                   </select>
                 </label>
               </div>
               <p className="audio-hint" id="quality-hint">
                 {p.voiceQuality === 'auto'
-                  ? '根据直连人数和网络状况自动调节。'
-                  : '这是发给每位直连队友的音质上限，网络不稳时会降低。'}
-                中转时使用 56 kbps。
+                  ? t('根据直连人数和网络状况自动调节。')
+                  : t('这是发给每位直连队友的音质上限，网络不稳时会降低。')}{' '}
+                {t('中转时使用 56 kbps。')}
               </p>
-              <Toggle label="原声模式" value={p.rawVoice} onChange={(rawVoice) => sound({ rawVoice })} />
+              <Toggle label={t('原声模式')} value={p.rawVoice} onChange={(rawVoice) => sound({ rawVoice })} />
               {p.rawVoice && (
-                <p className="audio-hint">暂时关闭降噪和自动音量。建议在安静的地方戴耳机使用。</p>
-              )}
-              <div className="row">
-                <button className="btn" onClick={async () => monitor(await audio.test(!test))}>
-                  {test ? (
-                    <>
-                      <StopCircle />
-                      停止测试
-                    </>
-                  ) : (
-                    <>
-                      <AudioLines />
-                      麦克风测试
-                    </>
-                  )}
-                </button>
-                <meter aria-label="处理后的麦克风音量" value={test ? level : 0} max={1} />
-              </div>
-              <p>建议戴耳机试听。测试期间队友听不到你。</p>
-              {test && overloaded && (
-                <p role="alert" className="mic-overload">
-                  麦克风输入过响，可能破音。请稍微远离麦克风，或调低 Windows 输入音量。
-                </p>
+                <p className="audio-hint">{t('暂时关闭降噪和自动音量。建议在安静的地方戴耳机使用。')}</p>
               )}
               {!p.rawVoice && p.noise && p.strongNoise && (
-                <p>轻声说话被压低时可切回均衡。旁人说话很响时，建议使用近嘴耳麦并开启按键说话。</p>
+                <p>{t('轻声说话被压低时可切回均衡。旁人说话很响时，建议使用近嘴耳麦并开启按键说话。')}</p>
               )}
-              <Toggle label="按键说话" value={p.ptt} onChange={(ptt) => sound({ ptt })} />
+              <Toggle label={t('按键说话')} value={p.ptt} onChange={(ptt) => sound({ ptt })} />
               {p.ptt && (
                 <label className="field">
-                  按住以下按键发言
+                  {t('按住以下按键发言')}
                   <select value={p.hotkey} onChange={(e) => patch({ hotkey: e.target.value })}>
                     {hotkeys.map((code) => (
                       <option value={code} key={code}>
@@ -232,9 +280,9 @@ export function Preferences({
                   </select>
                 </label>
               )}
-              <Toggle label="回声消除" value={p.echo} onChange={(echo) => sound({ echo })} />
+              <Toggle label={t('回声消除')} value={p.echo} onChange={(echo) => sound({ echo })} />
               <Toggle
-                label="自动调节麦克风音量"
+                label={t('自动调节麦克风音量')}
                 disabled={p.rawVoice}
                 value={!p.rawVoice && p.agc}
                 onChange={(agc) => sound({ agc })}
@@ -242,48 +290,104 @@ export function Preferences({
             </>
           )}
           {tab === 2 && (
-            <NetworkSettings draft={draft} pref={pref} notice={notice} ip={ip} inRoom={!!voice} />
+            <NetworkSettings
+              account={!!client}
+              draft={draft}
+              pref={pref}
+              notice={notice}
+              ip={ip}
+              inRoom={!!voice}
+            />
           )}
           {tab === 3 && (
             <>
               <Toggle
-                label="开机时启动"
+                label={t('提到我或窗口在后台时播放提示音')}
+                value={p.alerts}
+                onChange={(alerts) => patch({ alerts })}
+              />
+              <Toggle
+                label={t('在本机保存房间文字消息')}
+                disabled={!client}
+                value={!!client && p.history}
+                onChange={(history) => patch({ history })}
+              />
+              {client ? (
+                <div>
+                  <small>{t('仅对登录后保存的房间生效，每个房间保留最近 200 条。公共电脑请勿开启。')}</small>
+                  <p className="audio-hint">
+                    {client.remembered
+                      ? t('已勾选「保持登录」，本机会记住此开关，退出登录后重置。')
+                      : t('未勾选「保持登录」，此开关仅本次登录有效。')}{' '}
+                    {t('关闭后停止保存，已有记录仅隐藏，不会删除。')}
+                  </p>
+                  <button className="link" disabled={!!voice || clearing} onClick={() => confirm(client)}>
+                    {t('清除本机所有房间聊天记录')}
+                  </button>
+                  {voice && <small> · {t('请先离开房间')}</small>}
+                </div>
+              ) : (
+                <small>{t('登录后可在固定房间使用，临时房间不会保存消息。')}</small>
+              )}
+              <Language />
+              <Toggle
+                label={t('开机时启动')}
                 value={native && p.startup}
                 disabled={!native}
                 onChange={(startup) => patch({ startup })}
               />
               <Toggle
-                label="最小化到系统托盘"
+                label={t('最小化到系统托盘')}
                 value={native && p.tray}
                 disabled={!native}
                 onChange={(tray) => patch({ tray })}
               />
-              {!native && <small>系统选项在 Windows 客户端中可用</small>}
+              {!native && <small>{t('系统选项在 Windows 客户端中可用')}</small>}
               <label className="field">
-                外观
+                {t('外观')}
                 <select value={p.theme} onChange={(e) => patch({ theme: e.target.value })}>
-                  <option value="iris">星夜紫</option>
-                  <option value="blue">深海蓝</option>
+                  <option value="iris">{t('星夜紫')}</option>
+                  <option value="blue">{t('深海蓝')}</option>
+                  <option value="light">{t('晨雾白')}</option>
                 </select>
               </label>
-              <h4>房间快捷键</h4>
-              <p>麦克风　Ctrl + Shift + M</p>
-              <p>耳机　　Ctrl + Shift + D</p>
+              <h4>{t('房间快捷键')}</h4>
+              <p>{t('麦克风')}　Ctrl + Shift + M</p>
+              <p>{t('耳机')}　　Ctrl + Shift + D</p>
               <p>
-                织界 Lite　v{version} Alpha · {native ? 'Windows x64' : '浏览器'}
+                {t('织界 Lite')}　v{version} · {native ? 'Windows x64' : t('浏览器')}
               </p>
             </>
           )}
         </section>
       </div>
       <div className="row actions">
-        <button className="link" onClick={close}>
-          返回
+        <small className="grow">{t('语音和通用设置立即生效。资料和网络设置点「完成」保存。')}</small>
+        <button className="link" disabled={saving} onClick={dismiss}>
+          {t('返回')}
         </button>
-        <button className="primary btn" onClick={save}>
-          完成
+        <button className="primary btn" disabled={saving} onClick={save}>
+          {t('完成')}
         </button>
       </div>
+      {confirming && (
+        <Modal
+          title={t('清除本机所有房间聊天记录')}
+          close={() => {
+            if (!clearing) confirm(undefined)
+          }}
+        >
+          <p>{t('将永久删除当前账号在这台设备上的所有房间聊天记录。其他账号和其他设备的记录不受影响。')}</p>
+          <div className="row actions">
+            <button className="btn" disabled={clearing} onClick={() => confirm(undefined)}>
+              {t('取消')}
+            </button>
+            <button className="btn danger" disabled={clearing} onClick={clearHistory}>
+              {t('确认清除')}
+            </button>
+          </div>
+        </Modal>
+      )}
     </Modal>
   )
 }

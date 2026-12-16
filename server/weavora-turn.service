@@ -1,0 +1,29 @@
+[Unit]
+Description=Weavora optional coturn relay
+After=network-online.target
+Wants=network-online.target
+Conflicts=shutdown.target
+
+[Service]
+User=turnserver
+Group=turnserver
+LoadCredential=turnserver.conf:/etc/weavora-turn/turnserver.conf
+ExecStart=/usr/bin/turnserver -c %d/turnserver.conf --pidfile=
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

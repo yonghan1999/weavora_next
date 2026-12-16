@@ -13,11 +13,14 @@ async function player(page: Page, name: string) {
     const mic = audio.createMediaStreamDestination()
     tone.connect(mic)
     tone.start()
+    let sound: MediaStreamTrack | null = null
     const room = new Room(
       { name, avatar: '' },
       { allowLocal: true, stun: [], server: '', lan: '', track: mic.stream.getAudioTracks()[0] },
       () => {},
-      () => {},
+      (id, track) => {
+        if (id === 'screen-share') sound = track
+      },
       () => {},
     )
     if (name === 'A') room.create('Sharing', 4)
@@ -32,6 +35,7 @@ async function player(page: Page, name: string) {
       reverse: false,
       release: () => {},
       tracks: [] as MediaStreamTrack[],
+      sound: [] as MediaStreamTrack[],
       audio: [] as unknown[],
       video: undefined as DisplayMediaStreamOptions['video'],
     }
@@ -52,12 +56,20 @@ async function player(page: Page, name: string) {
           picker.release = resolve
         })
       const stream = canvas.captureStream(30)
+      if (picker.mode === 'sound') {
+        const destination = audio.createMediaStreamDestination()
+        tone.connect(destination)
+        const audioTrack = destination.stream.getAudioTracks()[0]
+        stream.addTrack(audioTrack)
+        picker.sound.push(audioTrack)
+      }
       picker.tracks.push(stream.getVideoTracks()[0])
       return stream
     }
     return {
       picker,
       room,
+      listening: () => sound?.id ?? null,
       pc: (peer: string) => room['links'].get(peer)!.pc,
       sending: (peer: string) =>
         room['links']
@@ -223,7 +235,7 @@ test('only selected direct viewers can opt in, decode changing frames and opt ou
   await setup(browser, page, 3, async ([a, b, c]) => {
     const probe = await b.client.evaluateHandle(({ room, pc }, peer) => {
       const original = pc(peer)
-      const sound = original.getReceivers().find((r) => r.track.kind === 'audio')!.track
+      const sound = room['links'].get(peer)!.remoteTrack
       const video = document.createElement('video')
       video.muted = true
       video.autoplay = true
@@ -237,7 +249,7 @@ test('only selected direct viewers can opt in, decode changing frames and opt ou
           if (pc(peer) !== original || sound.readyState !== 'live') return 0
           const stats = await original.getStats()
           return (
-            [...stats.values()].find((row) => row.type === 'inbound-rtp' && row.kind === 'audio')
+            [...stats.values()].find((row) => row.type === 'inbound-rtp' && row.trackIdentifier === sound.id)
               ?.packetsReceived ?? 0
           )
         },
@@ -382,5 +394,205 @@ test('picker denial and late completion after leaving never publish capture', as
     }, b.id)
     expect(states).toEqual([true, 'closed', ['ended']])
     expect(await b.client.evaluate(({ room }) => room.state.screen?.available ?? [])).toEqual([])
+  })
+})
+
+test('system audio needs both explicit choices, uses a separate sender and stops without muting voice', async ({
+  browser,
+  page,
+}) => {
+  await setup(browser, page, 3, async ([a, b, c]) => {
+    await a.client.evaluate(({ room, picker }, id) => {
+      picker.mode = 'sound'
+      return room.screens.start([id])
+    }, b.id)
+    expect(
+      await a.client.evaluate(({ picker, room }) => [
+        picker.sound[0].readyState,
+        room.state.screen?.localAudio,
+      ]),
+    ).toEqual(['ended', false])
+    await a.client.evaluate(({ room, picker }, id) => {
+      room.screens.stop()
+      picker.mode = 'allow'
+      return room.screens.start([id], '720p15', true)
+    }, b.id)
+    expect(
+      await a.client.evaluate(({ room }) => [!!room.state.screen?.error, room.state.screen?.localAudio]),
+    ).toEqual([true, false])
+    await a.client.evaluate(({ room, picker }, id) => {
+      room.screens.stop()
+      picker.mode = 'sound'
+      return room.screens.start([id], '1080p30', true)
+    }, b.id)
+    const audio = (id: string) =>
+      a.client.evaluate(({ room }, peer) => {
+        const tx = room['links'].get(peer)!.screenAudio.sender
+        return tx.track ? tx.getParameters().encodings[0].maxBitrate : null
+      }, id)
+    expect(await audio(b.id)).toBeNull()
+    await watch(b, a)
+    await expect.poll(() => audio(b.id)).toBe(96000)
+    await noAccess(c, a)
+    expect(await audio(c.id)).toBeNull()
+    const listening = () =>
+      b.client.evaluate(({ room, listening }, id) => {
+        const link = room['links'].get(id)!
+        return listening() === link.screenAudio.receiver.track.id && listening() !== link.remoteTrack.id
+      }, a.id)
+    expect(await listening()).toBe(true)
+    await b.client.evaluate(({ room }) => room.screens.muteSound(true))
+    expect(await listening()).toBe(false)
+    await b.client.evaluate(({ room }) => room.screens.muteSound(false))
+    expect(await listening()).toBe(true)
+    await a.client.evaluate(({ room }, peer) => room.screens.setTurn(peer, true), b.id)
+    await encoding(a, b, 15, 600000)
+    await expect.poll(() => audio(b.id)).toBe(48000)
+    await a.client.evaluate(({ room }) => room.screens.stopSound())
+    await expect.poll(() => audio(b.id)).toBeNull()
+    await expect.poll(listening).toBe(false)
+    expect(
+      await a.client.evaluate(
+        ({ room, picker, sending }, id) => [
+          picker.sound.at(-1)!.readyState,
+          sending(id),
+          room['links']
+            .get(id)!
+            .pc.getSenders()
+            .some((s) => s.track?.kind === 'audio'),
+        ],
+        b.id,
+      ),
+    ).toEqual(['ended', true, true])
+  })
+})
+
+test('losing the sharing channel stops screen and sound and warns both sides while voice stays connected', async ({
+  page,
+  browser,
+}) => {
+  await setup(browser, page, 2, async ([a, b]) => {
+    await a.client.evaluate(({ room, picker }, peer) => {
+      picker.mode = 'sound'
+      return room.screens.start([peer], '720p30', true)
+    }, b.id)
+    await watch(b, a)
+    await expect.poll(() => b.client.evaluate(({ listening }) => !!listening())).toBe(true)
+    await a.client.evaluate(({ room }, peer) => room['links'].get(peer)!.screen.close(), b.id)
+    for (const p of [a, b]) {
+      await expect.poll(() => p.client.evaluate(({ room }) => room.state.screen?.error)).toContain('重新连接')
+      expect(
+        await p.client.evaluate(({ room, listening }) => [
+          room.state.phase,
+          !!room.state.screen?.local,
+          !!room.state.screen?.watching,
+          !!listening(),
+        ]),
+      ).toEqual(['connected', false, false, false])
+    }
+    expect(
+      await a.client.evaluate(
+        ({ picker, room }, peer) => [
+          picker.tracks[0].readyState,
+          picker.sound[0].readyState,
+          room['links']
+            .get(peer)!
+            .pc.getSenders()
+            .some((s) => s.track?.kind === 'audio' && s.track.readyState === 'live'),
+        ],
+        b.id,
+      ),
+    ).toEqual(['ended', 'ended', true])
+    await noAccess(b, a)
+  })
+})
+
+test('a direct path change cannot revive stopped viewing or approve a different share or channel', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const path = '/src/screenShare.ts'
+    const { ScreenShare }: typeof import('../src/screenShare') = await import(path)
+    type State = import('../src/screenShare').ScreenState
+    const first = 'a'.repeat(22),
+      next = 'b'.repeat(22)
+    const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas') as HTMLCanvasElement
+    const track = canvas.captureStream().getVideoTracks()[0]
+    function setup() {
+      let screen: State | undefined
+      const sounds: (MediaStreamTrack | null)[] = []
+      const sharing = new ScreenShare(
+        (s) => {
+          screen = s
+        },
+        (track) => sounds.push(track),
+      )
+      function attach(turn: boolean, previous?: RTCDataChannel) {
+        const sent: string[] = []
+        const channel = {
+          readyState: 'open',
+          bufferedAmount: 0,
+          send: (value: string) => sent.push(value),
+        } as unknown as RTCDataChannel
+        const video = { receiver: { track } } as RTCRtpTransceiver
+        sharing.attach('player', channel, video, video, turn, previous)
+        return {
+          channel,
+          watchCount: () => sent.filter((s) => s.startsWith('watch ')).length,
+          receive: (data: string) => channel.onmessage?.call(channel, new MessageEvent('message', { data })),
+        }
+      }
+      const original = attach(true)
+      original.receive('sound ' + first)
+      sharing.watch('player')
+      return {
+        sharing,
+        original,
+        attach,
+        sounds,
+        visible: () => screen?.watching?.peer,
+        available: () => screen?.available,
+      }
+    }
+    const stopped = setup()
+    const direct = stopped.attach(false, stopped.original.channel)
+    stopped.sharing.unwatch()
+    direct.receive('sound ' + first)
+    const cancelled = [direct.watchCount(), !!stopped.visible(), stopped.sounds.at(-1) === null]
+    const replaced = setup()
+    const fresh = replaced.attach(false, replaced.original.channel)
+    fresh.receive('sound ' + next)
+    fresh.receive('sound ' + next)
+    const changed = [
+      fresh.watchCount(),
+      !!replaced.visible(),
+      replaced.available(),
+      replaced.sounds.at(-1) === null,
+    ]
+    const ended = setup()
+    const now = ended.attach(false, ended.original.channel)
+    now.receive('empty ' + next)
+    now.receive('offer ' + first)
+    const idle = [now.watchCount(), !!ended.visible(), ended.sounds.at(-1) === null]
+    const stale = setup()
+    const unrelated = stale.attach(false, stopped.original.channel)
+    unrelated.receive('sound ' + first)
+    const wrong = [unrelated.watchCount(), !!stale.visible(), stale.sounds.at(-1) === null]
+    const closed = setup()
+    Object.assign(closed.original.channel, { readyState: 'closed' })
+    const other = closed.attach(false, closed.original.channel)
+    other.receive('offer ' + first)
+    const offline = [other.watchCount(), !!closed.visible(), closed.sounds.at(-1) === null]
+    for (const item of [stopped, replaced, ended, stale, closed]) item.sharing.close()
+    track.stop()
+    return { cancelled, changed, idle, wrong, offline }
+  })
+  expect(result).toEqual({
+    cancelled: [0, false, true],
+    changed: [0, false, ['player'], true],
+    idle: [0, false, true],
+    wrong: [0, false, true],
+    offline: [0, false, true],
   })
 })

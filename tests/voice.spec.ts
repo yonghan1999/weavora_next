@@ -145,7 +145,9 @@ test('four-person local WebRTC mesh carries Opus in all twelve directions', asyn
       let opus = 0
       for (const link of links) {
         const stats = await link.pc.getStats()
+        const mic = link.pc.getTransceivers().find((t) => t.receiver.track === link.remoteTrack)!
         stats.forEach((row) => {
+          if (row.kind !== 'audio' || row.mid !== mic.mid) return
           if (row.type === 'outbound-rtp') bytes += row.bytesSent
           if (
             row.type === 'inbound-rtp' &&

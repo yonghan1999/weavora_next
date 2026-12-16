@@ -32,7 +32,8 @@ async function directVoice(page: Page, forward: Start = [], backward: Start = []
     await a.accept(await b.describe(await a.describe()))
     await Promise.all(ready)
     await Promise.all([a.enable(track, ...forward), b.enable(track, ...backward)])
-    const sender = a.pc.getSenders().find((s) => s.track === track)!
+    const mic = a.pc.getTransceivers().find((t) => t.sender.track === track)!
+    const sender = mic.sender
     const other = b.pc.getSenders().find((s) => s.track === track)!
     const realStats = a.pc.getStats.bind(a.pc)
     // Only substitute receiver feedback. Keep the real peer connection,
@@ -40,6 +41,19 @@ async function directVoice(page: Page, forward: Start = [], backward: Start = []
     function feedback(link: InstanceType<typeof Link>, timestamp: number, fractionLost: number) {
       link.pc.getStats = async () =>
         new Map<string, object>([
+          // The screen soundtrack has its own audio transceiver. Its
+          // newer loss report must not throttle or mask microphone feedback.
+          ['screen', { type: 'outbound-rtp', kind: 'audio', mid: link.screenAudio.mid }],
+          [
+            'remote-screen',
+            {
+              type: 'remote-inbound-rtp',
+              kind: 'audio',
+              localId: 'screen',
+              timestamp: timestamp + 10,
+              fractionLost: 0.6,
+            },
+          ],
           ['remote-audio', { type: 'remote-inbound-rtp', kind: 'audio', timestamp, fractionLost }],
           [
             'remote-video',
@@ -52,7 +66,9 @@ async function directVoice(page: Page, forward: Start = [], backward: Start = []
     return {
       async opusTarget() {
         const stats = await realStats()
-        const row = [...stats.values()].find((r) => r.type === 'outbound-rtp' && r.kind === 'audio')
+        const row = [...stats.values()].find(
+          (r) => r.type === 'outbound-rtp' && r.kind === 'audio' && r.mid === mic.mid,
+        )
         if (row?.packetsSent > 0 && stats.get(row.codecId)?.mimeType.toLowerCase() === 'audio/opus')
           return row.targetBitrate
       },
@@ -291,7 +307,7 @@ test('an unavailable priority hint does not break direct voice settings', async 
     const [track] = ctx.createMediaStreamDestination().stream.getAudioTracks()
     try {
       await a.describe()
-      const sender = a.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')!.sender
+      const sender = a.pc.getTransceivers().find((t) => t.receiver.track === a.remoteTrack)!.sender
       const set = sender.setParameters.bind(sender)
       const writes: (number | undefined)[] = []
       sender.setParameters = async (params) => {

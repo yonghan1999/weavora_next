@@ -86,6 +86,8 @@ def check_stack(stack, center):
         time.sleep(0.2)
     stack.status()
     assert output(stack, "exec", "-T", "signal", "id", "-u") == "65532"
+    # Production account traffic can never use this cleartext test Caddy.
+    assert request(port, "/v1/account/me", "{}")[0] == (403 if center else 404)
     status, body = request(port, "/v1/nodes")
     if center:
         assert status == 200 and json.loads(body)["nodes"][0]["url"] == CENTER
@@ -97,8 +99,15 @@ def check_stack(stack, center):
 def exercise(app, binary, center):
     project = containers.new_project()
     stack = containers.Stack(app, {"project": project})
-    spec = containers.spec(app, CENTER if center else None)
+    credentials = app / "accounts.env" if center else None
+    if credentials:
+        credentials.write_text("# synthetic test configuration\n")
+        credentials.chmod(0o640)
+    spec = containers.spec(app, CENTER if center else None, credentials=credentials)
     spec["name"] = project
+    if credentials:
+        # CI is non-root and cannot chgrp to 65532. Match the test file group.
+        spec["services"]["signal"]["group_add"] = [str(credentials.stat().st_gid)]
     for service in spec["services"].values():
         service["pull_policy"] = "never"
     spec["services"]["caddy"]["ports"] = ["127.0.0.1::8080"]

@@ -250,3 +250,198 @@ test('a cancelled offer cannot reopen after a late picker, and a failed write is
     await guest.close()
   }
 })
+
+test('screen viewer can fullscreen, pop out, dock and close without leaving the room', async ({
+  browser,
+  page: host,
+}) => {
+  const guest = await browser.newPage()
+  try {
+    await join(host, guest)
+    await guest.setViewportSize({ width: 760, height: 520 })
+    await button(host, '共享屏幕').click()
+    await expect(host.getByRole('checkbox', { name: '共享系统声音' })).not.toBeChecked()
+    await button(host, '选择共享内容').click()
+    await button(guest, '观看屏幕').click()
+    const video = guest.locator('video')
+    const full = (p: Page) =>
+      p.evaluate(() => document.fullscreenElement?.classList.contains('screen-view') ?? false)
+    await button(guest, '全屏').click()
+    await expect.poll(() => full(guest)).toBe(true)
+    await guest.keyboard.press('Escape')
+    await expect.poll(() => full(guest)).toBe(false)
+    await expect(video).toBeVisible()
+    async function open() {
+      const creating = guest.waitForEvent('popup')
+      await button(guest, '独立窗口').click()
+      const popup = await creating
+      await popup.setViewportSize({ width: 1280, height: 800 })
+      await expect(popup).toHaveURL(/\/screen\.html$/)
+      await expect
+        .poll(() => popup.locator('video').evaluate((v: HTMLVideoElement) => v.videoWidth))
+        .toBeGreaterThan(0)
+      await expect(video).toHaveCount(0)
+      await expect(guest.getByRole('dialog')).toHaveCount(0)
+      expect(await popup.locator('video').evaluate((v) => v.clientWidth)).toBeGreaterThan(760)
+      return popup
+    }
+    const popup = await open()
+    await popup.locator('video').dblclick()
+    await expect.poll(() => full(popup)).toBe(true)
+    await popup.keyboard.press('Escape')
+    await expect.poll(() => full(popup)).toBe(false)
+    await button(popup, '返回主窗口').click()
+    await expect.poll(() => popup.isClosed()).toBe(true)
+    await expect(video).toBeVisible()
+    await expect(host.getByTitle('预览共享画面')).toContainText('1 人观看')
+    await (await open()).close()
+    await expect(host.getByTitle('预览共享画面')).toContainText('0 人观看')
+    await expect(guest.locator('.roster')).toContainText('晴朗')
+    await button(guest, '观看屏幕').click()
+    const again = await open()
+    await button(host, '停止共享').click()
+    await expect.poll(() => again.isClosed()).toBe(true)
+    await expect(guest.locator('.roster')).toContainText('晴朗')
+  } finally {
+    await guest.close()
+  }
+})
+
+test('dropping files opens a draft and the receiver approves each file separately', async ({
+  browser,
+  page: host,
+}) => {
+  const guest = await browser.newPage()
+  try {
+    await join(host, guest)
+    await guest.evaluate(() => Reflect.deleteProperty(window, 'showSaveFilePicker'))
+    await host.locator('.messages').evaluate((el) => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File([new Uint8Array(1_500_000)], 'first.bin'))
+      dataTransfer.items.add(new File(['2'], 'second.bin'))
+      dataTransfer.items.add(new File(['3'], 'unused.bin'))
+      for (const name of ['dragover', 'drop'])
+        el.dispatchEvent(new DragEvent(name, { bubbles: true, cancelable: true, dataTransfer }))
+    })
+    await expect(host.getByRole('dialog')).toContainText('已选 3 个文件')
+    await button(host, '移除 unused.bin').click()
+    await expect(button(guest, '查看文件传输')).toHaveCount(0)
+    await button(host, '确认发送').click()
+    await button(guest, '查看文件传输').click()
+    await expect(guest.getByRole('dialog')).toContainText('first.bin')
+    await expect(guest.getByRole('dialog')).not.toContainText('second.bin')
+    await button(guest, '接收').click()
+    await expect(guest.locator('.file-rate')).toContainText('/s')
+    await button(guest, '暂停').click()
+    await expect(button(host, '查看文件传输')).toContainText('对方已暂停')
+    await button(guest, '继续').click()
+    await expect(button(guest, '保存文件')).toBeVisible({ timeout: 10000 })
+    await expect(guest.getByRole('dialog')).toContainText('second.bin')
+    await button(guest, '拒绝').click()
+    await expect(button(host, '查看文件传输')).toContainText('对方已拒绝')
+    await expect(button(guest, '保存文件')).toHaveCount(1)
+  } finally {
+    await guest.close()
+  }
+})
+
+test('English sharing tools fit a compact window and preserve teammate names', async ({
+  browser,
+  page: host,
+}) => {
+  const guest = await browser.newPage()
+  try {
+    await join(host, guest)
+    for (const p of [host, guest]) {
+      await p.setViewportSize({ width: 760, height: 520 })
+      await p.evaluate(async () => {
+        const path = '/src/i18n.ts'
+        const { setLanguage } = await import(path)
+        setLanguage('en')
+      })
+    }
+    await button(host, 'Share screen').click()
+    await expect(host.getByRole('checkbox', { name: '雨滴' })).toBeChecked()
+    const sound = host.getByRole('checkbox', { name: 'Share system audio' })
+    await expect(sound).not.toBeChecked()
+    await sound.check()
+    const modal = host.getByRole('dialog')
+    await expect(modal).toContainText('Notifications and calls')
+    expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await sound.uncheck()
+    await button(host, 'Choose what to share').click()
+    await button(guest, 'Watch').click()
+    await expect(guest.getByRole('dialog')).toContainText('Watching · 晴朗')
+    for (const name of ['Enlarge', 'Fullscreen', 'Pop out', 'Stop watching'])
+      await expect(button(guest, name)).toBeInViewport()
+    await button(guest, 'Stop watching').click()
+    await button(guest, 'Send files').click()
+    await guest.getByLabel('Choose files', { exact: true }).setInputFiles([
+      { name: '游戏存档.zip', mimeType: 'application/zip', buffer: Buffer.from('test') },
+      { name: 'data.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('data') },
+    ])
+    const files = guest.getByRole('dialog')
+    await expect(files).toContainText('Selected files · 2')
+    await expect(files).toContainText('游戏存档.zip')
+    expect(await files.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await guest.keyboard.press('Escape')
+    await expect(button(host, 'View file transfers')).toHaveCount(0)
+  } finally {
+    await guest.close()
+  }
+})
+
+test('sharing on a teammate route prepares only on demand and closing cancels a pending file', async ({
+  page,
+}) => {
+  await page.route('**/sharing-tests', (r) =>
+    r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+  )
+  await page.goto('/sharing-tests')
+  const ui = await page.evaluateHandle(async () => {
+    const path = '/tests/sharingFixture.tsx'
+    const { mount }: typeof import('./sharingFixture') = await import(path)
+    return mount()
+  })
+  await button(page, '共享屏幕').click()
+  const guest = page.getByRole('checkbox', { name: 'Rain' })
+  await expect(guest).not.toBeChecked()
+  expect(await ui.evaluate((h) => h.calls())).toEqual([])
+  await guest.check()
+  await expect(button(page, '正在准备共享…')).toBeDisabled()
+  await ui.evaluate((h) => h.complete(false))
+  await expect(page.getByRole('alert')).toContainText('通道不可用')
+  await expect(guest).not.toBeChecked()
+  await guest.check()
+  await ui.evaluate((h) => h.complete(true))
+  await expect(button(page, '选择共享内容')).toBeEnabled()
+  await ui.evaluate((h) => h.expire())
+  await button(page, '重新连接队友').click()
+  await ui.evaluate((h) => h.complete(true))
+  expect(await ui.evaluate((h) => h.calls())).toEqual(Array(3).fill('connect:guest'))
+  await button(page, '选择共享内容').click()
+  expect(await ui.evaluate((h) => h.calls().at(-1))).toBe('screen:guest:true')
+  await ui.evaluate((h) => h.expire())
+  async function send(name: string) {
+    await button(page, '发送文件').click()
+    await page
+      .getByLabel('选择文件')
+      .setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('data') })
+    await button(page, '确认发送').click()
+    await expect(button(page, '正在连接队友…')).toBeDisabled()
+  }
+  await send('cancel.txt')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await ui.evaluate((h) => h.complete(true))
+  await ui.evaluate((h) => h.expire())
+  await send('confirmed.txt')
+  await ui.evaluate((h) => h.complete(false))
+  await expect(page.getByRole('alert')).toContainText('通道不可用')
+  await button(page, '确认发送').click()
+  await ui.evaluate((h) => h.complete(true))
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await ui.evaluate((h) => h.calls().filter((v) => v.startsWith('file:')))).toEqual([
+    'file:guest:confirmed.txt',
+  ])
+})

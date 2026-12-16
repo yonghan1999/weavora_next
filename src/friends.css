@@ -1,0 +1,454 @@
+dialog.wide:has(.friends-shell) {
+  width: min(736px, 96vw);
+  padding: 20px 23px 23px;
+}
+dialog:has(.friends-shell) .dialogbar {
+  margin-bottom: 12px;
+}
+.friends-shell {
+  display: flex;
+  flex-direction: column;
+  height: min(470px, calc(93dvh - 92px));
+  min-height: 235px;
+}
+.friends-shell code {
+  font:
+    12px 'Cascadia Mono',
+    Consolas,
+    monospace;
+  letter-spacing: 0.02em;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.friends-shell .btn {
+  height: 33px;
+  padding: 0 11px;
+  font-size: 13px;
+  gap: 6px;
+}
+.friend-own {
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--base);
+  border-radius: 11px;
+}
+.friend-own code {
+  color: #d8dbea;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.friend-status select {
+  padding: 5px 4px;
+  width: auto;
+  font-size: 13px;
+  border-color: transparent;
+  cursor: pointer;
+}
+.friend-status.row {
+  gap: 2px;
+}
+.friend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.friend-dot.online {
+  background: #57e2be;
+}
+.friend-dot.busy {
+  background: #ff858d;
+}
+.friend-dot.away {
+  background: #ffd288;
+}
+.friend-dot.invisible {
+  background: none;
+  border: 2px solid var(--muted);
+}
+.friend-face {
+  display: flex;
+  position: relative;
+  flex: none;
+}
+.friend-face i {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 2px var(--layer);
+}
+.friend-tabs.row {
+  flex: none;
+  gap: 3px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.friend-tabs button:not(.icon) {
+  font-size: 13px;
+  color: #acb0c7;
+  min-height: 32px;
+  padding: 0 13px;
+}
+.friend-tabs .icon {
+  margin-left: auto;
+}
+.friend-tabs button[aria-pressed='true'],
+.friend-tabs button:hover,
+.friend-contacts > button:hover {
+  background: var(--soft);
+  color: #fff;
+}
+.friend-tabs button[aria-pressed='true'],
+.friend-contacts > button[aria-pressed='true'] {
+  color: var(--tint);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.friend-badge {
+  display: inline-grid;
+  place-items: center;
+  padding: 2px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 20px;
+  min-width: 19px;
+  background: var(--accent);
+  color: white;
+}
+.friend-error {
+  color: #ff969e;
+  font-size: 13px;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.friend-page {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+}
+.friend-page > * {
+  width: 100%;
+  min-width: 0;
+}
+.friend-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 31%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.friend-contacts {
+  padding: 13px 12px 4px 0;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.friend-contacts > small {
+  display: block;
+  padding: 0 8px 10px;
+}
+.friend-contacts > button {
+  width: 100%;
+  min-height: 54px;
+  text-align: left;
+  padding: 7px 9px;
+}
+.friend-contacts > button svg.lucide {
+  color: var(--muted);
+}
+.friend-contacts > button + .row {
+  margin-top: 3px;
+}
+.friend-contacts b,
+.friend-person b,
+.friend-head b,
+.friend-person small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+.friend-contacts .grow small,
+.friend-person small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.friend-person small {
+  user-select: all;
+}
+.friend-empty,
+.friend-confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 11px;
+  padding: 14px;
+  color: var(--muted);
+}
+.friend-empty > svg {
+  color: var(--tint);
+}
+.friend-empty > .btn {
+  margin-top: 5px;
+}
+.friend-empty b,
+.friend-confirm h3 {
+  color: #d8dbea;
+}
+.friend-confirm h3 {
+  overflow-wrap: anywhere;
+}
+.friend-confirm p {
+  margin: 2px 0 7px;
+}
+.friend-scroll,
+.friend-options,
+.friend-find {
+  overflow: auto;
+  padding: 0 2px;
+}
+.friend-scroll h4 {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 15px 0 6px;
+}
+.friend-scroll > .friend-empty {
+  height: 100%;
+}
+.friend-person {
+  padding: 11px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.friend-find {
+  padding: 24px min(8%, 48px) 0;
+}
+.friend-find label {
+  display: block;
+  margin-bottom: 9px;
+  font-size: 13px;
+}
+.friend-find .btn {
+  height: 39px;
+}
+.friend-find .friend-person {
+  margin-top: 17px;
+  padding: 13px;
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.friend-talk {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 15px;
+}
+.friend-head {
+  padding: 7px 0;
+}
+.friend-head .icon {
+  height: 28px;
+}
+.friend-back {
+  display: none;
+}
+.friend-options {
+  display: grid;
+  justify-items: stretch;
+  align-content: start;
+  gap: 8px;
+}
+.friend-options .friend-person {
+  margin-bottom: 6px;
+}
+.friend-history {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 13px;
+  overflow: auto;
+  user-select: text;
+  background: var(--base);
+  border-radius: 11px;
+}
+.friend-history .friend-empty {
+  height: 100%;
+  min-height: 50px;
+  gap: 6px;
+  padding: 0;
+}
+.friend-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.friend-message + .friend-message {
+  margin-top: 10px;
+}
+.friend-message.mine {
+  align-items: flex-end;
+}
+.friend-message > span {
+  max-width: 88%;
+  padding: 7px 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border-radius: 2px 10px 10px 10px;
+  background: var(--soft);
+}
+.friend-message.mine > span {
+  border-radius: 10px 2px 10px 10px;
+  background: color-mix(in srgb, var(--accent) 33%, var(--layer));
+}
+.friend-message .btn {
+  color: var(--tint);
+}
+.friend-message small {
+  font-size: 11px;
+}
+.friend-privacy {
+  margin: 8px 0;
+  line-height: 1.4;
+}
+.friend-compose input {
+  padding: 9px 12px;
+}
+.friend-compose .btn {
+  width: 39px;
+  height: 39px;
+}
+@media (max-width: 625px) {
+  dialog.wide:has(.friends-shell) {
+    padding: 14px;
+  }
+  .friend-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .friend-contacts {
+    border-right: 0;
+    padding-right: 0;
+  }
+  .friend-talk {
+    padding-left: 0;
+  }
+  .friend-layout > .friend-empty,
+  .friend-layout.chatting .friend-contacts {
+    display: none;
+  }
+  .friend-back {
+    display: inline-flex;
+  }
+  .friend-tabs.row {
+    gap: 1px;
+  }
+  .friend-tabs button:not(.icon) {
+    padding: 0 7px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  .friend-own.row {
+    padding: 6px;
+    gap: 4px;
+  }
+  .friend-own .row {
+    gap: 4px;
+  }
+  .friend-contacts > button {
+    padding-right: 6px;
+  }
+  .friend-person.row {
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .friend-person .grow {
+    min-width: 90px;
+  }
+  .friend-person .row {
+    gap: 4px;
+  }
+  .friend-person .btn {
+    padding: 0 7px;
+  }
+  .friend-find {
+    padding: 13px 4px;
+  }
+}
+@media (max-width: 430px) {
+  .friend-tabs button:not(.icon) {
+    padding: 0 4px;
+  }
+  .friend-tabs button.icon {
+    width: 24px;
+  }
+  .friend-own .grow > small {
+    display: none;
+  }
+  .friend-find .friend-person {
+    padding: 10px;
+  }
+}
+@media (max-height: 550px) {
+  dialog.wide:has(.friends-shell) {
+    padding: 10px 15px 15px;
+  }
+  dialog:has(.friends-shell) .dialogbar {
+    margin-bottom: 4px;
+  }
+  .friends-shell {
+    height: calc(93dvh - 64px);
+  }
+  .friend-own {
+    padding: 5px 9px;
+  }
+  .friend-tabs.row {
+    padding: 5px 0;
+  }
+  .friend-head {
+    padding: 4px 0;
+  }
+  .friend-privacy {
+    margin: 5px 0;
+  }
+}
+
+.member-friend {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.member-friend .row {
+  flex-wrap: wrap;
+}
+.member-friend .grow {
+  flex-basis: 110px;
+}
+.member-friend .grow .row {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.member-friend .grow .row small {
+  margin: 0;
+  flex: none;
+}
+.member-friend b,
+.member-friend small {
+  display: block;
+}
+.member-friend b {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 14px;
+}
+.member-friend small {
+  margin-top: 3px;
+}
+.member-friend .btn {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+  gap: 7px;
+}

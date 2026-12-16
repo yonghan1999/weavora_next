@@ -1,0 +1,20 @@
+.game-guide[open] {
+  padding: 12px 14px;
+  background: var(--soft);
+  border-radius: 10px;
+}
+.game-guide ol {
+  margin: 10px 0;
+  padding-inline-start: 20px;
+  line-height: 1.55;
+}
+.game-guide li + li {
+  margin-top: 8px;
+}
+.game-guide li::marker,
+.game-guide code {
+  color: var(--tint);
+}
+.game-guide code {
+  white-space: nowrap;
+}

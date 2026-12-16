@@ -23,9 +23,13 @@ async function peers(page: Page) {
   return page.evaluateHandle(async () => {
     const path = '/src/fileTransfers.ts'
     const { FileTransfers }: typeof import('../src/fileTransfers') = await import(path)
-    function peer(id: string) {
-      const files: FileTransfer[] = []
-      const owner = new FileTransfers((updates) => files.splice(0, files.length, ...updates))
+    function peer(
+      id: string,
+      prior?: { files: FileTransfer[]; owner: InstanceType<typeof FileTransfers> },
+      key?: string,
+    ) {
+      const files: FileTransfer[] = prior?.files ?? []
+      const owner = prior?.owner ?? new FileTransfers((updates) => files.splice(0, files.length, ...updates))
       const pc = new RTCPeerConnection()
       const channel = pc.createDataChannel('file', { negotiated: true, id: 8 })
       const ready = new Promise<void>((resolve) => (channel.onopen = () => resolve()))
@@ -37,7 +41,7 @@ async function peers(page: Page) {
           offsets.push(Number(new DataView(data).getBigUint64(22)))
         }
       })
-      owner.attach(id, channel)
+      owner.attach(id, channel, false, key)
       async function describe(remote?: RTCSessionDescriptionInit) {
         if (remote) await pc.setRemoteDescription(remote)
         const done = new Promise<void>(
@@ -57,7 +61,14 @@ async function peers(page: Page) {
     await a.pc.setRemoteDescription(await b.describe(await a.describe()))
     await Promise.all([a.ready, b.ready])
     const payload = Uint8Array.from({ length: 300_005 }, (_, i) => i % 233)
-    return { a, b, payload }
+    async function connect(previousA = a, previousB = b) {
+      const nextA = peer('B', previousA, 'B'.repeat(87))
+      const nextB = peer('A', previousB, 'A'.repeat(87))
+      await nextA.pc.setRemoteDescription(await nextB.describe(await nextA.describe()))
+      await Promise.all([nextA.ready, nextB.ready])
+      return { a: nextA, b: nextB }
+    }
+    return { a, b, payload, connect }
   })
 }
 
@@ -161,14 +172,14 @@ async function fixture(page: Page) {
     const { FileTransfers }: typeof import('../src/fileTransfers') = await import(path)
     const files: FileTransfer[] = []
     const owner = new FileTransfers((updates) => files.splice(0, files.length, ...updates))
-    function attach(peer: string) {
+    function attach(peer: string, key?: string) {
       const messages: string[] = []
       const channel = {
         readyState: 'open',
         bufferedAmount: 0,
         send: (data: string) => messages.push(data),
       } as unknown as RTCDataChannel
-      owner.attach(peer, channel)
+      owner.attach(peer, channel, false, key)
       const receive = channel.onmessage!.bind(channel)
       const packet = (data: object) => receive(new MessageEvent('message', { data: JSON.stringify(data) }))
       const chunk = (id: string, offset: number, size: number) => {
@@ -416,4 +427,137 @@ test('a valid WebRTC transfer crosses the 4 GiB boundary without wrapping the fi
     bytes: start + 300005,
     valid: true,
   })
+})
+
+test('a queued selection resumes a paused transfer from the verified offset on new authenticated RTC channels', async ({
+  page,
+}) => {
+  const p = await peers(page)
+  const initial = await p.evaluateHandle(async ({ connect, payload }) => {
+    const { a, b } = await connect()
+    const file = new File(Array(8).fill(payload), 'reconnect.bin')
+    a.owner.sendMany('B', [file, new File(['requires consent'], 'next.bin')])
+    return { a, b, file, connect }
+  })
+  await expect
+    .poll(() => initial.evaluate(({ a, b }) => [a.files.map((f) => f.status), b.files.map((f) => f.name)]))
+    .toEqual([['pending', 'queued'], ['reconnect.bin']])
+  await initial.evaluate(({ b }) => b.owner.accept(b.files[0].id))
+  await expect.poll(() => initial.evaluate(({ b }) => b.files[0].rate ?? 0)).toBeGreaterThan(0)
+  await initial.evaluate(({ b }) => b.owner.pause(b.files[0].id))
+  await expect
+    .poll(() => initial.evaluate(({ a, b }) => [a.files[0].status, b.files[0].status]))
+    .toEqual(['paused', 'paused'])
+  await initial.evaluate(({ a }) => a.pc.close())
+  await expect
+    .poll(() => initial.evaluate(({ a, b }) => [a.files[0].status, b.files[0].status]), { timeout: 10000 })
+    .toEqual(['reconnecting', 'reconnecting'])
+  const after = await initial.evaluateHandle(async ({ a, b, file, connect }) => {
+    const next = await connect(a, b)
+    return { ...next, file }
+  })
+  await expect
+    .poll(() => after.evaluate(({ a, b }) => [a.files[0].status, b.files[0].status]))
+    .toEqual(['paused', 'paused'])
+  const offset = await after.evaluate(({ a, b }) => {
+    if (a.files[0].bytes !== b.files[0].bytes || b.offsets.length) throw Error('Resume moved while paused')
+    return b.files[0].bytes
+  })
+  expect(offset).toBeGreaterThan(0)
+  await after.evaluate(({ b }) => b.owner.resume(b.files[0].id))
+  await expect.poll(() => after.evaluate(({ a }) => a.files[0].status), { timeout: 12000 }).toBe('complete')
+  expect(
+    await after.evaluate(async ({ b, file }) => {
+      const actual = new Uint8Array(await b.files[0].blob!.arrayBuffer())
+      const original = new Uint8Array(await file.arrayBuffer())
+      return [b.offsets[0], actual.length === original.length && actual.every((x, i) => x === original[i])]
+    }),
+  ).toEqual([offset, true])
+  await expect.poll(() => after.evaluate(({ b }) => b.files[1]?.status)).toBe('pending')
+  await after.evaluate(({ a, b }) => {
+    a.owner.close()
+    b.owner.close()
+  })
+  await expect.poll(() => cachedFiles(page)).toEqual([])
+})
+
+test('resumption refuses a different authenticated key, a missing checkpoint, and a forged digest', async ({
+  page,
+}) => {
+  const p = await fixture(page)
+  const results = await p.evaluate(({ attach, files, owner }) => {
+    const key = 'k'.repeat(87)
+    const rows = []
+    for (const mode of ['key', 'offset', 'digest']) {
+      const original = attach('B', key)
+      owner.send('B', new File(['test'], 'scope.bin'))
+      const { id } = JSON.parse(original.messages[0])
+      Object.assign(original.channel, { bufferedAmount: 90000 })
+      original.packet({ type: 'accept', id })
+      owner.detach('B')
+      const was = files.at(-1)!.status
+      const reconnect = attach('B', mode === 'key' ? 'q'.repeat(87) : key)
+      reconnect.packet({
+        type: 'checkpoint',
+        id,
+        bytes: mode === 'offset' ? 4 : 0,
+        paused: false,
+        sum: btoa((mode === 'digest' ? 'a' : '\0').repeat(32)),
+      })
+      rows.push([
+        was,
+        files.at(-1)!.status,
+        files.at(-1)!.bytes,
+        reconnect.messages.some((m) => typeof m !== 'string'),
+      ])
+    }
+    return rows
+  })
+  expect(results).toEqual(Array(3).fill(['reconnecting', 'failed', 0, false]))
+})
+
+test('reconnect timeout and removal discard incomplete approved files and never reopen the picker', async ({
+  page,
+}) => {
+  const p = await fixture(page)
+  await p.evaluate(async ({ owner, attach, files, offer }) => {
+    for (const id of ['A', 'B']) {
+      const link = attach(id, id.repeat(87))
+      link.packet(offer)
+      await owner.accept(files.at(-1)!.id)
+      owner.detach(id)
+    }
+    owner.forget('A')
+  })
+  expect(await p.evaluate(({ files }) => files.map((f) => f.status))).toEqual(['failed', 'reconnecting'])
+  await page.clock.fastForward(121000)
+  expect(await p.evaluate(({ files }) => files.map((f) => [f.status, !!f.blob]))).toEqual([
+    ['failed', false],
+    ['failed', false],
+  ])
+  await expect.poll(() => cachedFiles(page)).toEqual([])
+})
+
+test('a one-sided ICE interruption recovers on the same authenticated channel', async ({ page }) => {
+  const p = await peers(page)
+  const linked = await p.evaluateHandle(async ({ connect, payload }) => {
+    const { a, b } = await connect()
+    a.owner.send('B', new File(Array(5).fill(payload), 'patch.zip'))
+    return { a, b, payload }
+  })
+  await expect.poll(() => linked.evaluate(({ b }) => b.files[0]?.status)).toBe('pending')
+  await linked.evaluate(({ b }) => b.owner.accept(b.files[0].id))
+  await expect.poll(() => linked.evaluate(({ b }) => b.files[0].bytes)).toBeGreaterThan(0)
+  await linked.evaluate(({ b }) => b.owner.detach('A'))
+  await expect.poll(() => linked.evaluate(({ b }) => b.files[0].status)).toBe('reconnecting')
+  await linked.evaluate(({ b }) => b.owner.attach('A', b.channel, false, 'A'.repeat(87)))
+  await expect
+    .poll(() => linked.evaluate(({ a, b }) => [a.files[0].status, b.files[0].status]), { timeout: 9000 })
+    .toEqual(['complete', 'complete'])
+  expect(
+    await linked.evaluate(async ({ b, payload }) => {
+      const bytes = new Uint8Array(await b.files[0].blob!.arrayBuffer())
+      return bytes.length === 5 * payload.length && bytes.every((v, i) => v === payload[i % payload.length])
+    }),
+  ).toBe(true)
 })

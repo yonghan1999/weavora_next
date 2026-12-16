@@ -160,33 +160,125 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
       clean.map((v, i) => v - voice[i]),
     )
 
+    // Model a quiet period followed by speech over a grounded or drifting
+    // mains tone. Keep PTT held so a closed gate cannot mask hum.
+    const mains = []
+    for (const hz of [50, 60.1]) {
+      const hum = new Float32Array(4 * rate)
+      for (let i = 0; i < hum.length; i++) {
+        const phase = (tau * hz * i) / rate
+        hum[i] = 0.02 * Math.sin(phase) + 0.012 * Math.cos(phase * 2) + 0.008 * Math.sin(phase * 3 + 0.7)
+      }
+      // Disconnect the source at 3 s. A learned tone must not be
+      // synthesized into silence after the interference disappears.
+      hum.fill(0, 3 * rate)
+      const input = hum.slice()
+      for (let i = 0; i < length; i++) input[rate + i] += voice[i]
+      const filtered = (await render(input, 1, 1)).subarray(lag)
+      const raw = await render(input, 0, 1)
+      const steady = (x: Float32Array) => x.subarray((rate * 3) / 4, rate)
+      const spoken = filtered.subarray(rate, rate + length)
+      const rawError = input.map((v, i) => v - raw[i])
+      mains.push({
+        hz,
+        heldReductionDb: -change(steady(hum), steady(filtered)),
+        speechGainDb: change(voice, spoken),
+        speechErrorDb: change(
+          voice,
+          spoken.map((v, i) => v - voice[i]),
+        ),
+        rawError: remaining(input, rawError),
+        afterStop: filtered.subarray(3.3 * rate).reduce((peak, x) => Math.max(peak, Math.abs(x)), 0),
+      })
+    }
+
+    // A sustained low note with harmonics can overlap the exact bins
+    // of a power supply. Preserve it without a corresponding mains tone.
+    const lowNotes = []
+    for (const hz of [100, 120]) {
+      const note = new Float32Array(length)
+      for (let i = 0; i < length; i++) {
+        const phase = (tau * hz * i) / rate
+        note[i] = 0.08 * Math.sin(phase) + 0.056 * Math.sin(2 * phase) + 0.029 * Math.sin(3 * phase)
+      }
+      const tail = (x: Float32Array) => x.subarray(rate, 1.8 * rate)
+      const processed = (await render(note, 1, 1)).subarray(lag)
+      lowNotes.push(change(tail(note), tail(processed)))
+    }
+
+    // Start with a nearby speaker over two quieter, offset talkers. Then
+    // leave the background running to see if it keeps the mic open.
+    const cafe = new Float32Array(2 * length)
+    for (let i = 0; i < cafe.length; i++)
+      cafe[i] = (voice[i] ?? 0) + 0.065 * (voice[(i + 8300) % length] + voice[(i + 16900) % length])
+    const far = (x: Float32Array) => x.subarray(length + rate / 4, 2 * length)
+    const typing = voice.map((x, i) => x + keys[i])
+    // First differences give more weight to short, high-frequency errors.
+    const edges = (x: Float32Array) => x.subarray(1).map((sample, i) => sample - x[i])
+    const callout = new Float32Array(5 * rate)
+    callout.set(voice)
+    callout.set(quiet, 2.5 * rate)
+    const rooms = []
+    for (const gain of [0, 1]) {
+      const focused = (await render(cafe, 2, 0, gain)).subarray(lag)
+      const withKeys = (await render(typing, 2, 0, gain)).subarray(lag, lag + length)
+      const resumed = (await render(callout, 2, 0, gain)).subarray(lag + 2.5 * rate, lag + 2.75 * rate)
+      rooms.push({
+        gain,
+        resumedQuietDb: change(quiet.subarray(0, rate / 4), resumed),
+        nearGainDb: change(voice, focused.subarray(0, length)),
+        farRms: remaining(far(cafe), far(focused)),
+        typingEdgeErrorDb: change(edges(voice), edges(withKeys.map((v, i) => v - voice[i]))),
+        typingGainDb: change(voice, withKeys),
+      })
+    }
+
     // A quiet speaker pauses, resumes at the same level and then gets louder.
     // Compare matched intervals with and without local automatic gain.
     const sequence = new Float32Array(6 * rate)
     sequence.set(quiet)
     sequence.set(quiet, 2.5 * rate)
     sequence.set(voice.subarray(0, rate), 4.5 * rate)
-    const fixed = await render(sequence, 1)
-    const leveled = await render(sequence, 1, 0, 1)
-    function gainAt(seconds: number) {
-      const start = lag + seconds * rate
-      const end = start + rate / 4
-      return change(fixed.subarray(start, end), leveled.subarray(start, end))
+    const leveling = []
+    for (const mode of [1, 2]) {
+      const fixed = await render(sequence, mode)
+      const leveled = await render(sequence, mode, 0, 1)
+      function gainAt(seconds: number) {
+        const start = lag + seconds * rate
+        const end = start + rate / 4
+        return change(fixed.subarray(start, end), leveled.subarray(start, end))
+      }
+      leveling.push({
+        mode,
+        first: gainAt(0),
+        quiet: gainAt(1.75),
+        resumed: gainAt(2.5),
+        sustained: gainAt(4),
+        normal: gainAt(5),
+        peak: leveled.reduce((max, value) => Math.max(max, Math.abs(value)), 0),
+        keysOnly: remaining(keys, await render(keys, mode, 0, 1)),
+        fanOnly: remaining(fan, await render(fan, mode, 0, 1)),
+      })
     }
-    const leveling = {
-      first: gainAt(0),
-      quiet: gainAt(1.75),
-      resumed: gainAt(2.5),
-      sustained: gainAt(4),
-      normal: gainAt(5),
-      peak: leveled.reduce((max, value) => Math.max(max, Math.abs(value)), 0),
-      keysOnly: remaining(keys, await render(keys, 1, 0, 1)),
-      fanOnly: remaining(fan, await render(fan, 1, 0, 1)),
+    return {
+      reports,
+      mains,
+      lowNotes,
+      rooms,
+      cleanErrorDb,
+      leveling,
+      disabledPTTKeyChangeDb: change(keys, await render(keys, 0, 1)),
     }
-    return { reports, cleanErrorDb, leveling, disabledPTTKeyChangeDb: change(keys, await render(keys, 0, 1)) }
   })
   await info.attach('synthetic-noise', { body: JSON.stringify(metrics), contentType: 'application/json' })
-  console.log('Offline voice worklet', metrics.reports)
+  console.log(
+    'Offline voice worklet',
+    metrics.reports,
+    metrics.mains,
+    metrics.lowNotes,
+    metrics.rooms,
+    metrics.leveling,
+  )
   expect(Math.abs(metrics.disabledPTTKeyChangeDb)).toBeLessThan(0.1)
   for (const report of metrics.reports) {
     const strong = report.mode === 2
@@ -194,7 +286,7 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
     expect(report.quietEndDb).toBeGreaterThan(-3)
     expect(report.keyResidualRms).toBeLessThan(strong ? 0.1 : 0.2)
     expect(report.fanResidualRms).toBeLessThan(strong ? 0.1 : 0.2)
-    expect(report.heldPTTKeyReductionDb).toBeGreaterThan(8)
+    expect(report.heldPTTKeyReductionDb).toBeGreaterThan(strong ? 28 : 25)
     expect(report.heldPTTFanReductionDb).toBeGreaterThan(12)
     expect(report.heldPTTVoicedChangeDb).toBeGreaterThan(-4)
     expect(report.voicedChangeDb).toBeGreaterThan(-4)
@@ -203,20 +295,35 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
     expect(report.mixed.gainDb).toBeGreaterThan(-4)
     expect(report.mixed.lagMs).toBeLessThan(40)
   }
+  for (const tone of metrics.mains) {
+    expect(tone.heldReductionDb).toBeGreaterThan(40)
+    expect(Math.abs(tone.speechGainDb)).toBeLessThan(1)
+    expect(tone.speechErrorDb).toBeLessThan(-14)
+    expect(tone.rawError).toBeLessThan(0.01)
+    expect(tone.afterStop).toBeLessThan(0.001)
+  }
+  for (const gain of metrics.lowNotes) expect(Math.abs(gain)).toBeLessThan(1.5)
+  for (const room of metrics.rooms) {
+    expect(Math.abs(room.resumedQuietDb)).toBeLessThan(1.5)
+    expect(Math.abs(room.nearGainDb)).toBeLessThan(1)
+    expect(room.farRms).toBeLessThan(0.15)
+    expect(room.typingEdgeErrorDb).toBeLessThan(-7.5)
+    expect(Math.abs(room.typingGainDb)).toBeLessThan(2)
+  }
   const [balanced, strong] = metrics.reports
   expect(metrics.cleanErrorDb).toBeLessThan(-16)
-  expect(balanced.heldPTTKeyReductionDb).toBeGreaterThan(20)
   expect(balanced.heldPTTFanReductionDb).toBeGreaterThan(20)
-  const { leveling } = metrics
-  expect(Math.abs(leveling.first)).toBeLessThan(1.5)
-  expect(leveling.quiet).toBeGreaterThan(5)
-  expect(Math.abs(leveling.resumed - leveling.quiet)).toBeLessThan(2)
-  expect(leveling.sustained).toBeGreaterThan(7)
-  expect(leveling.sustained).toBeLessThan(9.6)
-  expect(Math.abs(leveling.normal)).toBeLessThan(1)
-  expect(leveling.peak).toBeLessThanOrEqual(0.881)
-  expect(leveling.keysOnly).toBeLessThan(0.01)
-  expect(leveling.fanOnly).toBeLessThan(0.01)
+  for (const leveling of metrics.leveling) {
+    expect(Math.abs(leveling.first)).toBeLessThan(1.5)
+    expect(leveling.quiet).toBeGreaterThan(5)
+    expect(Math.abs(leveling.resumed - leveling.quiet)).toBeLessThan(2)
+    expect(leveling.sustained).toBeGreaterThan(7)
+    expect(leveling.sustained).toBeLessThan(9.6)
+    expect(Math.abs(leveling.normal)).toBeLessThan(1)
+    expect(leveling.peak).toBeLessThanOrEqual(0.881)
+    expect(leveling.keysOnly).toBeLessThan(0.01)
+    expect(leveling.fanOnly).toBeLessThan(0.01)
+  }
   expect(strong.heldPTTKeyReductionDb).toBeGreaterThanOrEqual(balanced.heldPTTKeyReductionDb - 1)
   expect(strong.heldPTTFanReductionDb).toBeGreaterThan(balanced.heldPTTFanReductionDb + 3)
 })

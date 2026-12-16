@@ -1,6 +1,7 @@
+import { t } from './i18n'
 import { endpointScope } from './stun'
 
-// Alpha default. The configured center determines the transport for both the
+// Official default. The configured center determines the transport for both the
 // directory and room numbers. Never infer a fallback scheme from a failed dial.
 export const OFFICIAL = 'wss://api.weavora.nullptr.work/ws'
 
@@ -28,14 +29,14 @@ export function permittedNode(center: string, value: unknown): value is string {
 }
 
 export function numberCenter(center = OFFICIAL) {
-  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  if (!publicNode(center)) throw Error(t('请在网络设置中检查中心服务器地址'))
   return new URL('/numbers', center).href
 }
 
 // An HTTP directory is unauthenticated. Never follow redirects, use saved
 // credentials, persist entries, use display names, or switch center aliases.
 export async function loadNodes(signal?: AbortSignal, center = OFFICIAL): Promise<string[]> {
-  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  if (!publicNode(center)) throw Error(t('请在网络设置中检查中心服务器地址'))
   const directory = new URL('/v1/nodes', center.replace(/^ws/, 'http'))
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -62,7 +63,7 @@ export async function loadNodes(signal?: AbortSignal, center = OFFICIAL): Promis
     }
     return [...urls]
   } catch {
-    throw Error('无法获取公共节点目录，请检查网络或稍后重试')
+    throw Error(t('无法获取公共节点目录，请检查网络或稍后重试'))
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', abort)
@@ -72,7 +73,7 @@ export async function loadNodes(signal?: AbortSignal, center = OFFICIAL): Promis
 // Resolve exactly once per new room. A saved node is a preference, not proof
 // that the operator still approves it. Never move a room to another node.
 export async function chooseNode(preferred?: string, center = OFFICIAL): Promise<string> {
-  if (!publicNode(center)) throw Error('请在网络设置中检查中心服务器地址')
+  if (!publicNode(center)) throw Error(t('请在网络设置中检查中心服务器地址'))
   if (preferred === center) return center
   let nodes: string[]
   try {
@@ -82,6 +83,6 @@ export async function chooseNode(preferred?: string, center = OFFICIAL): Promise
     return center
   }
   if (preferred === undefined) return nodes[Math.floor(Math.random() * nodes.length)]
-  if (!nodes.includes(preferred)) throw Error('所选邀请服务已离线或移出目录，请在网络设置中重新选择')
+  if (!nodes.includes(preferred)) throw Error(t('所选邀请服务已离线或移出目录，请在网络设置中重新选择'))
   return preferred
 }

@@ -43,7 +43,7 @@ try {
   await dev.listen()
   const url = 'ws://' + address + '/ws'
   for (const name of ['Host', 'A', 'B']) {
-    const page = await browser.newPage()
+    const page = await browser.newPage({ locale: 'zh-CN' })
     await page.goto(dev.resolvedUrls.local[0] + 'mark.svg')
     const room = await page.evaluateHandle(
       async ({ name, url }) => {

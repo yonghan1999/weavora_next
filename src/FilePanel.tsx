@@ -1,9 +1,20 @@
-import { useId, useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, FilePlus2, Paperclip, Send, X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  ChevronRight,
+  FilePlus2,
+  Paperclip,
+  Pause,
+  Play,
+  Send,
+  X,
+} from 'lucide-react'
 import type { RoomEngine } from './contract'
 import { canChooseFile } from './fileStorage'
 import type { FileTransfer } from './fileTransfers'
 import { err, Modal, type Notice } from './shared'
+import { t } from './i18n'
 import './filePanel.css'
 
 type Props = { room: RoomEngine; notice: Notice }
@@ -18,31 +29,43 @@ function size(bytes: number) {
   return Number(bytes.toFixed(2)) + ' ' + units[unit]
 }
 
+function remaining(seconds: number) {
+  if (seconds < 60) return t('约 {n} 秒', { n: Math.ceil(seconds) })
+  if (seconds < 3600) return t('约 {n} 分钟', { n: Math.ceil(seconds / 60) })
+  return t('约 {n} 小时', { n: Math.ceil(seconds / 360) / 10 })
+}
+
 function active(f: FileTransfer) {
-  return f.status === 'pending' || f.status === 'choosing' || f.status === 'transferring'
+  return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(f.status)
 }
 
 function status(f: FileTransfer) {
   const incoming = f.direction === 'receive'
   switch (f.status) {
+    case 'queued':
+      return t('排队中')
+    case 'paused':
+      return f.pausedHere ? t('已暂停') : t('对方已暂停')
+    case 'reconnecting':
+      return t('等待重连')
     case 'pending':
-      return incoming ? '等待你接收' : '等待对方接收'
+      return incoming ? t('等待你接收') : t('等待对方接收')
     case 'choosing':
-      return '正在选择保存位置'
+      return t('正在选择保存位置')
     case 'transferring': {
-      if (f.bytes === f.size) return '正在校验'
+      if (f.bytes === f.size) return t('正在校验')
       const percent = Math.floor((f.bytes / f.size) * 100)
-      return (incoming ? '接收中 ' : '发送中 ') + (f.bytes && !percent ? '<1' : percent) + '%'
+      return t(incoming ? '接收中 {n}%' : '发送中 {n}%', { n: f.bytes && !percent ? '<1' : percent })
     }
     case 'complete':
-      if (!incoming) return '已送达'
-      return f.blob ? '已接收' : '已保存'
+      if (!incoming) return t('已送达')
+      return f.blob ? t('已接收') : t('已保存')
     case 'rejected':
-      return incoming ? '已拒绝' : '对方已拒绝'
+      return incoming ? t('已拒绝') : t('对方已拒绝')
     case 'cancelled':
-      return '已取消'
+      return t('已取消')
     case 'failed':
-      return '传输失败'
+      return t('传输失败')
   }
 }
 
@@ -63,36 +86,80 @@ function save(f: FileTransfer) {
   }
 }
 
-function NewFile({ room, notice, close }: Props & { close: () => void }) {
+function NewFile({
+  room,
+  close,
+  files,
+  pick,
+}: Props & { close: () => void; files: File[]; pick: (files: File[]) => void }) {
   const s = room.state
   const peers = s.members.filter((m) => m.id !== s.me)
-  const direct = peers.filter((m) => m.status === 'connected' && m.path !== 'relay')
+  const connected = peers.filter((m) => m.status === 'connected')
   // Never silently redirect a selected file if the intended recipient leaves.
-  const [target, select] = useState(direct.length === 1 ? direct[0].id : '')
-  const [file, pick] = useState<File>()
+  const [target, select] = useState(connected.length === 1 ? connected[0].id : '')
   const input = useRef<HTMLInputElement>(null)
-  const peer = direct.find((m) => m.id === target)
-  function send() {
-    if (!file || !peer) return
+  const peer = connected.find((m) => m.id === target)
+  const [preparing, setPreparing] = useState(false)
+  const [error, setError] = useState('')
+  const draft = useRef(0)
+  useLayoutEffect(() => {
+    setPreparing(false)
+    setError('')
+    // Closing the dialog or replacing a draft cancels a pending send.
+    return () => {
+      draft.current++
+    }
+  }, [room, files, target])
+  async function send() {
+    if (!files.length || !peer || preparing) return
+    const generation = draft.current
+    setError('')
     try {
-      room.files.send(peer.id, file)
+      if (!room.canShare(peer.id)) {
+        setPreparing(true)
+        await room.ensureSharing(peer.id)
+        if (generation !== draft.current) return
+        if (
+          !room.canShare(peer.id) ||
+          !room.state.members.some((m) => m.id === peer.id && m.status === 'connected')
+        )
+          throw Error(t('文件连接尚未就绪，请稍后重试'))
+      }
+      room.files.sendMany(peer.id, files)
       close()
     } catch (error) {
-      notice(err(error))
+      if (generation === draft.current) setError(err(error))
+    } finally {
+      if (generation === draft.current) setPreparing(false)
     }
   }
   return (
-    <div className="file-compose">
+    <div className="file-compose" aria-busy={preparing}>
       <label className="field">
-        接收队友
-        <select aria-label="接收队友" value={peer?.id ?? ''} onChange={(e) => select(e.target.value)}>
+        {t('接收队友')}
+        <select
+          aria-label={t('接收队友')}
+          disabled={preparing}
+          value={peer?.id ?? ''}
+          onChange={(e) => select(e.target.value)}
+        >
           <option value="" disabled>
-            {direct.length ? '请选择队友' : peers.length ? '请等待与队友建立直连' : '请先邀请队友加入房间'}
+            {connected.length
+              ? t('请选择队友')
+              : peers.length
+                ? t('请等待队友连接')
+                : t('请先邀请队友加入房间')}
           </option>
           {peers.map((m) => (
-            <option key={m.id} value={m.id} disabled={!direct.includes(m)}>
+            <option key={m.id} value={m.id} disabled={!connected.includes(m)}>
               {m.name} · {m.ip}
-              {m.status !== 'connected' ? '（连接中）' : m.path === 'relay' ? '（经队友转发）' : ''}
+              {m.status !== 'connected'
+                ? t('（连接中）')
+                : m.path === 'relay'
+                  ? t('（发送时连接服务器）')
+                  : m.path === 'turn'
+                    ? t('（服务器中转）')
+                    : ''}
             </option>
           ))}
         </select>
@@ -101,24 +168,54 @@ function NewFile({ room, notice, close }: Props & { close: () => void }) {
         ref={input}
         type="file"
         hidden
-        aria-label="选择文件"
+        multiple
+        aria-label={t('选择文件')}
         onChange={(e) => {
-          const next = e.target.files?.[0]
+          const batch = Array.from(e.target.files ?? [])
           e.target.value = ''
-          if (next) pick(next)
+          if (batch.length) pick(batch)
         }}
       />
-      <button type="button" className="file-pick" onClick={() => input.current?.click()}>
+      <button type="button" className="file-pick" disabled={preparing} onClick={() => input.current?.click()}>
         <FilePlus2 size={24} />
         <span className="grow">
-          {file ? <bdi>{file.name}</bdi> : '选择文件'}
-          <small>{file ? size(file.size) + ' · 点击更换' : '一次发送一个文件，不限大小'}</small>
+          {files.length ? t('已选 {count} 个文件', { count: files.length }) : t('选择文件或拖到这里')}
+          <small>
+            {files.length
+              ? size(files.reduce((sum, f) => sum + f.size, 0)) + ' · ' + t('点击更换')
+              : t('支持多选，不限文件大小')}
+          </small>
         </span>
       </button>
-      <p>仅限直连的队友。对方同意后才传输，文件不会上传到服务器。</p>
-      <button className="btn primary full" disabled={!peer || !file} onClick={send}>
+      {!!files.length && (
+        <ul className="file-selection">
+          {files.map((file, i) => (
+            <li className="row" key={i}>
+              <bdi className="grow" title={file.name}>
+                {file.name}
+              </bdi>
+              <small>{size(file.size)}</small>
+              <button
+                className="icon"
+                disabled={preparing}
+                title={t('移除文件')}
+                aria-label={t('移除 {name}', { name: file.name })}
+                onClick={() => pick(files.filter((_, j) => j !== i))}
+              >
+                <X size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p>{t('对方逐个同意后依次传输，语音和游戏优先。')}</p>
+      {(peer?.path === 'turn' || peer?.path === 'relay') && (
+        <p>{t('通过服务器中转时速度较慢。文件已加密，服务器不保存。')}</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <button className="btn primary full" disabled={preparing || !peer || !files.length} onClick={send}>
         <Send />
-        确认发送
+        {preparing ? t('正在连接队友…') : t('确认发送')}
       </button>
     </div>
   )
@@ -127,7 +224,8 @@ function NewFile({ room, notice, close }: Props & { close: () => void }) {
 function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
   const incoming = f.direction === 'receive'
   const peer = room.state.members.find((m) => m.id === f.peer)
-  async function run(action: 'accept' | 'reject' | 'cancel' | 'dismiss' | 'save') {
+  const progress = ['transferring', 'paused', 'reconnecting'].includes(f.status)
+  async function run(action: 'accept' | 'reject' | 'cancel' | 'dismiss' | 'save' | 'pause' | 'resume') {
     try {
       if (action === 'save') save(f)
       else await room.files[action](f.id)
@@ -141,46 +239,64 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
         {incoming ? <ArrowDownToLine /> : <ArrowUpFromLine />}
         <bdi className="grow">{f.name}</bdi>
         {!active(f) && (
-          <button className="icon" title="清除记录" onClick={() => run('dismiss')}>
+          <button className="icon" title={t('清除记录')} onClick={() => run('dismiss')}>
             <X size={16} />
           </button>
         )}
       </div>
       <small>
-        {incoming ? '来自' : '发给'} <bdi>{peer?.name || '已离房的队友'}</bdi>
-        {peer && ' · ' + peer.ip} · {f.status === 'transferring' && size(f.bytes) + ' / '}
+        {incoming ? t('来自') : t('发给')} <bdi>{peer?.name || t('已离房的队友')}</bdi>
+        {peer && ' · ' + peer.ip} · {progress && size(f.bytes) + ' / '}
         {size(f.size)}
       </small>
       {incoming && f.status === 'pending' && (
         <p>
           {canChooseFile()
-            ? '接收时请选择空间足够的保存位置，文件校验通过后自动保存。'
-            : '请预留足够的磁盘空间。文件会暂存在本机，校验通过后请点击「保存文件」。'}
+            ? t('接收时请选择空间足够的保存位置，文件校验通过后自动保存。')
+            : t('请预留足够的磁盘空间。文件会暂存在本机，校验通过后请点击「保存文件」。')}
         </p>
       )}
-      {f.blob && <p>请点击「保存文件」，等下载完成后再清除记录或离房。</p>}
-      {f.status === 'transferring' && (
-        <progress aria-label="文件传输进度" value={f.bytes} max={f.size || 1} />
+      {f.blob && <p>{t('请点击「保存文件」，等下载完成后再清除记录或离房。')}</p>}
+      {progress && <progress aria-label={t('文件传输进度')} value={f.bytes} max={f.size || 1} />}
+      {f.status === 'transferring' && !!f.rate && f.size > f.bytes && (
+        <small className="file-rate">
+          {size(f.rate)}/s · {remaining((f.size - f.bytes) / f.rate)}
+        </small>
       )}
+      {f.status === 'reconnecting' && <p>{t('连接恢复后自动续传，请保持在房间内。最多等待 2 分钟。')}</p>}
       <div className="file-actions row">
         <small className={'grow ' + (f.status === 'complete' ? 'green' : '')}>{status(f)}</small>
         {incoming && f.status === 'pending' ? (
           <>
             <button className="btn" onClick={() => run('reject')}>
-              拒绝
+              {t('拒绝')}
             </button>
             <button className="btn primary" onClick={() => run('accept')}>
-              接收
+              {t('接收')}
             </button>
           </>
         ) : active(f) ? (
-          <button className="btn" onClick={() => run('cancel')}>
-            取消传输
-          </button>
+          <>
+            {f.status === 'transferring' && f.bytes < f.size && (
+              <button className="btn" onClick={() => run('pause')}>
+                <Pause size={14} />
+                {t('暂停')}
+              </button>
+            )}
+            {f.status === 'paused' && f.pausedHere && (
+              <button className="btn" onClick={() => run('resume')}>
+                <Play size={14} />
+                {t('继续')}
+              </button>
+            )}
+            <button className="btn" onClick={() => run('cancel')}>
+              {t('取消传输')}
+            </button>
+          </>
         ) : (
           f.blob && (
             <button className="btn primary" onClick={() => run('save')}>
-              保存文件
+              {t('保存文件')}
             </button>
           )
         )}
@@ -198,8 +314,8 @@ function Transfers({ room, notice, first }: Props & { first?: string }) {
   const rows = selected ? [selected, ...files.filter((f) => f !== selected)] : files
   return (
     <div className="file-history">
-      <h4>本次传输 · {files.length}</h4>
-      {files.some((f) => f.direction === 'receive') && <p>只接收可信文件，谨慎运行程序。</p>}
+      <h4>{t('本次传输 · {count}', { count: files.length })}</h4>
+      {files.some((f) => f.direction === 'receive') && <p>{t('只接收可信文件，谨慎运行程序。')}</p>}
       <ul>
         {rows.map((f) => (
           <TransferRow key={f.id} room={room} notice={notice} f={f} />
@@ -210,16 +326,61 @@ function Transfers({ room, notice, first }: Props & { first?: string }) {
 }
 
 export function FileButton(props: Props) {
-  const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
+  const [files, pick] = useState<File[]>()
+  const [dragging, setDragging] = useState(false)
+  const close = () => pick(undefined)
+  useEffect(() => {
+    let timer: number
+    function reset() {
+      clearTimeout(timer)
+      setDragging(false)
+    }
+    function allow(e: DragEvent) {
+      if (!e.dataTransfer?.types.includes('Files')) return false
+      e.preventDefault()
+      const modal = document.querySelector('dialog[open]')
+      return modal
+        ? !!modal.querySelector('.file-compose:not([aria-busy="true"])')
+        : e.target instanceof Element && !!e.target.closest('.chat')
+    }
+    function over(e: DragEvent) {
+      if (!allow(e)) return reset()
+      e.dataTransfer!.dropEffect = 'copy'
+      setDragging(true)
+      clearTimeout(timer)
+      timer = window.setTimeout(reset, 400)
+    }
+    function drop(e: DragEvent) {
+      reset()
+      if (!allow(e)) return
+      const dt = e.dataTransfer!
+      if (Array.from(dt.items).some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
+        props.notice(t('请选择文件，文件夹请先压缩。'))
+        return
+      }
+      if (dt.files.length) pick(Array.from(dt.files))
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    window.addEventListener('dragend', reset)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', reset)
+    }
+  }, [props.notice])
   return (
     <>
-      <button className="icon" title="发送文件" aria-label="发送文件" onClick={() => setOpen(true)}>
+      <button className="icon" title={t('发送文件')} aria-label={t('发送文件')} onClick={() => pick([])}>
         <Paperclip size={20} />
       </button>
-      {open && (
-        <Modal title="文件传输" close={close}>
-          <NewFile {...props} close={close} />
+      {dragging && !files && <div className="file-drop">{t('松开以选择文件')}</div>}
+      {files && (
+        <Modal title={t('文件传输')} close={close}>
+          <div className={dragging ? 'file-hover' : ''}>
+            <NewFile {...props} files={files} pick={pick} close={close} />
+          </div>
           <Transfers {...props} />
         </Modal>
       )}
@@ -241,21 +402,21 @@ function Activity({ room, notice, files }: Props & { files: FileTransfer[] }) {
     <>
       <button
         className="file-activity"
-        aria-label="查看文件传输"
+        aria-label={t('查看文件传输')}
         aria-describedby={description + ' ' + state}
         onClick={() => setOpen(current.id)}
       >
         {incoming ? <ArrowDownToLine /> : <ArrowUpFromLine />}
         <span className="grow" id={description} aria-live="polite">
-          <bdi>{peer?.name || '已离房的队友'}</bdi> · <bdi>{current.name}</bdi>
+          <bdi>{peer?.name || t('已离房的队友')}</bdi> · <bdi>{current.name}</bdi>
         </span>
         <small>{size(current.size)}</small>
         <b id={state}>{status(current)}</b>
-        {files.length > 1 && <small>共 {files.length} 项</small>}
+        {files.length > 1 && <small>{t('共 {count} 项', { count: files.length })}</small>}
         <ChevronRight size={16} />
       </button>
       {open && (
-        <Modal title="文件传输" close={() => setOpen(undefined)}>
+        <Modal title={t('文件传输')} close={() => setOpen(undefined)}>
           <Transfers room={room} notice={notice} first={open} />
         </Modal>
       )}

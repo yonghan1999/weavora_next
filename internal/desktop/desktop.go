@@ -43,7 +43,7 @@ var edges = map[string]uintptr{
 func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "仅接受 POST", http.StatusMethodNotAllowed)
+		http.Error(w, Text("仅接受 POST", "Only POST is allowed."), http.StatusMethodNotAllowed)
 		return
 	}
 	cmd := command{action: strings.TrimPrefix(r.URL.Path, "/desktop/")}
@@ -70,14 +70,14 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Edge string `json:"edge"`
 		}
 		if !read(&resize) || edges[resize.Edge] == 0 {
-			http.Error(w, "无效的窗口边缘", http.StatusBadRequest)
+			http.Error(w, Text("无效的窗口边缘", "Invalid window edge."), http.StatusBadRequest)
 			return
 		}
 		cmd.hitTest = edges[resize.Edge]
 	case "settings":
 		opts := &options{Hotkeys: true}
 		if !read(&opts) || opts == nil || opts.PTT != "" && virtualKey(opts.PTT) == 0 {
-			http.Error(w, "无效的快捷键或系统设置", http.StatusBadRequest)
+			http.Error(w, Text("无效的快捷键或系统设置", "Invalid keyboard shortcut or system setting."), http.StatusBadRequest)
 			return
 		}
 		cmd.options = *opts
@@ -100,7 +100,7 @@ func trustedOrigin(raw string) (string, error) {
 		net.ParseIP(u.Hostname()).IsLoopback() {
 		return "http://" + u.Host, nil
 	}
-	return "", errors.New("桌面端仅接受本机地址")
+	return "", errors.New(Text("桌面端仅接受本机地址", "The desktop client only accepts local addresses."))
 }
 
 func virtualKey(code string) uintptr {

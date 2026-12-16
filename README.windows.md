@@ -1,0 +1,29 @@
+# 织界 Lite · Weavora Lite
+
+[中文组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [更新记录](CHANGELOG.md)
+
+## 第一次打开
+
+1. 使用 Windows 10 或 11 的 64 位版本，确保已安装 Microsoft Edge WebView2。便携版请先完整解压，保留所有文件，再打开 `WeavoraLite.exe`。安装版可从开始菜单启动。两版请勿同时运行。
+2. 点击顶栏的地球切换语言，点击问号随时查看离线指南。邮箱登录能保留房间和好友。请和队友使用同一版客户端、同一主站。主站还没有开通邮件时，可用昵称临时组队。
+3. 在「创建房间」里创建并进入，点击「邀请队友」。保存的房间用链接申请加入，房主或管理员在「管理房间」里审核。临时组队可以用九位房间号或完整邀请。保持邮箱验证码私密。
+4. 戴上耳机试麦。语音和文字聊天使用普通权限即可。想一起玩游戏，双方点「游戏联机」并允许 Windows 授权，再点开服队友的头像，选「测试联机」。在游戏里用这位队友的游戏地址和游戏端口直接连接。
+
+**遇到问题时**，先确认两人的织界、游戏版本和模组一致。请用「测试联机」查看回复次数，系统 ping 测不了这条线路。部分回复时，双方先暂停下载再测。防火墙应保持开启，检查是否允许织界和游戏联网。
+
+**只与信任的人联机**。同房队友可看到连接地址，必要时会自动分担部分转发流量。游戏联机会让队友访问本机防火墙允许的部分服务。共享系统声音时可能传出通知和通话声。文件接收后请确认来源，保存完成再离房。
+
+**更新或卸载前**，在系统托盘中退出织界。安装版与便携版共用当前 Windows 用户的设置。卸载会保留个人资料，在公用电脑上请先清除本机聊天记录并退出账号。请从可信来源获取这个尚未签名的候选版本，核对下载校验值。更新记录里的部署和详细验收资料见同版本源码包。
+
+## Getting started
+
+1. Use 64-bit Windows 10 or 11 with Microsoft Edge WebView2. For the portable version, extract all files into one folder and open `WeavoraLite.exe`. For the installed version, use the Start menu. Run one copy at a time.
+2. Use the globe to change language and the question mark to open the offline guide. Email sign-in keeps your rooms and friends on the main server you choose. Use the same app version and main server as your teammates. If email is unavailable, enter a nickname to play as a guest.
+3. Select **Create room**, then **Invite players**. For a saved room, send the link to your friends. The room owner or an admin reviews requests under **Manage room**. Quick games also support a nine-digit room number or a full invite. Keep your email code private.
+4. Put on headphones and test your mic. Chat and voice work without administrator rights. To play a game, both players enable **Game link** and approve the Windows prompt. Click the avatar of the person hosting the game and select **Test link**. In the game, connect to their **Game address** and the port shown by the game.
+
+**Having trouble?** Check that both players have matching versions of Weavora, the game and its mods. Use **Test link** to count replies. Windows ping cannot test this connection. If only some replies arrive, pause downloads on both PCs and try again. Keep the firewall on and check app permissions for Weavora and the game.
+
+**Play with people you trust.** Teammates can see network addresses and may automatically share some bandwidth to help others connect. Game link can expose services allowed by your firewall. Sharing system audio can include notifications and calls. Check who sent a file and finish saving it before leaving the room.
+
+**Before updating or uninstalling**, exit Weavora from the system tray. Both editions share the current Windows user’s settings. Uninstalling keeps your local profile. On a shared PC, clear saved chat and sign out first. This candidate is unsigned. Use a trusted source and verify the download checksum. The matching source archive includes deployment instructions and test results.

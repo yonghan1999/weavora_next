@@ -1,7 +1,12 @@
-//! In-memory signaling over loopback HTTP. A trusted reverse proxy terminates TLS.
+//! Loopback signaling and optional central account services behind a trusted TLS proxy.
+mod account;
+mod account_mail;
 mod hub;
 mod numbers;
 mod registry;
+mod rooms;
+mod social;
+mod turn;
 
 use axum::{
     extract::{
@@ -17,7 +22,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -35,6 +40,7 @@ struct Server {
     hub: Mutex<Hub>,
     sockets: Arc<Semaphore>,
     registry: Option<Arc<registry::Registry>>,
+    accounts: Option<account::Accounts>,
     numbers: numbers::Numbers,
     number_sockets: Arc<Semaphore>,
     trusted_proxy: Option<IpAddr>,
@@ -162,16 +168,32 @@ fn client_ip(peer: IpAddr, trusted_proxy: Option<IpAddr>, headers: &HeaderMap) -
 }
 
 fn landing() -> Response {
-    const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
-                       img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    const PAGE: &str = include_str!("../public/index.html");
+    static CSP: OnceLock<String> = OnceLock::new();
+    // The self-contained page needs only its own two inline blocks. Hash
+    // the embedded source after the browser's newline normalization.
+    let csp = CSP.get_or_init(|| {
+        let hash = |start: &str, end: &str| {
+            let block = PAGE.split_once(start).unwrap().1.split_once(end).unwrap().0;
+            STANDARD.encode(Sha256::digest(block.replace("\r\n", "\n").as_bytes()))
+        };
+        format!(
+            "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; \
+            img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            hash("<script>", "</script>"),
+            hash("<style>", "</style>")
+        )
+    });
     (
         [
             ("cache-control", "no-store"),
             ("referrer-policy", "no-referrer"),
-            ("content-security-policy", CSP),
+            ("content-security-policy", csp.as_str()),
             ("x-content-type-options", "nosniff"),
         ],
-        Html(include_str!("../public/index.html")),
+        Html(PAGE),
     )
         .into_response()
 }
@@ -181,6 +203,11 @@ async fn request(
     ip: IpAddr,
     req: Request<hyper::body::Incoming>,
 ) -> Result<Response, Infallible> {
+    if let Some(accounts) = &server.accounts
+        && account::route(req.uri().path())
+    {
+        return Ok(accounts.request(ip, server.trusted_proxy, req).await);
+    }
     if let Some(registry) = &server.registry
         && req.uri().path().starts_with("/v1/")
     {
@@ -262,9 +289,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !addr.ip().is_loopback() || trusted_proxy.is_some_and(|ip| !ip.is_loopback()) {
         return Err("only loopback listeners and proxies are supported".into());
     }
-    let registry = match (registry_dir, public, alias) {
-        (Some(dir), Some(url), alias) => Some(registry::Registry::start(dir, url, alias)?),
-        (None, None, None) => None,
+    let (registry, accounts) = match (registry_dir, public, alias) {
+        (Some(dir), Some(url), alias) => {
+            // The registry verifies permissions and locks the state directory.
+            let registry = registry::Registry::start(dir.clone(), url, alias)?;
+            let accounts = account::Accounts::open(&dir, trusted_proxy, Arc::clone(&registry))?;
+            (Some(registry), Some(accounts))
+        }
+        (None, None, None) => (None, None),
         _ => return Err(registry::USAGE.into()),
     };
     let listener = TcpListener::bind(addr).await?;
@@ -276,6 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hub: Mutex::new(Hub::default()),
         sockets: Arc::new(Semaphore::new(512)),
         registry,
+        accounts,
         numbers: numbers::Numbers::default(),
         number_sockets: Arc::new(Semaphore::new(512)),
         trusted_proxy,

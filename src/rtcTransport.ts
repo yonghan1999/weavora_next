@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import type { IPFamily, InviteStatus } from './contract'
 import { candidateSummary, gatheringMs, hasPublicCandidate, internetSDP, rankedServers } from './stun'
 
@@ -54,21 +55,26 @@ export class Transport {
   readonly screen: RTCDataChannel
   video!: RTCRtpTransceiver
   audio!: RTCRtpTransceiver
+  screenAudio!: RTCRtpTransceiver
   status?: InviteStatus
   private readonly useStun: boolean
   private abort = new AbortController()
 
-  constructor(stun: string[]) {
+  constructor(
+    stun: string[],
+    private turn: RTCIceServer[] = [],
+  ) {
     const urls = rankedServers(stun)
-    this.useStun = urls.length > 0
-    if (urls.some((url) => !url.startsWith('stun:'))) throw Error('仅支持 stun: 开头的 STUN 地址')
+    this.useStun = urls.length > 0 || turn.length > 0
+    if (urls.some((url) => !url.startsWith('stun:'))) throw Error(t('仅支持 stun: 开头的 STUN 地址'))
     try {
       this.pc = new RTCPeerConnection({
         bundlePolicy: 'max-bundle',
-        iceServers: urls.map((url) => ({ urls: url })),
+        iceServers: turn.length ? turn : urls.map((url) => ({ urls: url })),
+        ...(turn.length && { iceTransportPolicy: 'relay' as const }),
       })
     } catch {
-      throw Error('无法开始联机，请检查网络设置或更新 WebView2')
+      throw Error(t('无法开始联机，请检查网络设置或更新 WebView2'))
     }
 
     this.control = this.pc.createDataChannel('room', { negotiated: true, id: 0 })
@@ -91,7 +97,7 @@ export class Transport {
     this.file.binaryType = this.relay.binaryType = this.relayFast.binaryType = 'arraybuffer'
   }
 
-  async describe(offer?: string, target?: IPFamily) {
+  async describe(offer?: string, target?: IPFamily, allowEmpty = false) {
     const pc = this.pc
     if (offer) await pc.setRemoteDescription({ type: 'offer', sdp: offer })
     // Reuse the transceiver created by a remote offer. Adding a second
@@ -104,9 +110,14 @@ export class Transport {
     this.video = offer
       ? pc.getTransceivers().find((t) => t.receiver.track.kind === 'video')!
       : pc.addTransceiver('video', { direction: 'sendrecv' })
-    if (!this.audio || !this.video || pc.getTransceivers().length !== 2)
-      throw Error('语音或画面连接失败，请双方使用同一版本重新邀请')
-    this.audio.direction = this.video.direction = 'sendrecv'
+    // A dedicated empty audio sender isolates shared sound from mic gain,
+    // muting, voice activity detection, and sender bitrate adaptation.
+    this.screenAudio = offer
+      ? pc.getTransceivers().filter((t) => t.receiver.track.kind === 'audio')[1]
+      : pc.addTransceiver('audio', { direction: 'sendrecv' })
+    if (!this.audio || !this.video || !this.screenAudio || pc.getTransceivers().length !== 3)
+      throw Error(t('语音或画面连接失败，请双方使用同一版本重新邀请'))
+    this.audio.direction = this.video.direction = this.screenAudio.direction = 'sendrecv'
     // A single WebRTC baseline codec keeps manual invitations compact.
     const video = RTCRtpReceiver.getCapabilities('video')?.codecs.filter((c) =>
       ['video/vp8', 'video/rtx'].includes(c.mimeType.toLowerCase()),
@@ -115,7 +126,10 @@ export class Transport {
     const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(
       (c) => c.mimeType.toLowerCase() === 'audio/opus',
     )
-    if (opus?.length) this.audio.setCodecPreferences(opus)
+    if (opus?.length) {
+      this.audio.setCodecPreferences(opus)
+      this.screenAudio.setCodecPreferences(opus)
+    }
     let failed = false
     const onError = () => {
       failed = true
@@ -127,10 +141,13 @@ export class Transport {
     } finally {
       pc.removeEventListener('icecandidateerror', onError)
     }
-    if (this.abort.signal.aborted) throw Error('连接已取消')
+    if (this.abort.signal.aborted) throw Error(t('连接已取消'))
     const sdp = pc.localDescription!.sdp
-    if (!sdp.includes('a=candidate:')) throw Error('未检测到可用网络，请检查网卡及网络权限')
-    if (candidateSummary(sdp).families.length) this.status = 'public'
+    // Some managed networks expose no host addresses. A signed first
+    // exchange still authenticates the peers for the following TURN round.
+    if (!allowEmpty && !sdp.includes('a=candidate:')) throw Error(t('未检测到可用网络，请检查网卡及网络权限'))
+    if (candidateSummary(sdp, !!this.turn.length).families.length) this.status = 'public'
+    else if (this.turn.length) throw Error(t('服务器中转暂时不可用'))
     else if (!this.useStun) this.status = 'off'
     else if (/^a=candidate:.* typ srflx\b/m.test(sdp)) this.status = 'private'
     else if (pc.iceGatheringState !== 'complete') this.status = 'timeout'
@@ -148,7 +165,7 @@ export class Transport {
     }
     // One unusable interface must not invalidate the rest of this family.
     const results = await Promise.allSettled(pending)
-    if (!results.some((r) => r.status === 'fulfilled')) throw Error('无法添加远端连接地址')
+    if (!results.some((r) => r.status === 'fulfilled')) throw Error(t('无法添加远端连接地址'))
   }
 
   close() {

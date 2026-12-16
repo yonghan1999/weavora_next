@@ -1,0 +1,654 @@
+/* Shared sign-in flow and saved rooms */
+.lang-compact {
+  color: var(--muted);
+  gap: 3px;
+  margin: 0 6px;
+  cursor: pointer;
+}
+.lang-compact select {
+  cursor: pointer;
+  background: transparent;
+  border-color: transparent;
+  width: auto;
+  color: inherit;
+  font-size: 12px;
+  padding: 6px 0;
+  max-width: 108px;
+}
+.lang-compact option {
+  background: var(--layer);
+  color: var(--text, white);
+}
+.lang-compact:hover {
+  color: var(--tint);
+}
+header button.header-action {
+  color: var(--tint);
+  font-size: 13px;
+  padding: 0 11px;
+  width: auto;
+  gap: 6px;
+  white-space: nowrap;
+}
+.onboard form {
+  padding: 68px 0 25px;
+}
+.onboard form p {
+  margin: 7px 0 18px;
+}
+.onboard .primary.email-start {
+  margin: 0 0 20px;
+}
+.onboard .profile {
+  margin: 13px 0 6px;
+}
+.onboard .field {
+  margin: 10px 0;
+}
+.guest-start {
+  font-size: 12px;
+  color: var(--muted);
+  justify-content: center;
+}
+.guest-start::before,
+.guest-start::after {
+  display: block;
+  height: 1px;
+  background: var(--line);
+  content: '';
+  flex: 1;
+}
+.onboard .as-guest {
+  margin: 16px 0 12px;
+}
+.account-host {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  margin-top: 16px;
+}
+.account-host summary {
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.account-host[open] summary {
+  margin-bottom: 10px;
+}
+.remember {
+  font-size: 13px;
+  cursor: pointer;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.remember input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.code-label.row {
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.code-label [role='alert'] {
+  color: #ff999f;
+}
+main.light .code-label [role='alert'] {
+  color: #b4233e;
+}
+.code-input {
+  gap: 8px;
+}
+.code-input input {
+  letter-spacing: 0.06em;
+}
+.code-input .btn {
+  font-size: 13px;
+  height: 43px;
+  padding: 0 14px;
+  color: var(--tint);
+  min-width: 105px;
+}
+.account-login > .btn {
+  margin-top: 19px;
+}
+.account-header {
+  margin-bottom: 15px;
+}
+.account-header b {
+  font-size: 16px;
+}
+.account-device,
+.club-person {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.account-device .grow,
+.account-header .grow,
+.club-profile .grow,
+.club-item .grow .grow,
+.club-person .grow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: start;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.account-device b,
+.club-person b {
+  font-weight: 500;
+}
+.account-header small,
+.id-card code {
+  user-select: text;
+}
+.id-card,
+.room-about {
+  background: var(--base);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 16px 0;
+}
+.id-card code {
+  font-family: Consolas, monospace;
+  word-break: break-all;
+  font-size: 13px;
+}
+.id-card .row {
+  gap: 3px;
+  margin-bottom: 4px;
+}
+.id-card ~ .actions {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.link.danger {
+  color: #fa838b;
+}
+.remember ~ .actions {
+  flex-wrap: wrap;
+}
+.back-rooms {
+  align-self: flex-start;
+  margin: 0 0 12px;
+}
+.club-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  flex: 1;
+}
+.club-home {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+.club-nav {
+  width: clamp(185px, 21vw, 242px);
+  padding: 16px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--layer);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: auto;
+}
+.club-nav > .row:not(small) {
+  text-align: start;
+  font-weight: 500;
+  padding: 12px;
+  border-radius: 10px;
+  justify-content: flex-start;
+  min-height: 42px;
+  flex-shrink: 0;
+}
+.club-nav > .row svg {
+  color: var(--muted);
+}
+.club-nav > .row.selected,
+.club-tabs .selected {
+  color: var(--tint);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.club-nav > .row.selected svg {
+  color: var(--tint);
+}
+.club-nav .club-profile {
+  margin-bottom: 12px;
+}
+.club-nav .club-profile b,
+.club-host span,
+.club-item b,
+.club-person b,
+.dialogbar h2 {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.dialogbar h2 {
+  min-width: 0;
+}
+.club-host {
+  gap: 5px;
+  padding: 8px 12px 2px;
+}
+.club-main {
+  min-height: 0;
+  width: 0;
+  flex: 1;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: clamp(18px, 2.7vw, 36px);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.club-main .hero {
+  min-height: 150px;
+  padding: 0 clamp(18px, 3vw, 42px);
+  height: clamp(158px, 31vh, 280px);
+  background-size:
+    auto,
+    84% auto,
+    auto;
+}
+.club-main .hero h1 {
+  font-size: clamp(26px, 3.4vw, 40px);
+  margin: 0 0 20px;
+}
+.club-heading {
+  margin: 22px 0 12px;
+  flex: none;
+}
+.club-heading h2 {
+  font-weight: 600;
+  margin: 0;
+  font-size: 18px;
+}
+.club-heading h2 svg {
+  color: var(--tint);
+}
+.club-filter {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 8px;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.club-filter:focus-within {
+  border-color: var(--accent);
+}
+.club-filter input {
+  width: 145px;
+  padding: 7px 6px;
+  box-shadow: none;
+  background: none;
+  border: 0;
+}
+.club-rooms {
+  flex: 1;
+  min-height: 155px;
+  overflow-y: auto;
+}
+.club-empty {
+  border-radius: 16px;
+  background: var(--layer);
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 14px;
+  min-height: min(100%, 290px);
+}
+.club-empty h3,
+.club-empty p {
+  margin: 0;
+}
+.club-empty p {
+  max-width: 32em;
+}
+.club-empty span,
+.club-symbol {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--tint);
+  flex: none;
+}
+.club-symbol i {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  background: #58dcb0;
+  border: 2px solid var(--layer);
+  border-radius: 100%;
+}
+.club-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: 12px;
+  padding: 2px;
+}
+.club-item {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--layer);
+  padding-right: 9px;
+  gap: 4px;
+}
+.club-item:focus-within,
+.club-item:hover {
+  border-color: color-mix(in srgb, var(--tint) 60%, transparent);
+}
+.club-item > button.grow {
+  padding: 15px;
+  justify-content: flex-start;
+}
+.club-item > button.grow > svg {
+  color: var(--muted);
+}
+.club-item b {
+  font-size: 15px;
+}
+.club-item .grow .grow {
+  gap: 6px;
+}
+.club-item .manage {
+  border-radius: 10px;
+  color: var(--muted);
+}
+.club-confirm {
+  text-align: center;
+}
+.club-confirm > svg,
+.room-about > svg {
+  color: var(--tint);
+}
+.club-person .btn,
+.manager-actions .btn {
+  padding: 0 12px;
+  font-size: 13px;
+  height: 34px;
+}
+.manager-actions {
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 10px 0 17px;
+}
+.club-tabs {
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--base);
+  gap: 3px;
+  margin: 0 0 16px;
+}
+.club-tabs button {
+  flex: 1;
+  font-size: 13px;
+  padding: 10px 6px;
+  text-wrap: balance;
+  color: var(--muted);
+}
+.club-tabs ~ .link {
+  margin-top: 8px;
+}
+.club-tabs ~ .row:has(input) {
+  margin: 10px 0;
+}
+.room-about {
+  display: flex;
+  gap: 10px;
+  line-height: 1.5;
+}
+.room-about svg {
+  margin-top: 2px;
+}
+.room-about p {
+  margin: 5px 0 0;
+  font-size: 13px;
+}
+.club-consent {
+  font-size: 12px;
+}
+.pill,
+.club-item .pill {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 12px;
+  background: #e95a73;
+  color: white;
+  flex: none;
+}
+.club-manage {
+  margin-top: 7px;
+}
+@media (max-width: 860px) {
+  .club-nav {
+    width: 180px;
+    padding: 12px 8px;
+  }
+  .club-main .btn.large {
+    font-size: 14px;
+    height: 41px;
+    padding: 0 16px;
+  }
+  .club-nav .club-profile {
+    padding: 8px !important;
+  }
+  .club-nav .club-profile > svg {
+    display: none;
+  }
+  .lang-compact {
+    margin: 0 1px;
+  }
+  .lang-compact select {
+    max-width: 92px;
+  }
+  header button.header-action {
+    padding: 0 8px;
+  }
+}
+@media (max-height: 610px) {
+  .onboard form {
+    padding: 60px 0 15px;
+  }
+  .onboard form h1 {
+    font-size: 23px;
+  }
+  .onboard form p {
+    margin: 6px 0 12px;
+  }
+  .onboard .primary.email-start {
+    margin-bottom: 12px;
+  }
+  .onboard .profile {
+    margin: 8px 0 0;
+  }
+  .onboard .profile label > .avatar {
+    width: 52px !important;
+    height: 52px !important;
+  }
+  .onboard .btn.large,
+  .onboard input {
+    height: 40px;
+  }
+  .onboard .as-guest {
+    margin: 10px 0;
+  }
+  .club-main {
+    padding: 14px 17px;
+  }
+  .club-main .hero {
+    min-height: 128px;
+    height: 29vh;
+  }
+  .club-main .hero h1 {
+    margin-bottom: 13px;
+  }
+  .club-heading {
+    margin: 12px 0 9px;
+  }
+  .club-empty {
+    min-height: 100%;
+    padding: 12px;
+  }
+  .club-empty span {
+    display: none;
+  }
+}
+@media (max-width: 660px) {
+  .club-nav {
+    width: 146px;
+  }
+  .club-main {
+    padding: 12px;
+  }
+  .club-main .hero {
+    padding: 0 12px;
+  }
+  .club-main .hero .btn {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .club-profile .avatar {
+    display: none;
+  }
+  header .user b,
+  header .network svg {
+    display: none;
+  }
+}
+
+:root:lang(en) {
+  font-family: 'Segoe UI Variable', 'Segoe UI', Inter, system-ui, sans-serif;
+}
+:lang(en) .cover h1,
+:lang(en) .hero h1 {
+  letter-spacing: -0.035em;
+}
+:lang(en) .club-nav > .row {
+  font-size: 13px;
+}
+:lang(en) .club-nav > .row.club-profile small {
+  font-size: 11px;
+  line-height: 1.32;
+}
+:lang(en) .club-nav .grow {
+  flex-basis: 0;
+}
+:lang(en) .club-nav .row:not(.club-profile) {
+  gap: 7px;
+}
+:lang(en) .club-nav .green {
+  font-size: 11px;
+}
+.login-server {
+  font-size: 12px;
+  gap: 5px;
+  color: var(--tint);
+  user-select: text;
+}
+.login-server b {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.account-login p {
+  margin-top: 0;
+}
+@media (max-height: 600px) {
+  dialog:has(.account-login) {
+    padding: 14px 22px;
+  }
+  dialog:has(.account-login) .dialogbar {
+    margin-bottom: 8px;
+  }
+  .account-login .field {
+    gap: 5px;
+    margin: 9px 0;
+  }
+  .account-login .field input {
+    height: 38px;
+  }
+  .account-login .field .btn {
+    height: 38px;
+  }
+  .account-login .btn.full {
+    margin: 12px 0 0;
+    height: 41px;
+  }
+  .account-login p {
+    margin: 5px 0;
+  }
+  .account-login .account-host {
+    margin-top: 10px;
+    padding-top: 8px;
+  }
+}
+
+fieldset.account-login {
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+}
+.temp-login {
+  display: block;
+  padding: 5px 0 0 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.club-pending {
+  padding: 2px 2px 12px;
+}
+.club-pending summary {
+  padding: 8px 4px;
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+}
+.club-request {
+  border: 1px solid var(--line);
+  background: var(--layer);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-top: 6px;
+}
+.club-request svg {
+  color: var(--tint);
+  flex: none;
+}
+.club-request b {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+}
+.club-request small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.club-request button {
+  flex: none;
+}

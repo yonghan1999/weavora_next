@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	title           = "织界 Lite"
 	wmDestroy       = 0x0002
 	wmMove          = 0x0003
 	wmSize          = 0x0005
@@ -31,9 +30,13 @@ const (
 	wmInvite        = 0x8004
 	wmFinishClose   = 0x8005
 	closeTimer      = 2 // timer 1 polls the push-to-talk key
+	// Room handoff may wait 3s, followed by up to 1.2s for temporary sign-out.
+	// Allow the renderer time to deliver its acknowledgement even on a slow link.
+	closeDeadline = 6 * time.Second
 )
 
 var (
+	title         = Text("织界 Lite", "Weavora Lite")
 	user          = windows.NewLazySystemDLL("user32.dll")
 	postMessage   = user.NewProc("PostMessageW")
 	showWindow    = user.NewProc("ShowWindow")
@@ -103,7 +106,7 @@ func (w *window) Run(address string) error {
 		return err
 	}
 	if version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString(""); err != nil || version == "" {
-		return errors.New("无法找到 Microsoft Edge WebView2。请从微软官网安装 Evergreen WebView2 运行时后重试。")
+		return errors.New(Text("无法找到 Microsoft Edge WebView2。请从微软官网安装 Evergreen WebView2 运行时后重试。", "Microsoft Edge WebView2 is missing. Install the Evergreen WebView2 Runtime from Microsoft and try again."))
 	}
 	if dpi := user.NewProc("SetThreadDpiAwarenessContext"); dpi.Find() == nil {
 		dpi.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
@@ -112,11 +115,11 @@ func (w *window) Run(address string) error {
 	w.pending = make(chan task, 16)
 	hwnd, err := w.create()
 	if err != nil {
-		return fmt.Errorf("无法创建桌面窗口。%w", err)
+		return fmt.Errorf(Text("无法创建桌面窗口。%w", "Could not create the desktop window. %w"), err)
 	}
 	if err := w.browser.init(hwnd, address, origin); err != nil {
 		destroyWindow.Call(hwnd)
-		return fmt.Errorf("初始化桌面窗口失败，请更新 WebView2 运行时。%w", err)
+		return fmt.Errorf(Text("初始化桌面窗口失败，请更新 WebView2 运行时。%w", "Could not initialize the desktop window. Update the WebView2 Runtime. %w"), err)
 	}
 	w.ready = true
 	w.handle.Store(hwnd)
@@ -178,7 +181,6 @@ func (w *window) create() (uintptr, error) {
 	x, y := (work.Left+work.Right-width)/2, (work.Top+work.Bottom-height)/2
 	// Keep native snapping, system menu and resizing. WM_NCCALCSIZE gives
 	// the client area the title bar too, so the UI can draw it itself.
-	const overlappedWindow = 0x00cf0000
 	hwnd, _, err := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class.Name)),
 		uintptr(unsafe.Pointer(utf(title))), overlappedWindow, uintptr(x), uintptr(y),
 		uintptr(width), uintptr(height), 0, 0, uintptr(instance), 0)
@@ -193,25 +195,26 @@ func (w *window) create() (uintptr, error) {
 
 func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
+	case wmFullscreen:
+		w.browser.full.set(hwnd, wp != 0)
+		return 0
+	case wmDisplayChange:
+		w.browser.full.displayChanged(hwnd)
 	case wmNCCalcSize:
-		if wp != 0 {
+		if wp != 0 && !w.browser.full.active {
 			if maximized, _, _ := isZoomed.Call(hwnd); maximized != 0 {
 				// WM_NCCALCSIZE's first RECT is the proposed window bounds.
 				// Keep content out of the invisible frame and taskbar.
-				monitor, _, _ := user.NewProc("MonitorFromWindow").Call(hwnd, 2)
-				var m struct {
-					Size          uint32
-					Monitor, Work rect
-					Flags         uint32
-				}
-				m.Size = uint32(unsafe.Sizeof(m))
-				if ok, _, _ := user.NewProc("GetMonitorInfoW").Call(monitor, uintptr(unsafe.Pointer(&m))); ok != 0 {
+				if m, ok := displayFor(hwnd); ok {
 					moveMemory.Call(lp, uintptr(unsafe.Pointer(&m.Work)), unsafe.Sizeof(m.Work))
 				}
 			}
 		}
 		return 0
 	case wmGetMinMaxInfo:
+		if w.browser.full.active {
+			return 0
+		}
 		dpi := uintptr(96)
 		if getDPI.Find() == nil {
 			dpi, _, _ = getDPI.Call(hwnd)
@@ -225,13 +228,14 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		moveMemory.Call(uintptr(unsafe.Pointer(&r)), lp, unsafe.Sizeof(r))
 		user.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(r.Left), uintptr(r.Top),
 			uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), 0x14)
+		w.browser.full.displayChanged(hwnd)
 		return 0
 	case wmClose:
 		// Alt+F4 and the tray both land here. Keep the message loop alive so
 		// the page can hand off the room and acknowledge via /desktop/close.
 		if w.ready && !w.closing {
 			w.closing = true
-			if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, closeTimer, 3000, 0); ok == 0 {
+			if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, closeTimer, uintptr(closeDeadline.Milliseconds()), 0); ok == 0 {
 				destroyWindow.Call(hwnd)
 				return 0
 			}
@@ -305,7 +309,7 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 		case wmFailed:
-			Alert("窗口异常退出，请重新启动织界。")
+			Alert(Text("窗口异常退出，请重新启动织界。", "The window closed unexpectedly. Restart Weavora Lite."))
 			destroyWindow.Call(hwnd)
 			return 0
 		case w.trayRestart:
@@ -324,20 +328,20 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 func (w *window) execute(cmd command) error {
 	hwnd := w.handle.Load()
 	if hwnd == 0 {
-		return errors.New("窗口尚未就绪")
+		return errors.New(Text("窗口尚未就绪", "The window is not ready."))
 	}
 	job := task{cmd: cmd, result: make(chan error, 1)}
 	select {
 	case w.pending <- job:
 		postMessage.Call(hwnd, wmExecute, 0, 0)
 	default:
-		return errors.New("窗口繁忙")
+		return errors.New(Text("窗口繁忙", "The window is busy."))
 	}
 	select {
 	case err := <-job.result:
 		return err
 	case <-time.After(3 * time.Second):
-		return errors.New("窗口未响应")
+		return errors.New(Text("窗口未响应", "The window is not responding."))
 	}
 }
 

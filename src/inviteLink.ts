@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { endpoint } from './rtcSignal'
 import { endpointScope, internetEndpoint } from './stun'
 
@@ -33,25 +34,25 @@ export function joinLink(server: string, code: string) {
 export function parseSignalInvite(input: string, allowLocal = false) {
   const text = input.trim()
   if (/^https?:/i.test(text)) {
-    if (allowLocal) return '请先在大厅切回在线联机，再打开邀请链接'
-    return parseJoinLink(text) ?? '链接无效，请粘贴房主发来的完整邀请链接'
+    if (allowLocal) return t('请先在大厅切回在线联机，再打开邀请链接')
+    return parseJoinLink(text) ?? t('链接无效，请粘贴房主发来的完整邀请链接')
   }
   const match = /^(wss?:\/\/[^#]+)#([\w-]{22})$/i.exec(text)
   if (!match)
-    return allowLocal ? '请粘贴同一网络下的邀请或手动邀请' : '请输入九位房间号或粘贴房主发来的完整邀请'
+    return allowLocal ? t('请粘贴同一网络下的邀请或手动邀请') : t('请输入九位房间号或粘贴房主发来的完整邀请')
   let url: string
   try {
     url = endpoint(match[1])
   } catch {
-    return '邀请地址无效，请房主重新发送'
+    return t('邀请地址无效，请房主重新发送')
   }
   const scope = endpointScope(url)
-  if (!scope) return '邀请地址无效，请房主重新发送'
+  if (!scope) return t('邀请地址无效，请房主重新发送')
   if (allowLocal && (scope === 'public' || scope === 'domain'))
-    return '请先在大厅切回在线联机，再使用这份邀请'
+    return t('请先在大厅切回在线联机，再使用这份邀请')
   if (!allowLocal) {
-    if (scope === 'local') return '这份邀请只能在房主的电脑上使用，请让房主改发手动邀请。'
-    if (scope === 'private') return '这份邀请只能在同一网络下使用。请房主切回在线联机，重新发送邀请。'
+    if (scope === 'local') return t('这份邀请只能在房主的电脑上使用，请让房主改发手动邀请。')
+    if (scope === 'private') return t('这份邀请只能在同一网络下使用。请房主切回在线联机，重新发送邀请。')
   }
   return { url, code: match[2], host: new URL(url).host }
 }

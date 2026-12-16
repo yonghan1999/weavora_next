@@ -91,7 +91,7 @@ func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
 	mux.HandleFunc("/game", game.Bridge)
 	mux.HandleFunc("/game/test", game.ProbeConnection)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss: http://*:*/v1/nodes https://*:*/v1/nodes https://api.ipify.org https://api6.ipify.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss: http://*:*/v1/nodes https://*:*/v1/nodes https://*:*/v1/account/ https://*:*/v1/rooms/ https://*:*/v1/social/ https://api.ipify.org https://api6.ipify.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -133,9 +133,9 @@ func run() error {
 			if desktop.ForwardInvite(invite) {
 				return nil
 			}
-			return errors.New("无法将邀请交给已打开的织界。请在客户端中粘贴邀请链接。")
+			return errors.New(desktop.Text("无法将邀请交给已打开的织界。请在客户端中粘贴邀请链接。", "Could not pass the invitation to Weavora Lite. Paste the invitation link into the open client."))
 		}
-		return errors.New("无法启动织界，请检查是否已在运行，或本机端口 38261 是否被占用。")
+		return errors.New(desktop.Text("无法启动织界，请检查是否已在运行，或本机端口 38261 是否被占用。", "Weavora Lite could not start. Check whether it is already running or another app is using local port 38261."))
 	}
 	defer l.Close()
 	var nonce [32]byte
