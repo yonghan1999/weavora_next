@@ -1,8 +1,20 @@
 import type { InviteStatus, Member } from './contract'
 import { nonce } from './rtcIdentity'
+import { defaultVoiceQuality, voiceLimit, type VoiceQuality } from './voiceQuality'
 import { Transport, withoutCandidates } from './rtcTransport'
 import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP } from './stun'
 
+// Per-destination Opus limits in bits/s. Fixed presets start at their
+// ceiling. Auto ramps up after clean receiver reports.
+const voiceRates = [
+  16_000, 24_000, 32_000, 48_000, 64_000, 80_000, 96_000, 128_000, 160_000, 192_000, 256_000,
+]
+const standardCeiling = voiceRates.indexOf(80_000)
+const voiceIndex = (limit: number) =>
+  Math.max(
+    0,
+    voiceRates.findLastIndex((rate) => rate <= limit),
+  )
 const ipv6WaitMs = 2500
 // Only the offerer chooses the transport. On the ordered DTLS channel
 // this marker precedes hello, and both sides discard the unused sockets.
@@ -42,7 +54,12 @@ export class Link {
   private timer?: number
   private packets = 0
   private lost = 0
-  private cap = 48000
+  private voiceRateIndex = 0
+  private voiceCeiling = 0
+  private appliedVoiceIndex = -1
+  private voiceUpdate = Promise.resolve()
+  private lastFeedback = -1
+  private hadCleanReport = false
 
   constructor(
     private stun: string[],
@@ -262,23 +279,76 @@ export class Link {
     } else await main(sdp)
   }
 
-  enable(track: MediaStreamTrack) {
+  enable(track: MediaStreamTrack, quality: VoiceQuality = defaultVoiceQuality, peers = 1) {
     clearTimeout(this.timer)
     this.active = true
-    return this.audio.sender.replaceTrack(track).then(() => this.bitrate(this.cap))
+    this.voiceCeiling = voiceIndex(voiceLimit(quality, peers))
+    this.voiceRateIndex =
+      quality === 'auto' ? Math.min(this.voiceCeiling, voiceIndex(64_000)) : this.voiceCeiling
+    this.voiceUpdate = this.audio.sender
+      .replaceTrack(track)
+      .then(() => this.bitrate(this.voiceRateIndex, true))
+    return this.voiceUpdate
   }
   get remoteTrack() {
     return this.audio.receiver.track
   }
 
-  private async bitrate(value: number) {
+  setVoiceLimit(limit: number) {
+    this.voiceCeiling = voiceIndex(limit)
+    // A lower ceiling applies immediately. A higher ceiling never undoes a
+    // recent loss reduction, even if the user switches presets repeatedly.
+    if (this.voiceRateIndex > this.voiceCeiling) this.requestVoiceRate(this.voiceCeiling)
+  }
+
+  private requestVoiceRate(index: number) {
+    this.voiceRateIndex = index
+    // One sender transaction at a time across replaceTrack, settings and
+    // receiver reports. Always use the most recent request when a write ends.
+    this.voiceUpdate = this.voiceUpdate
+      .then(() => {
+        if (!this.closed && this.voiceRateIndex !== this.appliedVoiceIndex)
+          return this.bitrate(this.voiceRateIndex)
+      })
+      .catch(() => {}) // Retry a rejected change on fresh receiver feedback.
+  }
+
+  private async bitrate(index: number, prioritize = false) {
     const sender = this.audio.sender
     const params = sender.getParameters()
-    if (params.encodings[0]) {
-      params.encodings[0].maxBitrate = value
-      await sender.setParameters(params)
-      this.cap = value
+    const encoding = params.encodings[0]
+    if (!encoding || this.closed) return
+    encoding.maxBitrate = voiceRates[index]
+    // Favor speech over screen video on the same peer connection. OS/network
+    // support for packet priority varies, so keep the rate cap independent.
+    if (prioritize) {
+      encoding.priority = 'high'
+      encoding.networkPriority = 'high'
     }
+    try {
+      await sender.setParameters(params)
+      this.appliedVoiceIndex = index
+    } catch (error) {
+      if (!prioritize) throw error
+      await this.bitrate(index)
+    }
+  }
+
+  private adaptVoice(timestamp: number, fractionLost: number) {
+    // getStats() can return the same remote RTCP report for several polls.
+    // React to each once. A local receive loss does not describe the uplink.
+    if (!Number.isFinite(timestamp) || timestamp <= this.lastFeedback || this.closed) return
+    this.lastFeedback = timestamp
+    let next = this.voiceRateIndex
+    const clean = fractionLost < 0.015
+    // Reserve rates above 80 kbit/s for clean links. On substantial loss, skip
+    // those steps so recovery to 64/48 kbit/s still takes just one report.
+    if (fractionLost > 0.05)
+      next = Math.max(0, Math.min(next, standardCeiling) - (fractionLost > 0.1 ? 2 : 1))
+    else if (!clean && next > standardCeiling) next--
+    else if (clean && this.hadCleanReport) next = Math.min(this.voiceCeiling, next + 1)
+    this.hadCleanReport = clean
+    if (next !== this.voiceRateIndex || next !== this.appliedVoiceIndex) this.requestVoiceRate(next)
   }
   async stats() {
     const report = await this.pc.getStats()
@@ -311,13 +381,7 @@ export class Link {
       }
       if (row.type === 'remote-inbound-rtp' && row.kind === 'audio' && Number.isFinite(row.fractionLost)) {
         loss = Math.max(loss ?? 0, Math.round(row.fractionLost * 1000) / 10)
-        const target =
-          row.fractionLost > 0.05
-            ? Math.max(16000, this.cap - 8000)
-            : row.fractionLost < 0.015
-              ? Math.min(48000, this.cap + 4000)
-              : this.cap
-        if (target !== this.cap) void this.bitrate(target).catch(() => {})
+        this.adaptVoice(row.timestamp, row.fractionLost)
       }
     })
     return { ping, loss, path, family }

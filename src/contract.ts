@@ -1,5 +1,6 @@
 import type { FileTransfer, FileTransfers } from './fileTransfers'
 import type { ScreenShare, ScreenState } from './screenShare'
+import type { VoiceQuality } from './voiceQuality'
 
 export interface Profile {
   name: string
@@ -78,6 +79,7 @@ export interface Network {
   directory?: 'auto' | 'node' // public room service, only for hosts
   lan: string // optional ws://127.0.0.1:port/ws on hosts
   track: MediaStreamTrack
+  voiceQuality?: VoiceQuality
 }
 export interface RoomEngine {
   state: RoomState
@@ -85,6 +87,7 @@ export interface RoomEngine {
   readonly screens: ScreenShare
   create(name: string, max: number, password?: string): void
   join(invite: string, password?: string, guestFirst?: boolean): Promise<void>
+  setVoiceQuality(quality: VoiceQuality): void
   setStun(urls: string[]): void // changes future connections without interrupting active peers
   offer(): Promise<string> // host; replaces unused manual invite
   accept(input: string): Promise<void> // consume a manual reply, request or confirmation

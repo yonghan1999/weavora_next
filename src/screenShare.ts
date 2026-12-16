@@ -16,6 +16,12 @@ function constraints(quality: ScreenQuality) {
   return { width: { max: width }, height: { max: height }, frameRate: { ideal: fps, max: fps } }
 }
 
+function captureScale(track: MediaStreamTrack, quality: ScreenQuality) {
+  const { width, height } = screenQualities[quality]
+  const source = track.getSettings()
+  return Math.max(1, (source.width ?? 0) / width, (source.height ?? 0) / height)
+}
+
 export interface ScreenState {
   picking: boolean
   quality: ScreenQuality
@@ -36,6 +42,7 @@ type Peer = {
   viewing: boolean
   revision: number
   setup?: Promise<void>
+  scale?: number
 }
 
 function signal(p: Peer, action: 'offer' | 'stop' | 'watch' | 'leave', token: string) {
@@ -58,6 +65,7 @@ export class ScreenShare {
   private quality: ScreenQuality = defaultScreenQuality
   private adjusting = false
   private local?: MediaStreamTrack
+  private resizeTimer?: number
   private watching?: Peer
   private closed = false
   private error?: string
@@ -165,6 +173,16 @@ export class ScreenShare {
         if (!signal(peer, 'offer', token)) this.audience.delete(peer)
       }
       if (!this.audience.size) throw Error()
+      // Chromium may report the requested size when applyConstraints resolves,
+      // then switch to the actual capture size once the next frames arrive.
+      // A shared window can also resize while the local preview is closed.
+      this.resizeTimer = window.setInterval(() => {
+        if (this.session !== token || this.adjusting) return
+        const scale = captureScale(track, this.quality)
+        for (const peer of this.audience) {
+          if (peer.viewing && peer.scale !== scale) void this.sendVideo(peer, token)
+        }
+      }, 500)
       this.publish()
     } catch (error) {
       stream?.getTracks().forEach((t) => t.stop())
@@ -214,13 +232,13 @@ export class ScreenShare {
       if (!current() || !this.local) return
       const params = sender.getParameters()
       if (!params.encodings.length) throw Error()
-      const { bitrate, total, width, height, fps } = screenQualities[this.quality]
-      const source = this.local.getSettings()
+      const { bitrate, total, fps } = screenQualities[this.quality]
       const encoding = params.encodings[0]
       encoding.maxBitrate = Math.min(bitrate, Math.floor(total / this.invited))
       encoding.maxFramerate = fps
       // Some capture sources ignore size constraints. Preserve their aspect ratio.
-      encoding.scaleResolutionDownBy = Math.max(1, (source.width ?? 0) / width, (source.height ?? 0) / height)
+      peer.scale = captureScale(this.local, this.quality)
+      encoding.scaleResolutionDownBy = peer.scale
       await sender.setParameters(params)
       if (current() && this.local && sender.track !== this.local) await sender.replaceTrack(this.local)
     }
@@ -251,6 +269,7 @@ export class ScreenShare {
   stop() {
     const token = this.session
     if (!token) return
+    clearInterval(this.resizeTimer)
     this.session = undefined
     this.adjusting = false
     if (this.local) {

@@ -5,6 +5,7 @@ export interface AudioPrefs {
   output: string
   gain: number
   volume: number
+  rawVoice: boolean
   noise: boolean
   strongNoise: boolean
   echo: boolean
@@ -19,6 +20,7 @@ export const audioDefaults: AudioPrefs = {
   output: '',
   gain: 100,
   volume: 80,
+  rawVoice: false,
   noise: true,
   strongNoise: false,
   echo: true,
@@ -29,6 +31,8 @@ export const audioDefaults: AudioPrefs = {
 }
 
 const ratio = (percent: number) => Math.max(0, Math.min(1, percent / 100))
+// Raw voice is a temporary override. Keep the user's enhancement choices intact.
+const noiseMode = (p: AudioPrefs) => (p.rawVoice || !p.noise ? 0 : p.strongNoise ? 2 : 1)
 
 // Only the bundled RNNoise binary is needed. Share compiled code across
 // contexts, never microphone samples or the model's per-stream state.
@@ -82,7 +86,9 @@ export class Voice {
   private readonly ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 })
   private readonly send = this.ctx.createMediaStreamDestination()
   readonly track = this.send.stream.getAudioTracks()[0]
-  private readonly preamp = this.ctx.createGain()
+  private readonly trim = this.ctx.createGain()
+  private readonly mix = this.ctx.createGain()
+  private readonly workletReady: Promise<boolean>
   private readonly local = new Meter(this.ctx)
   private readonly master = this.ctx.createGain()
   private readonly monitor = this.ctx.createGain()
@@ -90,7 +96,7 @@ export class Voice {
   private readonly peers = new Map<string, Peer>()
   private readonly volumes = new Map<string, number>()
   private gate?: AudioWorkletNode
-  private gateReady?: Promise<void>
+  private gateSetup?: 'basic' | 'enhanced' | 'fallback'
   private prefs: AudioPrefs
   private readonly onError: (message: string) => void
   private input?: MediaStreamAudioSourceNode
@@ -100,6 +106,7 @@ export class Voice {
   private missingDevice = false
   private held = false
   private testing = false
+  private overloadUntil = 0
   private closed = false
   private sink = ''
   private switching = Promise.resolve()
@@ -114,15 +121,12 @@ export class Voice {
     this.onError = onError
     this.send.channelCount = 1
     this.track.contentHint = 'speech'
-    this.local.node.connect(this.monitor).connect(this.master)
+    this.trim.connect(this.local.node)
+    this.local.node.connect(this.monitor).connect(this.mix)
     this.local.node.connect(this.uplink).connect(this.send)
 
-    // Keep overlapping voices from clipping. Never feed the mix back to send.
-    const limiter = this.ctx.createDynamicsCompressor()
-    limiter.threshold.value = -6
-    limiter.knee.value = 6
-    limiter.ratio.value = 10
-    this.master.connect(limiter).connect(this.ctx.destination)
+    this.master.connect(this.ctx.destination)
+    this.workletReady = this.prepareMix()
     this.controls()
     navigator.mediaDevices?.addEventListener('devicechange', this.deviceChange)
   }
@@ -140,36 +144,90 @@ export class Voice {
     }
   }
 
-  private async prepareGate() {
+  private async prepareMix() {
+    // Listening must not require opening a microphone. Keep this mono mix
+    // separate from the uplink even if the worklet cannot be loaded.
     const fallback = () => {
-      if (!this.closed && this.prefs.noise) this.onError('增强降噪不可用，已切换到系统降噪。')
+      if (this.closed) return
+      this.mix.disconnect()
+      const compressor = this.ctx.createDynamicsCompressor()
+      compressor.threshold.value = -6
+      compressor.knee.value = 6
+      compressor.ratio.value = 10
+      this.mix.connect(compressor).connect(this.master)
     }
     try {
-      const [module] = await Promise.all([
-        loadModel().catch(fallback),
-        this.ctx.audioWorklet.addModule('/voice-processor.js'),
-      ])
-      if (this.closed) return
-      this.gate = new AudioWorkletNode(this.ctx, 'voice-gate', {
+      await this.ctx.audioWorklet.addModule('/voice-processor.js')
+      if (this.closed) return false
+      const limiter = new AudioWorkletNode(this.ctx, 'voice-mix', {
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        outputChannelCount: [1],
+      })
+      limiter.onprocessorerror = fallback
+      this.mix.connect(limiter).connect(this.master)
+      return true
+    } catch {
+      fallback()
+      return false
+    }
+  }
+
+  private async prepareGate(revision: number, denoise: boolean) {
+    const available = await this.workletReady
+    if (revision !== this.revision) return
+    if (!available) {
+      this.gateSetup = 'fallback'
+      this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
+      return
+    }
+    // A raw microphone only needs the basic gate. Upgrade it on the first
+    // request for denoising, then reuse it even when toggling raw voice.
+    const module = denoise ? await loadModel().catch(() => undefined) : undefined
+    if (revision !== this.revision) return
+    this.gateSetup = module ? 'enhanced' : denoise ? 'fallback' : 'basic'
+    if (!module && denoise) {
+      this.onError('增强降噪不可用，已切换到系统降噪。')
+      if (this.gate) return
+    }
+    try {
+      const gate = new AudioWorkletNode(this.ctx, 'voice-gate', {
         channelCount: 1,
         channelCountMode: 'explicit',
         outputChannelCount: [1],
         processorOptions: { module },
       })
-      this.gate.port.onmessage = fallback
-      this.gate.onprocessorerror = () => {
-        if (this.closed || !this.gate) return
-        this.preamp.disconnect(this.gate)
-        this.gate.disconnect()
+      // Reopen with system suppression and gain if the model fails after capture
+      // started. Never retry when muted, closed or awaiting permission.
+      const fallback = () => {
+        const enhanced = this.gateSetup === 'enhanced'
+        this.gateSetup = 'fallback'
+        if (!enhanced || this.closed || !noiseMode(this.prefs)) return
+        gate.parameters.get('leveling')?.setValueAtTime(0, this.ctx.currentTime)
+        this.onError('增强降噪不可用，已切换到系统降噪。')
+        if (this.input && !this.prefs.strongNoise) void this.syncInput(true)
+      }
+      gate.port.onmessage = ({ data }) => {
+        if (this.gate !== gate) return
+        if (data === 'fallback') fallback()
+        if (data === 'overload' && this.testing) this.overloadUntil = performance.now() + 2200
+      }
+      gate.onprocessorerror = () => {
+        if (this.closed || this.gate !== gate) return
+        this.input?.disconnect()
+        gate.disconnect()
         this.gate = undefined
-        this.preamp.connect(this.local.node)
+        this.input?.connect(this.trim)
+        fallback()
         this.onError('语音处理已中断，已恢复基础麦克风输入。')
       }
-      this.preamp.connect(this.gate).connect(this.local.node)
+      gate.connect(this.trim)
+      this.gate?.disconnect()
+      this.gate = gate
     } catch {
-      if (this.closed) return
-      this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
-      this.preamp.connect(this.local.node)
+      this.gateSetup = 'fallback'
+      if (this.gate) this.onError('增强降噪不可用，已切换到系统降噪。')
+      else this.onError('自动语音激活不可用，将使用连续语音。仍可静音或按键说话。')
     }
   }
 
@@ -181,24 +239,48 @@ export class Voice {
     }
   }
 
+  // In balanced mode, level detected speech locally. Browser AGC would
+  // amplify the whole microphone signal before speech detection.
+  private localLeveling(p: AudioPrefs) {
+    return p.agc && noiseMode(p) === 1 && this.gateSetup === 'enhanced'
+  }
+
+  private systemGain(p: AudioPrefs) {
+    return p.agc && !p.rawVoice && !this.localLeveling(p)
+  }
+
   private controls() {
     this.publishMute()
     const p = this.prefs
-    const live = this.available && this.room && !p.muted && !this.testing && (!p.ptt || this.held)
+    const live =
+      this.available && p.gain > 0 && this.room && !p.muted && !this.testing && (!p.ptt || this.held)
     const now = this.ctx.currentTime
-    this.gate?.parameters.get('mode')?.setValueAtTime(!p.noise ? 0 : p.strongNoise ? 2 : 1, now)
-    this.gate?.parameters.get('route')?.setValueAtTime(live ? 1 : this.testing && this.available ? 2 : 0, now)
+    this.gate?.parameters.get('mode')?.setValueAtTime(noiseMode(p), now)
+    this.gate?.parameters.get('leveling')?.setValueAtTime(Number(this.localLeveling(p)), now)
+    this.gate?.parameters
+      .get('route')
+      ?.setValueAtTime(live ? 1 : this.testing && this.available && p.gain > 0 ? 2 : 0, now)
     this.gate?.parameters.get('bypass')?.setValueAtTime(Number(p.ptt), now)
     this.uplink.gain.setValueAtTime(Number(live), now)
     this.track.enabled = live
-    this.master.gain.value = p.deaf || this.sink !== p.output ? 0 : ratio(p.volume)
-    this.preamp.gain.value = ratio(p.gain)
+    this.volume(this.master, p.deaf || this.sink !== p.output ? 0 : ratio(p.volume))
+    // Manual trim must never alter what the speech detector hears.
+    this.volume(this.trim, ratio(p.gain))
     this.monitor.gain.value = this.testing ? 0.35 : 0
+  }
+
+  private volume(node: GainNode, value: number) {
+    // Smooth slider movement but never delay muting.
+    const now = this.ctx.currentTime
+    node.gain.cancelAndHoldAtTime(now)
+    if (!value) node.gain.setValueAtTime(0, now)
+    else node.gain.setTargetAtTime(value, now, 0.005)
   }
 
   private release() {
     ++this.revision
     this.request = undefined
+    this.overloadUntil = 0
     this.missingDevice = false
     this.track.enabled = false
     this.uplink.gain.value = 0
@@ -211,28 +293,45 @@ export class Voice {
   }
 
   private async capture(revision: number) {
-    const { input, echo, noise, agc } = this.prefs
+    const { input, echo } = this.prefs
+    const mode = noiseMode(this.prefs)
     this.missingDevice = false
-    this.gateReady ??= this.prepareGate()
+    if (!this.gateSetup || (mode && this.gateSetup === 'basic')) {
+      await this.prepareGate(revision, mode !== 0)
+    }
+    if (revision !== this.revision) return
     let stream: MediaStream | undefined
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          deviceId: input ? { exact: input } : undefined,
-          echoCancellation: echo,
-          noiseSuppression: noise,
-          autoGainControl: agc,
-          channelCount: 1,
-          sampleRate: 48000,
-        },
-      })
-      await this.gateReady
+      // Balanced uses one denoiser. Reserve cascaded processing for
+      // very noisy rooms, and retain browser suppression without RNNoise.
+      const audio = {
+        deviceId: input ? { exact: input } : undefined,
+        echoCancellation: echo,
+        noiseSuppression: mode === 2 || (mode === 1 && this.gateSetup !== 'enhanced'),
+        autoGainControl: this.systemGain(this.prefs),
+        channelCount: 1,
+        sampleRate: 48000,
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio })
       // A user can leave or mute while the permission prompt is open.
       if (revision !== this.revision) return
       const track = stream.getAudioTracks()[0]
+      // Worklet initialization may have failed while permission was pending.
+      if (mode === 1 && this.gateSetup !== 'enhanced' && !audio.noiseSuppression) {
+        await track
+          .applyConstraints({
+            ...audio,
+            noiseSuppression: true,
+            autoGainControl: this.systemGain(this.prefs),
+          })
+          .catch(() => {
+            if (revision === this.revision) this.onError('无法应用系统语音处理，请检查麦克风设置。')
+          })
+        if (revision !== this.revision) return
+      }
       if (track.readyState === 'ended') throw new DOMException('', 'NotFoundError')
       this.input = this.ctx.createMediaStreamSource(stream)
-      this.input.connect(this.preamp)
+      this.input.connect(this.gate ?? this.trim)
       track.onmute = track.onunmute = () => {
         if (revision === this.revision) this.controls()
       }
@@ -320,9 +419,9 @@ export class Voice {
     this.controls()
     const restart =
       prev.input !== next.input ||
-      prev.noise !== next.noise ||
+      noiseMode(prev) !== noiseMode(next) ||
       prev.echo !== next.echo ||
-      prev.agc !== next.agc
+      this.systemGain(prev) !== this.systemGain(next)
     if (restart || prev.muted !== next.muted) await this.syncInput(restart)
     if (prev.output !== next.output || restart) await this.selectOutput()
   }
@@ -333,9 +432,14 @@ export class Voice {
     this.controls()
   }
 
+  get overloaded() {
+    return this.testing && this.available && performance.now() < this.overloadUntil
+  }
+
   async test(enabled: boolean) {
     if (this.closed) return false
     if (!enabled && !this.testing) return false
+    this.overloadUntil = 0
     this.testing = enabled
     this.controls()
     if (enabled) this.resume()
@@ -365,7 +469,7 @@ export class Voice {
     const gain = this.ctx.createGain()
     const meter = new Meter(this.ctx)
     gain.gain.value = ratio(this.volumes.get(id) ?? 100)
-    source.connect(meter.node).connect(gain).connect(this.master)
+    source.connect(meter.node).connect(gain).connect(this.mix)
     const ended = () => this.remote(id, null)
     track.addEventListener('ended', ended)
     this.peers.set(id, {
@@ -385,7 +489,7 @@ export class Voice {
   setVolume(id: string, percent: number) {
     this.volumes.set(id, percent)
     const peer = this.peers.get(id)
-    if (peer) peer.gain.gain.value = ratio(percent)
+    if (peer) this.volume(peer.gain, ratio(percent))
   }
 
   level(id?: string) {

@@ -143,6 +143,64 @@ test('noise profiles switch during microphone monitoring and persist', async ({ 
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).noise)).toBe(false)
 })
 
+test('voice quality and raw mode persist without changing the saved microphone profile', async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  await start(page, '青竹')
+  await click(page, '设置')
+  await click(page, '语音与音频')
+  const quality = page.getByLabel('语音音质')
+  const noise = page.getByLabel('麦克风降噪')
+  const raw = page.getByRole('switch', { name: '原声模式' })
+  const gain = page.getByRole('switch', { name: '自动调节麦克风音量' })
+  await expect(quality).toBeInViewport({ ratio: 1 })
+  await expect(quality).toHaveValue('max')
+  await expect(quality.locator('option')).toHaveText([
+    '自动 · 16–256 kbps',
+    '流畅 · 64 kbps',
+    '高清 · 128 kbps',
+    '超清 · 192 kbps',
+    '极致 · 256 kbps',
+  ])
+  await quality.selectOption('auto')
+  await expect(page.locator('#quality-hint')).toContainText('直连人数')
+  await quality.selectOption('hd')
+  await noise.selectOption('strong')
+  await raw.check()
+  await expect(noise).toBeDisabled()
+  await expect(gain).toBeDisabled()
+  await expect(gain).not.toBeChecked()
+  await expect(page.getByRole('switch', { name: '回声消除' })).toBeChecked()
+  await click(page, '完成')
+  await page.reload()
+  await click(page, '创建房间')
+  await click(page, '创建并进入')
+  await click(page, '音频设置')
+  await expect(raw).toBeChecked()
+  await expect(quality).toHaveValue('hd')
+  await raw.uncheck()
+  await expect(gain).toBeChecked()
+  await expect(gain).toBeEnabled()
+  await expect(noise).toHaveValue('strong')
+  await expect(noise).toBeEnabled()
+  await click(page, '完成')
+  await expect(page.getByTitle('打开麦克风')).toBeVisible()
+})
+
+test('invalid saved voice options restore the default quality and processing', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'weavora',
+      JSON.stringify({ name: '山南', lanMode: true, voiceQuality: 'toString', rawVoice: 'true' }),
+    )
+  })
+  await page.goto('/')
+  await click(page, '设置')
+  await click(page, '语音与音频')
+  await expect(page.getByLabel('语音音质')).toHaveValue('max')
+  await expect(page.getByRole('switch', { name: '原声模式' })).not.toBeChecked()
+  await expect(page.getByLabel('麦克风降噪')).toHaveValue('balanced')
+})
+
 test('player controls and trust prompts are visible in a compact online lobby', async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 520 })
   await page.goto('/')

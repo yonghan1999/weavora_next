@@ -111,6 +111,7 @@ function App() {
   function patch(v: Partial<Settings>) {
     if ('muted' in v) setJoinMuted(false)
     const next = { ...p, ...v }
+    if (v.voiceQuality !== undefined) session?.room.setVoiceQuality(v.voiceQuality)
     if (v.stun !== undefined) session?.room.setStun(servers(v.stun))
     if ('name' in v || 'avatar' in v) session?.room.profile(next)
     save(next)
@@ -174,6 +175,7 @@ function App() {
           lan: discovery ? lan.local : '',
           allowLocal: p.lanMode,
           track: voice.track,
+          voiceQuality: p.voiceQuality,
         },
         () => {
           if (current.current?.room === room) redraw((v) => v + 1)

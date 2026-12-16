@@ -6,6 +6,14 @@ const frameSeconds = frameUs / 1e6
 const frameSamples = codec.sampleRate * frameSeconds
 const header = 4
 const maxBytes = 1100
+// 140 B Opus + 4 B sequence + 20 B AEAD + 23 B routing, at 50 packets/s
+// in each direction, is 18,700 B/s against the relay's 20 KiB/s pair budget.
+const bitrate = 56_000
+const playoutLead = 0.05
+const fade = 0.002
+// RFC 6716 §3.2.1: one mono, 20 ms fullband frame with zero payload.
+// Ask the decoder for loss concealment without replaying any audio packet.
+const lostFrame = Uint8Array.of(0xf8)
 
 // Chromium and WebView2 expose audio track processing on the main thread.
 type TrackProcessor = new (init: { track: MediaStreamTrack; maxBufferSize: number }) => {
@@ -71,6 +79,9 @@ export class RelayVoice {
             continue
           }
           if (!encoder) {
+            // A new talkspurt must not be mistaken for an isolated packet
+            // loss, even after a brief mute or a quick PTT release.
+            if (this.sequence) this.sequence += 2
             encoder = new AudioEncoder({
               error: fail,
               output: (chunk) => {
@@ -81,7 +92,12 @@ export class RelayVoice {
                 this.send(packet)
               },
             })
-            encoder.configure({ ...codec, bitrate: 32000, opus: { frameDuration: frameUs } })
+            encoder.configure({
+              ...codec,
+              bitrate,
+              bitrateMode: 'constant',
+              opus: { frameDuration: frameUs },
+            })
           }
           if (encoder.encodeQueueSize < 4) encoder.encode(value)
         } finally {
@@ -113,28 +129,52 @@ export class RelayVoice {
     const output = ctx.createMediaStreamDestination()
     output.channelCount = 1
     const track = output.stream.getAudioTracks()[0]
-    const queue = new Map<number, Uint8Array>()
+    const envelope = ctx.createGain()
+    envelope.connect(output)
+    const gain = envelope.gain
+    const queue = new Map<number, { data: Uint8Array; arrived: number }>()
     let timer: number | undefined
     let decoder: AudioDecoder | undefined
     let last = -1
-    let lastTime = -1
-    let playAt = 0
+    // Chromium may return continuous, rounded timestamps across missing
+    // packets. Keep the wire sequence for each submitted 20 ms output.
+    const decoding: { seq: number; arrived: number; concealed: boolean }[] = []
+    let played = -1
+    let nextAt = 0
     let closed = false
 
     const play = (audio: AudioData) => {
       try {
         const now = ctx.currentTime
-        if (closed || audio.numberOfFrames !== frameSamples || playAt > now + 0.12) return
+        const frame = decoding.shift()
+        if (closed || !frame || audio.numberOfFrames !== frameSamples || nextAt > now + 0.12) return
+        const { seq, arrived, concealed } = frame
+        // Browser timers and decoder callbacks can stall while minimized.
+        // Never drain stale speech on resume or synthesize after a stop.
+        if (performance.now() - arrived > 120) return
+        const contiguous = seq === played + 1 && nextAt > now + fade
+        if (concealed && !contiguous) return
         const buffer = ctx.createBuffer(1, audio.numberOfFrames, codec.sampleRate)
         audio.copyTo(buffer.getChannelData(0), { planeIndex: 0, format: 'f32-planar' })
         const source = ctx.createBufferSource()
         source.buffer = buffer
-        source.connect(output)
-        // Keep one lost frame's time slot. Resync after silence or a stall.
-        playAt += Math.min((audio.timestamp - lastTime) / 1e6, 2 * frameSeconds)
-        if (lastTime < 0 || playAt < now) playAt = now + 0.03
-        lastTime = audio.timestamp
-        source.start(playAt)
+        source.connect(envelope)
+        if (contiguous) {
+          // Cancel the provisional fade before it starts. Consecutive Opus
+          // frames retain their original, sample-continuous waveform.
+          gain.cancelScheduledValues(nextAt - fade)
+        } else {
+          // A longer burst loss, pause or stalled decoder starts a new run.
+          nextAt = Math.max(now + playoutLead, nextAt)
+          gain.setValueAtTime(0, nextAt)
+          gain.linearRampToValueAtTime(1, nextAt + fade)
+        }
+        source.start(nextAt)
+        nextAt += frameSeconds
+        // Avoid an abrupt edge if the sender stops without another packet.
+        gain.setValueAtTime(1, nextAt - fade)
+        gain.linearRampToValueAtTime(0, nextAt)
+        played = seq
       } finally {
         audio.close()
       }
@@ -147,16 +187,34 @@ export class RelayVoice {
       this.unavailable()
     }
 
-    // Hold at most two packets for reordering. Missing or late packets never
-    // block subsequent speech, and the timer releases the tail when muted.
-    const flush = (through: number) => {
-      for (const seq of [...queue.keys()].sort((a, b) => a - b)) {
-        if (seq > through) break
-        const data = queue.get(seq)!
+    // Let the audio clock absorb arrival jitter. Decode consecutive packets
+    // immediately. Only wait for reordering when a sequence is missing.
+    const flush = (deadline = false) => {
+      const order = [...queue.keys()].sort((a, b) => a - b)
+      for (const seq of order) {
+        if (!deadline && seq !== last + 1 && order.length <= 2) break
+        const { data, arrived } = queue.get(seq)!
         queue.delete(seq)
+        const isolated = last >= 0 && seq === last + 2
         last = seq
-        if (decoder?.state !== 'configured' || decoder.decodeQueueSize >= 6) continue
+        if (decoder?.state !== 'configured' || decoding.length >= 6) continue
+        // Only bridge a single hole with authenticated audio on both sides,
+        // while the missing slot is still ahead of the speaker clock.
+        if (isolated && nextAt > ctx.currentTime + fade && decoding.length < 5) {
+          decoding.push({ seq: seq - 1, arrived, concealed: true })
+          decoder.decode(
+            new EncodedAudioChunk({ type: 'key', timestamp: (seq - 1) * frameUs, data: lostFrame }),
+          )
+        }
+        decoding.push({ seq, arrived, concealed: false })
         decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * frameUs, data }))
+      }
+      if (!queue.size) {
+        clearTimeout(timer)
+        timer = undefined
+      } else if (timer === undefined) {
+        // Newer arrivals never extend the oldest packet's deadline.
+        timer = window.setTimeout(() => flush(true), frameUs / 1000)
       }
     }
 
@@ -164,10 +222,8 @@ export class RelayVoice {
       if (closed || decoder?.state !== 'configured' || data.length <= header || data.length > maxBytes) return
       const seq = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0)
       if (seq <= last || queue.has(seq)) return
-      queue.set(seq, data.subarray(header))
-      flush(Math.max(...queue.keys()) - 2)
-      clearTimeout(timer)
-      timer = window.setTimeout(() => flush(Infinity), 45)
+      queue.set(seq, { data: data.subarray(header), arrived: performance.now() })
+      flush()
     }
 
     const close = () => {
@@ -176,6 +232,7 @@ export class RelayVoice {
       clearTimeout(timer)
       queue.clear()
       if (decoder && decoder.state !== 'closed') decoder.close()
+      envelope.disconnect()
       track.stop()
       this.receivers.delete(close)
       if (!this.receivers.size) {

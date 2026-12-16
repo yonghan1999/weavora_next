@@ -251,3 +251,31 @@ test('voice has reserved bandwidth even during a game burst', async ({ page }) =
   })
   expect(tail).toEqual(['B>C voice 120', 'C>B voice 120'])
 })
+
+test('four pairs sustain 56 kbit/s in both directions alongside the game budget', async ({ page }) => {
+  await page.evaluate(() => {
+    const { connect, gaming, send, Kind } = window.switchTest
+    const pairs = ['BC', 'DE', 'FG', 'BD']
+    for (const [a, b] of pairs) {
+      gaming.add(a)
+      gaming.add(b)
+      connect(a, b)
+    }
+    // Per 20 ms and direction: 140 B CBR Opus + sequence + AEAD.
+    // Game traffic including the routing header totals 419,200 B/s.
+    setInterval(() => {
+      for (const [a, b] of pairs) {
+        send(a, b, Kind.game, 1048 - 23)
+        send(b, a, Kind.game, 1048 - 23)
+        send(a, b, Kind.voice, 140 + 4 + 20)
+        send(b, a, Kind.voice, 140 + 4 + 20)
+      }
+    }, 20)
+  })
+  await page.clock.runFor(30_000)
+  const counts = await page.evaluate(() => {
+    const { frames } = window.switchTest
+    return ['voice', 'game'].map((kind) => frames.filter((f) => f.includes(kind)).length)
+  })
+  expect(counts).toEqual([12_000, 12_000])
+})

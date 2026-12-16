@@ -10,6 +10,8 @@ async function player(page: Page, name: string, ping?: number) {
       const rtc = '/src/rtc.ts'
       const audio = '/src/audio.ts'
       const transport = '/src/rtcTransport.ts'
+      const relaySwitch = '/src/relaySwitch.ts'
+      const { Kind }: typeof import('../src/relaySwitch') = await import(relaySwitch)
       const { Room }: typeof import('../src/rtc') = await import(rtc)
       const { Voice, audioDefaults }: typeof import('../src/audio') = await import(audio)
       const { withoutCandidates }: typeof import('../src/rtcTransport') = await import(transport)
@@ -39,6 +41,7 @@ async function player(page: Page, name: string, ping?: number) {
       if (name === 'A') room.create('Relay', 5)
 
       let forwarded = 0
+      let voiceFrameBytes = 0
       const blocked = new Set<string>()
       let stalled: import('../src/rtcLink').Link | undefined
       const samples = new Map<string, number>()
@@ -50,6 +53,7 @@ async function player(page: Page, name: string, ping?: number) {
         link.sendRelay = (data, fast) => {
           const sent = send(data, fast)
           if (sent && data[0] & 128) forwarded++
+          if (sent && data[0] === Kind.voice) voiceFrameBytes = data.byteLength
           return sent
         }
         if (ping !== undefined) {
@@ -79,6 +83,7 @@ async function player(page: Page, name: string, ping?: number) {
         packets,
         errors,
         forwarded: () => forwarded,
+        voiceFrameBytes: () => voiceFrameBytes,
         samples: (id: string) => samples.get(id) ?? 0,
         latency(ms: number) {
           ping = ms
@@ -202,6 +207,22 @@ test('B and C exchange voice, messages, profile updates and game packets via A u
   peers: { a, b, c, bid, cid },
 }) => {
   await relay(b, c, a)
+  // B and C each send the same microphone to A directly and to one
+  // another via A. The relay encoder must not lower the direct Opus rate.
+  const aid = await a.evaluate(({ room }) => room.state.me)
+  for (const player of [b, c]) {
+    await expect
+      .poll(() =>
+        player.evaluate(async ({ room, voiceFrameBytes }, id) => {
+          const stats = await room['links'].get(id)!.pc.getStats()
+          const audio = [...stats.values()].find((r) => r.type === 'outbound-rtp' && r.kind === 'audio')
+          if (!audio?.packetsSent) return
+          return [stats.get(audio.codecId)?.clockRate, audio.targetBitrate, voiceFrameBytes()]
+        }, aid),
+      )
+      // 56 kbit/s at 20 ms per frame plus sequence, encryption and routing.
+      .toEqual([48000, 256000, 140 + 4 + 20 + 23])
+  }
   // A relay is never permission to use another player's upload for bulk data.
   await expect(
     b.evaluate(({ room }, id) => room.files.send(id, new File(['x'], 'test.bin')), cid),

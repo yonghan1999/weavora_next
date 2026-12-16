@@ -73,14 +73,14 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
     }
     const mixed = voice.map((x, i) => x + keys[i] + fan[i])
 
-    async function render(samples: Float32Array, mode: number, bypass = 0) {
+    async function render(samples: Float32Array, mode: number, bypass = 0, leveling = 0) {
       // Feed trailing silence to include delayed samples in the energy measurement.
-      const ctx = new OfflineAudioContext(1, length + rate / 8, rate)
+      const ctx = new OfflineAudioContext(1, samples.length + rate / 8, rate)
       await ctx.audioWorklet.addModule('/voice-processor.js')
       const gate = new AudioWorkletNode(ctx, 'voice-gate', {
         outputChannelCount: [1],
         processorOptions: { module },
-        parameterData: { mode, route: 1, bypass },
+        parameterData: { mode, route: 1, bypass, leveling },
       })
       let failed = false
       gate.onprocessorerror = () => {
@@ -125,9 +125,21 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
         correlation: projection / Math.sqrt(power * energy(y)),
       }
     }
+    // A quiet speaker should keep the same first/last syllable energy as
+    // the same signal sent over PTT, without opening on isolated clicks.
+    const quiet = voice.map((x) => x * 0.075)
     const reports = []
     for (const mode of [1, 2]) {
+      const activated = await render(quiet, mode)
+      const held = await render(quiet, mode, 1)
+      function quietSegment(start: number) {
+        // Include the model's delay in both paths.
+        const at = Math.round((start + 0.033) * rate)
+        return change(held.subarray(at, at + rate * 0.065), activated.subarray(at, at + rate * 0.065))
+      }
       reports.push({
+        quietStartDb: quietSegment(0),
+        quietEndDb: quietSegment(1.86),
         mode,
         // Closed gates can give exactly zero output, so report RMS ratios.
         keyResidualRms: remaining(keys, await render(keys, mode)),
@@ -139,13 +151,47 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
         mixed: compare(await render(mixed, mode)),
       })
     }
-    return { reports, disabledPTTKeyChangeDb: change(keys, await render(keys, 0, 1)) }
+    // The gate and limiter delay the signal by three 10 ms frames plus one
+    // render quantum. Check the actual samples, not just their loudness.
+    const lag = 3 * 480 + 128
+    const clean = (await render(voice, 1)).subarray(lag, lag + length)
+    const cleanErrorDb = change(
+      voice,
+      clean.map((v, i) => v - voice[i]),
+    )
+
+    // A quiet speaker pauses, resumes at the same level and then gets louder.
+    // Compare matched intervals with and without local automatic gain.
+    const sequence = new Float32Array(6 * rate)
+    sequence.set(quiet)
+    sequence.set(quiet, 2.5 * rate)
+    sequence.set(voice.subarray(0, rate), 4.5 * rate)
+    const fixed = await render(sequence, 1)
+    const leveled = await render(sequence, 1, 0, 1)
+    function gainAt(seconds: number) {
+      const start = lag + seconds * rate
+      const end = start + rate / 4
+      return change(fixed.subarray(start, end), leveled.subarray(start, end))
+    }
+    const leveling = {
+      first: gainAt(0),
+      quiet: gainAt(1.75),
+      resumed: gainAt(2.5),
+      sustained: gainAt(4),
+      normal: gainAt(5),
+      peak: leveled.reduce((max, value) => Math.max(max, Math.abs(value)), 0),
+      keysOnly: remaining(keys, await render(keys, 1, 0, 1)),
+      fanOnly: remaining(fan, await render(fan, 1, 0, 1)),
+    }
+    return { reports, cleanErrorDb, leveling, disabledPTTKeyChangeDb: change(keys, await render(keys, 0, 1)) }
   })
   await info.attach('synthetic-noise', { body: JSON.stringify(metrics), contentType: 'application/json' })
   console.log('Offline voice worklet', metrics.reports)
   expect(Math.abs(metrics.disabledPTTKeyChangeDb)).toBeLessThan(0.1)
   for (const report of metrics.reports) {
     const strong = report.mode === 2
+    expect(report.quietStartDb).toBeGreaterThan(-3)
+    expect(report.quietEndDb).toBeGreaterThan(-3)
     expect(report.keyResidualRms).toBeLessThan(strong ? 0.1 : 0.2)
     expect(report.fanResidualRms).toBeLessThan(strong ? 0.1 : 0.2)
     expect(report.heldPTTKeyReductionDb).toBeGreaterThan(8)
@@ -158,6 +204,59 @@ test('voice worklet suppresses mouse, keyboard and fan noise while retaining voi
     expect(report.mixed.lagMs).toBeLessThan(40)
   }
   const [balanced, strong] = metrics.reports
+  expect(metrics.cleanErrorDb).toBeLessThan(-16)
+  expect(balanced.heldPTTKeyReductionDb).toBeGreaterThan(20)
+  expect(balanced.heldPTTFanReductionDb).toBeGreaterThan(20)
+  const { leveling } = metrics
+  expect(Math.abs(leveling.first)).toBeLessThan(1.5)
+  expect(leveling.quiet).toBeGreaterThan(5)
+  expect(Math.abs(leveling.resumed - leveling.quiet)).toBeLessThan(2)
+  expect(leveling.sustained).toBeGreaterThan(7)
+  expect(leveling.sustained).toBeLessThan(9.6)
+  expect(Math.abs(leveling.normal)).toBeLessThan(1)
+  expect(leveling.peak).toBeLessThanOrEqual(0.881)
+  expect(leveling.keysOnly).toBeLessThan(0.01)
+  expect(leveling.fanOnly).toBeLessThan(0.01)
   expect(strong.heldPTTKeyReductionDb).toBeGreaterThanOrEqual(balanced.heldPTTKeyReductionDb - 1)
   expect(strong.heldPTTFanReductionDb).toBeGreaterThan(balanced.heldPTTFanReductionDb + 3)
+})
+
+test('overlapping voices retain headroom without clipping or boosting quiet passages', async ({ page }) => {
+  await page.goto('/mark.svg')
+  const mix = await page.evaluate(async () => {
+    const rate = 48000
+    const ctx = new OfflineAudioContext(1, rate, rate)
+    await ctx.audioWorklet.addModule('/voice-processor.js')
+    const source = ctx.createBufferSource()
+    source.buffer = ctx.createBuffer(1, rate, rate)
+    const input = source.buffer.getChannelData(0)
+    for (let i = 0; i < rate; i++) {
+      const phase = (2 * Math.PI * i) / rate
+      input[i] = 0.16 * Math.sin(375 * phase)
+      if (i >= 9591 && i <= 18047)
+        input[i] += 0.82 * (Math.sin(187 * phase) + Math.cos(431 * phase) + Math.cos(258 * phase))
+    }
+    input[9600] = 3.5
+    const node = new AudioWorkletNode(ctx, 'voice-mix', { outputChannelCount: [1] })
+    source.connect(node).connect(ctx.destination)
+    source.start()
+    const rendered = (await ctx.startRendering()).getChannelData(0)
+    const lag = rendered.findIndex((x) => x !== 0) - 1
+    const peak = (samples: Float32Array) => samples.reduce((p, s) => Math.max(p, Math.abs(s)), 0)
+    let err = 0
+    for (let i = 0; i < 9000; i++) err = Math.max(err, Math.abs(input[i] - rendered[i + lag]))
+    return {
+      lag,
+      err,
+      peak: peak(rendered),
+      recovered: peak(rendered.subarray(44000)),
+      overlap: peak(rendered.subarray(11000, 17000)),
+    }
+  })
+  expect(mix.lag).toBeGreaterThan(0)
+  expect(mix.lag).toBeLessThanOrEqual(240)
+  expect(mix.err).toBeLessThan(1e-6)
+  expect(mix.peak).toBeLessThanOrEqual(0.881)
+  expect(mix.overlap).toBeGreaterThan(0.5)
+  expect(mix.recovered).toBeCloseTo(0.16, 2)
 })

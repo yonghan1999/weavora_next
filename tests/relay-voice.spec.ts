@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { voiceRate } from '../src/relayPolicy'
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/relay-audio-test', (route) =>
@@ -107,6 +108,9 @@ test('both relay directions carry distinct Opus tones across reordering, loss an
   })
   expect(result.largest).toBeGreaterThan(4)
   expect(result.largest).toBeLessThanOrEqual(1100)
+  // CBR payload + sequence, AEAD and routing. Count both directions.
+  expect(result.largest).toBe(140 + 4)
+  expect((result.largest + 20 + 23) * 50 * 2).toBeLessThan(voiceRate)
   expect(result).toMatchObject({
     errors: [],
     both: true,
@@ -209,4 +213,117 @@ test('missing WebCodecs reports a single voice-only error and leaves the direct 
     return { errors, state }
   })
   expect(result).toEqual({ errors: [expect.stringContaining('WebView2')], state: 'live' })
+})
+
+test('the relay playout clock orders short bursts, conceals one loss and fades at real stops', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const path = '/src/relayVoice.ts'
+    const { RelayVoice }: typeof import('../src/relayVoice') = await import(path)
+    const codec = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1 }
+    const packets: Uint8Array[] = []
+    const errors: string[] = []
+    const encoder = new AudioEncoder({
+      error: (e) => errors.push(e.message),
+      output(chunk) {
+        const bytes = new Uint8Array(4 + chunk.byteLength)
+        new DataView(bytes.buffer).setUint32(0, packets.length)
+        chunk.copyTo(bytes.subarray(4))
+        packets.push(bytes)
+      },
+    })
+    encoder.configure({ ...codec, bitrate: 56000, bitrateMode: 'constant', opus: { frameDuration: 20000 } })
+    for (let i = 0; i < 28; i++) {
+      const data = Float32Array.from(
+        { length: 960 },
+        (_, j) => 0.6 * Math.sin((2 * Math.PI * 320 * (960 * i + j)) / 48000),
+      )
+      const frame = new AudioData({
+        format: 'f32-planar',
+        timestamp: i * 20000,
+        sampleRate: 48000,
+        numberOfChannels: 1,
+        numberOfFrames: 960,
+        data,
+      })
+      encoder.encode(frame)
+      frame.close()
+    }
+    await encoder.flush()
+    encoder.close()
+
+    // Render the real decoder and gain automation offline. Control arrival
+    // times separately, so CPU load cannot change the measured loss slot.
+    const ctx = new OfflineAudioContext(1, 48000, 48000)
+    const output = ctx.createGain()
+    output.connect(ctx.destination)
+    const stream = { getAudioTracks: () => [{ stop() {} }] }
+    let now = 0
+    const starts: number[] = []
+    const relay = new RelayVoice(
+      stream.getAudioTracks()[0] as MediaStreamTrack,
+      () => {},
+      (e) => errors.push(e),
+    )
+    relay['context'] = {
+      get currentTime() {
+        return now
+      },
+      createMediaStreamDestination: () => Object.assign(output, { stream }),
+      createBuffer: ctx.createBuffer.bind(ctx),
+      createGain: ctx.createGain.bind(ctx),
+      createBufferSource() {
+        const source = ctx.createBufferSource()
+        const start = source.start.bind(source)
+        source.start = (at = 0) => {
+          starts.push(Math.round(at * 48000))
+          start(at)
+        }
+        return source
+      },
+      async close() {},
+    } as unknown as AudioContext
+    const receiver = relay.receiver()
+    async function deliver(ms: number, expected: number, ...indices: number[]) {
+      now = ms / 1000
+      for (const i of indices) receiver.push(packets[i])
+      // Decoder.flush() resets Opus history, unlike uninterrupted playout.
+      for (let i = 0; i < 100 && starts.length < expected; i++)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    await deliver(0, 3, 0, 1, 2)
+    await deliver(60, 6, 4, 3, 4, 5)
+    await deliver(126, 9, 6, 7, 8)
+    await deliver(215, 13, 10, 11, 12) // 9 missing
+    await deliver(273, 15, 9, 13, 14) // duplicate/late 9
+    await deliver(350, 18, 17, 18, 19) // 15 and 16 missing
+    await deliver(690, 21, 21, 22, 23) // no synthesis after a long silence
+    const audio = (await ctx.startRendering()).getChannelData(0)
+    relay.close()
+    const rms = (start: number, length: number) =>
+      Math.sqrt(audio.slice(start, start + length).reduce((sum, x) => sum + x * x, 0) / length)
+    return {
+      errors,
+      starts,
+      before: rms(starts[8], 960),
+      concealed: rms(starts[9], 960),
+      after: rms(starts[10], 960),
+      tail: Math.abs(audio[starts[14] + 959]),
+      restart: Math.abs(audio[starts[15]]),
+      burstGap: rms(starts[14] + 960, starts[15] - starts[14] - 960),
+      silence: rms(24000, 8000),
+    }
+  })
+  expect(result.errors).toEqual([])
+  expect(result.starts.slice(0, 15)).toEqual(Array.from({ length: 15 }, (_, i) => 2400 + 960 * i))
+  expect(result.starts).toHaveLength(21)
+  expect(result.before).toBeGreaterThan(0.3)
+  expect(result.after).toBeGreaterThan(0.3)
+  expect(result.concealed).toBeGreaterThan(0.2)
+  expect(result.concealed).toBeLessThan(0.6)
+  expect(result.tail).toBeLessThan(0.02)
+  expect(result.restart).toBeLessThan(0.02)
+  expect(result.burstGap).toBe(0)
+  expect(result.silence).toBe(0)
 })

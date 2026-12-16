@@ -672,6 +672,17 @@ dialog::backdrop {
   line-height: 1.65;
   margin: 16px 0;
 }
+.prefs .audio-hint {
+  font-size: 12px;
+  margin: 2px 0 6px;
+  color: var(--muted);
+}
+.audio-fields select:disabled {
+  opacity: 0.55;
+}
+.prefs .mic-overload {
+  color: #ffc17c;
+}
 .hint svg {
   color: var(--tint);
 }
@@ -789,12 +800,12 @@ nav button {
 .prefs section > *:first-child {
   margin-top: 4px;
 }
-.audio-devices {
+.audio-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.audio-devices .field {
+.audio-fields .field {
   min-width: 0;
   margin: 0 0 6px;
 }

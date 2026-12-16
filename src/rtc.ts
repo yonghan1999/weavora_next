@@ -2,6 +2,7 @@ import type { ConnectionIssue, Flags, Member, Network, Profile, RoomEngine, Room
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
 import { parseSignalInvite } from './inviteLink'
 import { Link } from './rtcLink'
+import { voiceLimit, type VoiceQuality } from './voiceQuality'
 import { PeerRelay } from './peerRelay'
 import { FileTransfers } from './fileTransfers'
 import { ScreenShare } from './screenShare'
@@ -241,6 +242,17 @@ export class Room implements RoomEngine {
     })
     this.start()
     this.revoke()
+  }
+  setVoiceQuality(quality: VoiceQuality) {
+    this.options = { ...this.options, voiceQuality: quality }
+    this.updateVoiceLimits()
+  }
+  private updateVoiceLimits(joining?: Link) {
+    const active = [...this.links.values()].filter((link) => link.active && !link.closed)
+    const count = joining ? active.length + 1 : active.length
+    const limit = voiceLimit(this.options.voiceQuality, count)
+    for (const link of active) link.setVoiceLimit(limit)
+    return count
   }
   setStun(urls: string[]) {
     if (this.options.stun.join('\n') === urls.join('\n')) return
@@ -646,7 +658,9 @@ export class Room implements RoomEngine {
     this.links.set(id, link)
     clearTimeout(this.lost.get(id))
     this.lost.delete(id)
-    void link.enable(this.options.track).catch(() => {
+    // The joining link is in the map but not yet active.
+    const count = this.updateVoiceLimits(link)
+    void link.enable(this.options.track, this.options.voiceQuality, count).catch(() => {
       if (!link.closed) this.update({ error: '语音发送失败，请检查麦克风' })
     })
     this.relay.drop(id)
@@ -1541,6 +1555,7 @@ export class Room implements RoomEngine {
     this.pending.delete(link)
     if (this.links.get(link.peer) === link) this.links.delete(link.peer)
     if (link.active) {
+      if (this.options.voiceQuality === 'auto') this.updateVoiceLimits()
       this.relay.drop(link.peer)
       this.onAudio(link.peer, null)
     }

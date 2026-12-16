@@ -178,6 +178,44 @@ test('1080p30 honors the shared upload cap and live changes keep the same source
   })
 })
 
+test('a late capture resize keeps 480p within bounds and preserves the voice ceiling', async ({
+  browser,
+  page,
+}) => {
+  await setup(browser, page, 2, async ([a, b]) => {
+    await a.client.evaluate(({ room }, id) => room.screens.start([id], '1080p30'), b.id)
+    await watch(b, a)
+    await encoding(a, b, 30, 6_000_000)
+    // Chromium can report the requested size until the next captured frame.
+    const resize = (width: number, height: number) =>
+      a.client.evaluate(
+        ({ picker }, size) => {
+          picker.tracks[0].getSettings = () => size
+        },
+        { width, height },
+      )
+    const settings = () =>
+      a.client.evaluate(({ room, pc }, id) => {
+        const video = room['links'].get(id)!.video.sender
+        const audio = pc(id)
+          .getSenders()
+          .find((s) => s.track?.kind === 'audio')!
+        return [
+          video.getParameters().encodings[0].scaleResolutionDownBy,
+          audio.getParameters().encodings[0].maxBitrate,
+        ]
+      }, b.id)
+    await resize(854, 480)
+    await a.client.evaluate(({ room }) => room.screens.setQuality('480p15'))
+    await encoding(a, b, 15, 800_000)
+    expect(await settings()).toEqual([1, 256000])
+    await resize(1280, 720)
+    await expect.poll(settings).toEqual([1.5, 256000])
+    await resize(854, 480)
+    await expect.poll(settings).toEqual([1, 256000])
+  })
+})
+
 test('only selected direct viewers can opt in, decode changing frames and opt out independently of audio', async ({
   browser,
   page,

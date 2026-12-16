@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AudioLines, Globe, Headphones, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
 import { Voice } from './audio'
+import { voiceProfiles, voiceQuality } from './voiceQuality'
 import { deviceId } from './rtc'
 import { validateServers } from './stun'
 import { NetworkSettings } from './NetworkSettings'
@@ -44,6 +45,7 @@ export function Preferences({
   const [id, identify] = useState('')
   const [test, monitor] = useState(false)
   const [level, meter] = useState(0)
+  const [overloaded, warn] = useState(false)
   const [devices, list] = useState<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({
     inputs: [],
     outputs: [],
@@ -67,7 +69,13 @@ export function Preferences({
     }
     refresh()
     navigator.mediaDevices?.addEventListener('devicechange', refresh)
-    const timer = test ? setInterval(() => meter(audio.level()), 75) : undefined
+    const timer = test
+      ? setInterval(() => {
+          meter(audio.level())
+          warn(audio.overloaded)
+        }, 75)
+      : undefined
+    if (!test) warn(false)
     return () => {
       clearInterval(timer)
       navigator.mediaDevices?.removeEventListener('devicechange', refresh)
@@ -126,7 +134,7 @@ export function Preferences({
           )}
           {tab === 1 && (
             <>
-              <div className="audio-devices">
+              <div className="audio-fields">
                 {(['input', 'output'] as const).map((key) => (
                   <label className="field" key={key}>
                     {key === 'input' ? '麦克风' : '扬声器'}
@@ -145,19 +153,47 @@ export function Preferences({
               </div>
               <Range label="麦克风音量" value={p.gain} onChange={(gain) => sound({ gain })} />
               <Range label="扬声器音量" value={p.volume} onChange={(volume) => sound({ volume })} />
-              <label className="field">
-                麦克风降噪
-                <select
-                  value={!p.noise ? 'off' : p.strongNoise ? 'strong' : 'balanced'}
-                  onChange={({ target }) =>
-                    sound({ noise: target.value !== 'off', strongNoise: target.value === 'strong' })
-                  }
-                >
-                  <option value="balanced">均衡 · 键盘、鼠标和风扇</option>
-                  <option value="strong">强力 · 网吧等嘈杂环境</option>
-                  <option value="off">关闭降噪</option>
-                </select>
-              </label>
+              <div className="audio-fields">
+                <label className="field">
+                  语音音质
+                  <select
+                    value={p.voiceQuality}
+                    onChange={(e) => patch({ voiceQuality: voiceQuality(e.target.value) })}
+                    aria-describedby="quality-hint"
+                  >
+                    {Object.entries(voiceProfiles).map(([key, { label, kbps }]) => (
+                      <option key={key} value={key}>
+                        {label} · {key === 'auto' ? '16–' : ''}
+                        {kbps} kbps
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  麦克风降噪
+                  <select
+                    disabled={p.rawVoice}
+                    value={p.rawVoice || !p.noise ? 'off' : p.strongNoise ? 'strong' : 'balanced'}
+                    onChange={({ target }) =>
+                      sound({ noise: target.value !== 'off', strongNoise: target.value === 'strong' })
+                    }
+                  >
+                    <option value="balanced">均衡 · 减弱键鼠声</option>
+                    <option value="strong">强力 · 适合网吧</option>
+                    <option value="off">关闭降噪</option>
+                  </select>
+                </label>
+              </div>
+              <p className="audio-hint" id="quality-hint">
+                {p.voiceQuality === 'auto'
+                  ? '根据直连人数和网络状况自动调节。'
+                  : '这是发给每位直连队友的音质上限，网络不稳时会降低。'}
+                中转时使用 56 kbps。
+              </p>
+              <Toggle label="原声模式" value={p.rawVoice} onChange={(rawVoice) => sound({ rawVoice })} />
+              {p.rawVoice && (
+                <p className="audio-hint">暂时关闭降噪和自动音量。建议在安静的地方戴耳机使用。</p>
+              )}
               <div className="row">
                 <button className="btn" onClick={async () => monitor(await audio.test(!test))}>
                   {test ? (
@@ -175,7 +211,12 @@ export function Preferences({
                 <meter aria-label="处理后的麦克风音量" value={test ? level : 0} max={1} />
               </div>
               <p>建议戴耳机试听。测试期间队友听不到你。</p>
-              {p.noise && p.strongNoise && (
+              {test && overloaded && (
+                <p role="alert" className="mic-overload">
+                  麦克风输入过响，可能破音。请稍微远离麦克风，或调低 Windows 输入音量。
+                </p>
+              )}
+              {!p.rawVoice && p.noise && p.strongNoise && (
                 <p>轻声说话被压低时可切回均衡。旁人说话很响时，建议使用近嘴耳麦并开启按键说话。</p>
               )}
               <Toggle label="按键说话" value={p.ptt} onChange={(ptt) => sound({ ptt })} />
@@ -192,7 +233,12 @@ export function Preferences({
                 </label>
               )}
               <Toggle label="回声消除" value={p.echo} onChange={(echo) => sound({ echo })} />
-              <Toggle label="自动调节麦克风音量" value={p.agc} onChange={(agc) => sound({ agc })} />
+              <Toggle
+                label="自动调节麦克风音量"
+                disabled={p.rawVoice}
+                value={!p.rawVoice && p.agc}
+                onChange={(agc) => sound({ agc })}
+              />
             </>
           )}
           {tab === 2 && (
@@ -224,7 +270,7 @@ export function Preferences({
               <p>麦克风　Ctrl + Shift + M</p>
               <p>耳机　　Ctrl + Shift + D</p>
               <p>
-                织界 Lite　v{version} · {native ? 'Windows x64' : '浏览器'}
+                织界 Lite　v{version} Alpha · {native ? 'Windows x64' : '浏览器'}
               </p>
             </>
           )}

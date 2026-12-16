@@ -1,4 +1,4 @@
-# 织界 1.2.2 信令服务
+# 织界 1.2.3 信令服务
 
 同一个 Rust 程序可以充当独立信令节点，也能同时运行公共节点目录和九位房间号服务。
 
@@ -9,7 +9,7 @@
 | 自建信令，分享 HTTPS 邀请链接 | [一键部署](INSTALL.md)选 2，也可使用 [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose) |
 | 将普通节点接入公共目录，或审核、撤销节点 | [注册和审核指南](REGISTRY.md) |
 
-1.2.2 Alpha 默认中心是 `wss://api.weavora.nullptr.work/ws`。用户可以在高级网络设置填写其他中心。IP 和域名都能使用 WS 或 WSS。明文 HTTP / WS 无法验证服务器身份，可能被窃听或篡改。下文的手工 Caddy 部署仅提供可信 TLS，请把客户端中心也设置为对应的 `wss://主机/ws`。域名证书不能直接用于 IP。使用双入口时见[宿主 Nginx 部署](INSTALL.md#使用已有的宿主-nginx)。
+1.2.3 Alpha 默认中心是 `wss://api.weavora.nullptr.work/ws`。用户可以在高级网络设置填写其他中心。IP 和域名都能使用 WS 或 WSS。明文 HTTP / WS 无法验证服务器身份，可能被窃听或篡改。下文的手工 Caddy 部署仅提供可信 TLS，请把客户端中心也设置为对应的 `wss://主机/ws`。域名证书不能直接用于 IP。使用双入口时见[宿主 Nginx 部署](INSTALL.md#使用已有的宿主-nginx)。
 
 客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。没有 TURN 中继，网络阻断 UDP 时仍可能无法直连。
 
@@ -95,7 +95,7 @@ openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164
 
 适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 
-内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.2-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.2-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
+内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.3-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.3-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
 
 ```sh
 export WEAVORA_DOMAIN=join.example.org

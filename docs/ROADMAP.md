@@ -1,16 +1,26 @@
 # 织界 Lite 路线图
 
-1.2.2 处于 Alpha 阶段。后续验收使用同版客户端和服务端，已完成的旧版互通测试仅作历史记录。当前进展见[交接记录](STATUS.md)，方案取舍见[决策记录](DECISIONS.md)。
+1.2.3 处于 Alpha 阶段。后续验收使用同版客户端和服务端，已完成的旧版互通测试仅作历史记录。当前进展见[交接记录](STATUS.md)，方案取舍见[决策记录](DECISIONS.md)。
 
 ## 下一步 · 公网部署与双机验收
 
 - [ ] 在授权主机部署 `api.weavora.nullptr.work`。配置 DNS、证书与自动续期，按[宿主 Nginx 部署指南](../server/INSTALL.md)核对 HTTPS 目录的官方入口。外网验证 WSS 建房、九位号审批、HTTPS 邀请，确认原有站点和容器重启后仍可用。
 - [ ] 两地 Windows 电脑用 IPv4 单栈和双栈轮流建房。检查浏览器冷启动、已启动时转交、自动换向和实际连接协议。
 - [ ] 两端启用 Wintun，记录 10 次 UDP 探测的回包和丢包，进入同一局游戏，退出后检查网卡与路由清理。
-- [ ] 实测声卡、耳麦和按键说话。比较键盘、鼠标和网吧背景声下的降噪效果与轻声可懂度。
+- [ ] 按[双机试听步骤](voice-quality.md#双机试听)实测 Windows 耳麦、外放和按键说话。比较中文报点、键鼠与网吧背景声、抢话和共享屏幕时的清晰度、回声和断续。
 - [ ] 三到五台 Windows 跨网实测。让两位已进房的玩家不能直接互通，验证普通成员中转、游戏自测、WebView2 语音、离房换线和直连恢复。多对同时联机时记录带宽和延迟，校准自动选路阈值。
 
 按[双机验收步骤](verification-1.1.0.md)记录版本、网络类型、环境和结果。不要将本地 CA 联调或模拟 NAT 计为公网实测。
+
+## Alpha 开发中 · 语音质量
+
+- [x] [直连人声保真度](voice-quality.md#直连人声保真度)。比较开口音量、持续轻声、混入敲击声时的频谱，检查直连和中转共存时的编码参数。Windows 真机与局域网听感仍需按双机步骤验收。
+
+- [x] [音质设置与保存](../tests/client.spec.ts)、[原声与私密试麦](../tests/mic-processing.spec.ts)、[直连最高 256 kbit/s、多人自动分配及弱网回退](../tests/voice-bitrate.spec.ts)。见[档位测试](voice-quality.md#可选音质和原声模式)。
+- [x] 测量轻声字头和句尾、键鼠和风扇噪声、多人叠加峰值。见[对照数据](voice-quality.md)和[离线回归](../tests/noise.spec.ts)。
+- [x] 验证试麦过载、降噪切换、模型故障、授权延迟和私密试听。见[采集测试](../tests/mic-processing.spec.ts)和[多人通话](../tests/voice.spec.ts)。
+- [x] 直连弱网从 128 kbit/s 快速回退，验证 56 kbit/s 中转在四对双向通话和模拟游戏并发时的[带宽预算](../tests/relay-switch.spec.ts)。见[码率实测](voice-quality.md#提高语音码率)。
+- [x] 验证[直连码率与优先级](../tests/voice-bitrate.spec.ts)以及[中转乱序、单帧丢失与停顿](../tests/relay-voice.spec.ts)。丢包反馈和到包时序为模拟数据。
 
 ## Alpha 开发中 · 文件传输与屏幕共享
 

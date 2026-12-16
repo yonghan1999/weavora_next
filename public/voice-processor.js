@@ -3,20 +3,72 @@
 const FRAME = 480
 const SCALE = 32768
 
+// One render quantum of look-ahead (2.67 ms at 48 kHz in Chromium).
+// Ramp down BEFORE a loud block, then release over 85 ms. No make-up gain:
+// ordinary speech passes at unity and several players cannot overload the mix.
+class PeakLimiter {
+  constructor() {
+    this.delay = new Float32Array(128)
+    this.release = 1 - Math.exp(-1 / (sampleRate * 0.085))
+    this.reset()
+  }
+
+  reset() {
+    this.gain = this.limit = 1
+    this.delay.fill(0)
+  }
+
+  render(input, output) {
+    if (this.delay.length !== output.length) this.delay = new Float32Array(output.length)
+    let peak = 0
+    for (let i = 0; i < input.length; i++) peak = Math.max(peak, Math.abs(input[i]))
+    const next = peak > 0.88 ? 0.88 / peak : 1
+    // Both ends of the ramp are safe for the entire delayed block.
+    const target = Math.min(this.limit, next)
+    const step = Math.max(0, this.gain - target) / output.length
+    for (let i = 0; i < output.length; i++) {
+      this.gain = step ? this.gain - step : this.gain + (target - this.gain) * this.release
+      const x = input[i]
+      output[i] = this.delay[i] * this.gain
+      this.delay[i] = x
+    }
+    this.limit = next
+  }
+}
+
+class VoiceMix extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.limiter = new PeakLimiter()
+  }
+
+  process(inputs, outputs) {
+    const input = inputs[0][0]
+    if (input) this.limiter.render(input, outputs[0][0])
+    else this.limiter.reset()
+    return true
+  }
+}
+
+registerProcessor('voice-mix', VoiceMix)
+
 class VoiceGate extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'mode', defaultValue: 1, automationRate: 'k-rate' },
       { name: 'route', defaultValue: 0, automationRate: 'k-rate' }, // silent, send, private test
+      { name: 'leveling', defaultValue: 0, automationRate: 'k-rate' },
       { name: 'bypass', defaultValue: 0, automationRate: 'k-rate' }, // push-to-talk
     ]
   }
 
   constructor({ processorOptions }) {
     super()
+    this.limiter = new PeakLimiter()
     this.dry = new Float32Array(FRAME * 3)
     this.output = new Float32Array(FRAME)
     this.levels = new Float32Array(12)
+    this.edges = new Float32Array(16)
     this.route = 0
     this.port.onmessage = () => this.reset()
     if (!processorOptions?.module) return
@@ -39,6 +91,13 @@ class VoiceGate extends AudioWorkletProcessor {
     this.state = 0
     this.route = 0
     this.pos = this.hold = this.gain = 0
+    this.limiter.reset()
+    this.edges.fill(0)
+    this.level = this.treble = 1
+    this.lastInput = this.clickHold = this.low = this.quiet = 0
+    this.noiseFloor = 0.004
+    this.detail = this.clean = 0
+    this.hot = this.warnAfter = 0
     this.damping = 1
     this.speechLevel = 0
     this.x = this.y = this.previous = 0
@@ -47,12 +106,47 @@ class VoiceGate extends AudioWorkletProcessor {
     this.levels.fill(0)
   }
 
+  // Compare the high-frequency energy of a burst against both sides. An
+  // onset followed by sustained consonant energy is not an isolated click.
+  // Use the two quieter trailing sections in case a second click follows.
+  clickAt(j) {
+    const e = this.edges
+    const before = (e[j - 3] + e[j - 2] + e[j - 1]) / 3
+    const a = e[j + 5],
+      b = e[j + 6],
+      c = e[j + 7]
+    const after = (a + b + c - Math.max(a, b, c)) / 2
+    return Math.max(e[j], e[j + 1]) > Math.max(0.012, 5 * before, 5 * after)
+  }
+
+  // Balanced automatic gain only lifts confirmed quiet speech. Never
+  // normalize a pause, click or the very first frame of a new talkspurt.
+  // At 10 ms/frame, 1.006 is about 5 dB/s. Leave ordinary voices at unity.
+  nextLevel(enabled, speech, loudest) {
+    if (!enabled) return 1
+    // Carry quiet-speaker gain over short conversational pauses, but
+    // release it faster if the room gets noisy or the speaker gets loud.
+    if (!this.hold) return Math.max(1, this.level * (this.noiseFloor > 0.004 ? 0.96 : 0.998))
+    const rise = speech && this.detail > 0.8 ? 1.006 : 1
+    const voiceLimit = 0.06 / Math.max(this.speechLevel, 0.001)
+    const noiseLimit = 0.012 / Math.max(this.noiseFloor, 0.001)
+    const target = Math.min(3, voiceLimit, noiseLimit)
+    // Back off before a shout using the existing look-ahead. The peak
+    // limiter still handles outliers after the gain ramp.
+    const ceiling = 0.2 / Math.max(loudest, 0.001)
+    return Math.max(1, Math.min(this.level * rise, Math.max(this.level * 0.96, target), ceiling))
+  }
+
   // Measure 2.5 ms sections. Even a very high neural speech probability
   // on one percussive sound is insufficient to open the microphone.
-  frame(strong, bypass) {
+  frame(strong, bypass, leveling) {
     const dry = this.dry
     const levels = this.levels
     levels.copyWithin(0, 4)
+    // A frame of history, the output frame and two frames of look-ahead.
+    const edges = this.edges
+    edges.copyWithin(0, 4)
+    let edge = 0
     let energy = 0,
       slope = 0,
       peak = 0,
@@ -62,9 +156,12 @@ class VoiceGate extends AudioWorkletProcessor {
       const x = dry[2 * FRAME + i]
       this.pcm[i] = x * SCALE
       section += x * x
+      edge += (x - this.lastInput) ** 2
+      this.lastInput = x
       if (i % 120 === 119) {
         levels[8 + Math.floor(i / 120)] = Math.sqrt(section / 120)
-        section = 0
+        edges[12 + Math.floor(i / 120)] = Math.sqrt(edge / 120)
+        section = edge = 0
       }
       const y = dry[i]
       energy += y * y
@@ -86,32 +183,83 @@ class VoiceGate extends AudioWorkletProcessor {
     // In a noisy room, quieter background chatter should not keep reopening
     // the gate after a nearby speaker stops. Let the reference decay with time.
     this.speechLevel *= 0.997
-    const floor = strong ? Math.max(0.0035, Math.min(0.016, this.speechLevel * 0.09)) : 0.0013
+    const floor = strong ? Math.max(0.0007, Math.min(0.016, this.speechLevel * 0.09)) : 0.00045
     const threshold = Math.max(floor, loudest * 0.2)
     let sustained = 0
     for (let j = 0; j < levels.length; j++) if (levels[j] > threshold) sustained++
 
-    const transient =
-      peak > Math.max(0.025, rms * 7) || (rms > Math.max(floor * 2, future * 3.5) && slope > energy * 0.024)
+    // Keep one bit per 2.5 ms section. Require more sustained sound to
+    // open a closed gate when a click coincides with a high speech score.
+    let clicks = 0
+    for (let j = 0; j < 4; j++) if (this.clickAt(j + 4)) clicks |= 1 << j
+    const minSections = strong || (!this.hold && clicks) ? 6 : 5
+    const impulse = peak > Math.max(0.025, rms * 7)
+    const decay = rms > Math.max(floor * 2, future * 3.5) && slope > energy * 0.024
     const rumble = slope < energy * 0.00018
-    if (!transient && !rumble && sustained >= (strong ? 7 : 6) && probability > (strong ? 0.65 : 0.35)) {
-      this.hold = strong ? 11 : 16
+    const speech =
+      !impulse && !decay && !rumble && sustained >= minSections && probability > (strong ? 0.65 : 0.35)
+    if (speech) {
+      this.hold = strong ? 17 : 20
       if (rms > this.speechLevel) this.speechLevel += 0.12 * (rms - this.speechLevel)
     }
     const open = bypass || this.hold > 0
     if (this.hold) this.hold--
 
-    // PTT bypasses only activation. Short clicks are attenuated even while
-    // speaking. The balanced setting retains some unprocessed consonants.
-    const clickGain = transient ? (strong ? 0.045 : 0.12) : 1
-    // Ramp down before the peak, then recover over 2 ms on the next frame.
-    const fall = Math.max(0, this.damping - clickGain) / Math.min(24, peakAt + 1)
-    const mix = strong ? 0 : 0.12
+    // Keep aligned consonant detail during nearby speech, without opening
+    // the dry path on steady fan noise, even with push-to-talk held.
+    // The model already estimates the unwanted component. If the difference
+    // exceeds ~1/7 of the frame power, keep only the base dry contribution.
+    let residual = 0
+    if (!strong) for (let i = 0; i < FRAME; i++) residual += (dry[i] - this.pcm[i] / SCALE) ** 2
+    const clarity = Math.max(0, 1 - (7 * residual) / (energy + 1e-8))
+    if (!strong) {
+      // Estimate the noise floor in pauses only. Restore low harmonics
+      // and more original detail when the room and the model agree.
+      if (!speech && !impulse && !decay) {
+        this.noiseFloor += (rms - this.noiseFloor) * (rms < this.noiseFloor ? 0.25 : 0.045)
+      }
+      const quiet = 1 / (1 + (this.noiseFloor / 0.0012) ** 2)
+      const trust = speech ? quiet * Math.min(1, 1.55 * clarity) : 0
+      this.quiet += (trust - this.quiet) * (speech ? 0.4 : 0.15)
+    }
+    const levelStep = (this.nextLevel(leveling && !strong, speech, loudest) - this.level) / FRAME
+    const target = speech ? 1 : 0
+    const end = this.detail + (target - this.detail) * (speech ? 0.5 : 0.12)
+    const step = (end - this.detail) / FRAME
+    const cleanTarget = clarity * end * (0.45 + this.quiet * 0.46)
+    const cleanStep = ((cleanTarget - this.clean) * 0.65) / FRAME
+    // A fading consonant can look like a decaying switch. Preserve it during
+    // active speech and duck a sharp click only near its peak.
+    const talking = this.detail > 0.28
+    const transient = impulse || (decay && !talking)
+    // When suppression is already strong, avoid filtering the same
+    // consonant twice. Still reduce strikes while speech is absent.
+    const suppression = strong ? 1 : Math.min(1, this.noiseFloor / 0.01)
+    const minTreble = 0.05 + 0.75 * this.detail * suppression
+    const clickGain = strong ? 0.045 : 0.12
+    const start = talking ? Math.max(0, peakAt - 24) : 0
+    const stop = talking ? peakAt + 48 : FRAME
+    const fall = (1 - clickGain) / Math.min(24, peakAt + 1)
     for (let i = 0; i < FRAME; i++) {
       this.gain = Math.min(1, Math.max(0, this.gain + (open ? 1 / 96 : -1 / 720)))
-      this.damping = transient ? Math.max(clickGain, this.damping - fall) : Math.min(1, this.damping + 1 / 96)
+      this.damping =
+        transient && i >= start && i < stop
+          ? Math.max(clickGain, this.damping - fall)
+          : Math.min(1, this.damping + 1 / 96)
+      this.detail += step
+      this.clean += cleanStep
+      const mix = strong ? 0 : 0.08 + this.clean
       const sample = ((1 - mix) * this.pcm[i]) / SCALE + mix * dry[i]
-      this.output[i] = Math.max(-1, Math.min(1, sample * this.gain * this.damping))
+      // For a resonant key strike, briefly attenuate the upper band
+      // while preserving the low voice underneath. No extra buffering.
+      if (i % 120 === 0 && clicks & (1 << (i / 120))) this.clickHold = FRAME
+      if (this.clickHold) this.clickHold--
+      const treble = this.clickHold ? minTreble : 1
+      this.treble += Math.min(1 / 168, Math.max(-1 / 36, treble - this.treble))
+      this.low += 0.058 * (sample - this.low)
+      this.level += levelStep
+      const filtered = sample * this.treble + this.low * (1 - this.treble)
+      this.output[i] = filtered * this.gain * this.damping * this.level
     }
     dry.copyWithin(0, FRAME)
   }
@@ -144,6 +292,18 @@ class VoiceGate extends AudioWorkletProcessor {
       this.route = route
     }
     if (!route) return true
+    if (route === 2 && currentFrame >= this.warnAfter) {
+      // Too much level at the ADC cannot be repaired with the app's trim.
+      // Only signal persistent overload, not one isolated keyboard click.
+      for (let i = 0; i < input.length; i++) {
+        this.hot = Math.max(0, this.hot + (Math.abs(input[i]) >= 0.995 ? 1 : -0.035))
+      }
+      if (this.hot > sampleRate * 0.003) {
+        this.port.postMessage('overload')
+        this.warnAfter = currentFrame + sampleRate
+        this.hot = 0
+      }
+    }
     if (mode && this.api && !this.state) {
       this.state = this.api.rnnoise_create(0)
       if (this.state) this.pcm = new Float32Array(this.api.memory.buffer, this.ptr, FRAME)
@@ -158,18 +318,20 @@ class VoiceGate extends AudioWorkletProcessor {
     }
 
     // AudioWorklet render quanta need not divide 480. All frame storage is
-    // reused, and the high-pass filter removes DC and low-frequency rumble.
+    // reused. Move the high-pass cutoff from ~69 Hz towards ~12 Hz only
+    // for clean speech. Keep rejecting DC even in a quiet room.
     for (let i = 0; i < output.length; i++) {
       const x = input[i]
-      this.y = x - this.x + 0.991 * this.y
+      this.y = x - this.x + (0.991 + 0.0075 * this.quiet) * this.y
       this.x = x
       this.dry[2 * FRAME + this.pos] = this.y
       output[i] = this.output[this.pos]
       if (++this.pos === FRAME) {
-        this.frame(mode === 2, bypass)
+        this.frame(mode === 2, bypass, parameters.leveling[0])
         this.pos = 0
       }
     }
+    this.limiter.render(output, output)
     return true
   }
 }

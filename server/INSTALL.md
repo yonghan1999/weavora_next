@@ -1,4 +1,4 @@
-# 织界 1.2.2 Alpha 信令服务一键部署
+# 织界 1.2.3 Alpha 信令服务一键部署
 
 由主机管理员在 Linux 主机上执行。支持 AMD64 和 ARM64，安装器使用 Bash、Python 3.10 以上和系统 CA，无需 Node.js 或 Rust 编译环境。
 

@@ -3,12 +3,14 @@ import { Camera, Check, Copy, Dices, Minus, Square, X } from 'lucide-react'
 import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
+import { voiceQuality } from './voiceQuality'
 import { defaultStun, internetEndpoint, parseServers } from './stun'
 import { OFFICIAL, permittedNode, publicNode, type SignalMode } from './directory'
 import { endpoint } from './rtcSignal'
 
 export const defaults = {
   ...audioDefaults,
+  voiceQuality: voiceQuality(),
   muted: true,
   name: '',
   avatar: '',
@@ -67,6 +69,7 @@ export function readSettings(): Settings {
   for (const key of ['gain', 'volume'] as const) {
     if (settings[key] < 0 || settings[key] > 100) settings[key] = defaults[key]
   }
+  settings.voiceQuality = voiceQuality(settings.voiceQuality)
   if (!hotkeys.includes(settings.hotkey)) settings.hotkey = defaults.hotkey
   if (settings.theme !== 'blue') settings.theme = defaults.theme
   if (!['auto', 'node', 'custom', 'off'].includes(settings.signalMode))

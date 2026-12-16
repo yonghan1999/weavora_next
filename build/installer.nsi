@@ -6,7 +6,7 @@ SetCompressor /SOLID lzma
 Name "织界 Lite"
 OutFile "..\release\WeavoraLite-${VERSION}-Windows-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\WeavoraLite"
-BrandingText "Weavora Lite  ${VERSION}"
+BrandingText "Weavora Lite  ${VERSION} Alpha"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Weavora Lite"
 VIAddVersionKey "ProductVersion" "${VERSION}"

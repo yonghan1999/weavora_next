@@ -349,7 +349,7 @@ def build_id(directory, version):
 
 
 @contextlib.contextmanager
-def verified(arch, source, current="1.2.2"):
+def verified(arch, source, current="1.2.3"):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         version = staged_files(directory, arch, source)

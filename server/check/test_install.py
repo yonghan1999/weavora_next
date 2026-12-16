@@ -56,7 +56,7 @@ class InstallTest(unittest.TestCase):
         data[:7] = b"\x7fELF\x02\x01\x01"
         data[18] = 62
         sums = []
-        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.2.2\n"),
+        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.2.3\n"),
                               ("register-node.sh", b"#!/bin/sh\nexit 0\n")]:
             sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
             (self.src / name).write_bytes(content)
