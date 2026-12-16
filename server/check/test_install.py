@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import call, patch
@@ -269,8 +270,12 @@ class InstallTest(unittest.TestCase):
         self.health.assert_called_once_with(cfg, 12)
         spec = json.loads((m.APP / "compose.yaml").read_text())
         self.assertEqual(spec["volumes"], {"state": {}})
-        self.assertEqual(set(spec["services"]), {"signal", "init"})
+        self.assertEqual(set(spec["services"]), {"signal"})
         signal = spec["services"]["signal"]
+        self.assertEqual(signal["pull_policy"], "never")
+        self.assertEqual(signal["image"], m.containers.local_image(cfg["project"]))
+        self.assertNotIn(m.containers.IMAGE, json.dumps(spec))
+        self.assertNotIn("init", [c.args[0][-1] for c in self.service.call_args_list])
         self.assertNotIn("ports", signal)
         self.assertEqual(signal["network_mode"], "host")
         self.assertEqual(signal["command"], [
@@ -286,8 +291,13 @@ class InstallTest(unittest.TestCase):
         for path in ("/", "/v1/register", "/v1/heartbeat"):
             self.assertNotIn("location = " + path + " {", http)
             self.assertIn("location = " + path + " {", https)
+        self.service.return_value.stdout = b"running-container\n"
         m.status(cfg)
+        self.assertNotIn("curl", self.service.call_args.args[0])
         self.health.assert_called_with(cfg, proxy=True)
+        self.service.return_value.stdout = b""
+        with self.assertRaisesRegex(RuntimeError, "信令容器未运行"):
+            m.status(cfg)
         m.switch(cfg, self.new_release())
         self.assertEqual(m.config()["alias"], alias)
         m.uninstall(m.config())
@@ -300,13 +310,61 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(m.APP.exists())
         self.assertEqual((m.ETC / "nginx-ws.conf").read_text(), "operator edit")
 
+    def test_nginx_retry_after_init_pull_timeout_with_no_cached_image(self):
+        # A failed 1.2.2 install has retained only its project ID and any existing volume.
+        project = m.containers.new_project()
+        m.ETC.mkdir()
+        m.save({"status": "removed", "failed": True, "project": project, "proxy": "host-nginx",
+                "host": m.OFFICIAL, "role": "center"})
+        with patch.object(m.containers, "check_engine"):
+            m.preflight(m.config(), m.OFFICIAL, "center", docker=True, nginx=True)
+        self.service.reset_mock()
+
+        def docker(args, **kwargs):
+            self.assertNotIn("pull", args)
+            self.assertNotIn("init", args)
+            return subprocess.CompletedProcess(args, int("inspect" in args))
+
+        self.service.side_effect = docker
+        m.install(m.OFFICIAL, "center", None, "amd64", self.src, nginx=True, insecure=True)
+        self.assertEqual(m.config()["project"], project)
+        self.assertEqual(m.config()["status"], "installed")
+        imports = [c for c in self.service.call_args_list if "import" in c.args[0]]
+        self.assertEqual(len(imports), 1)
+        self.assertEqual(imports[0].args[0][-2:], ["-", m.containers.local_image(project)])
+        with tarfile.open(fileobj=io.BytesIO(imports[0].kwargs["input"])) as rootfs:
+            self.assertEqual(rootfs.getnames(), ["state", "weavora-signald"])
+            state = rootfs.getmember("state")
+            self.assertTrue(state.isdir())
+            self.assertEqual((state.mode, state.uid, state.gid), (0o700, 65532, 65532))
+            self.assertEqual(rootfs.getmember("weavora-signald").size, 0)
+
+    def test_nginx_import_failure_allows_retry_without_touching_site(self):
+        def fail_import(args, **kwargs):
+            if "import" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, int("inspect" in args))
+
+        self.service.side_effect = fail_import
+        with self.assertRaises(subprocess.CalledProcessError):
+            m.install(m.OFFICIAL, "center", None, "amd64", self.src, nginx=True)
+        self.assertEqual(m.config()["status"], "removed")
+        self.assertFalse(m.APP.exists() or (m.ETC / "nginx-ws.conf").exists())
+        self.assertNotIn("移除织界 include", self.output.getvalue())
+        self.assertIn("可直接重新安装", self.output.getvalue())
+
     def test_nginx_plain_node_uses_https_registration_and_keeps_existing_center(self):
         m.install("node.example.org", "node", None, "amd64", self.src, nginx=True, insecure=True)
+        self.assertNotIn("init", [c.args[0][-1] for c in self.service.call_args_list])
+        spec = json.loads((m.APP / "compose.yaml").read_text())
+        self.assertEqual(spec["services"]["signal"]["pull_policy"], "never")
+        self.assertEqual(spec["services"]["init"]["profiles"], ["setup"])
         for file in ["nginx-ws.conf", "nginx-wss.conf"]:
             text = (m.ETC / file).read_text()
             self.assertNotIn("/numbers", text)
             self.assertNotIn("/v1/", text)
         m.register(m.config(), "https://join.example.org:443")
+        self.assertEqual(self.service.call_args_list[-3].args[0][-1], "init")
         self.assertEqual(self.service.call_args_list[-2].args[0][-4:], [
             "ensure", "https://join.example.org", "ws://node.example.org/ws", "/state/registration"])
         self.assertEqual(m.config()["center"], "https://join.example.org")

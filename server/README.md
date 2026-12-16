@@ -183,7 +183,9 @@ npx playwright install chromium
 node server/check/client.mjs "$bin"
 npm run build
 node server/check/https.mjs "$bin" "$(command -v caddy)"
-# 已安装 Nginx 和 Docker 并缓存安装器指定镜像时，使用打包生成的静态二进制，示例为 AMD64
+# 使用打包生成的静态二进制。Docker 本地导入，无需缓存镜像。示例为 AMD64。
+python3 -B server/check/nginx_install.py server/target/x86_64-unknown-linux-musl/release/weavora-signald --backend-only
+# 本机还有 Nginx 时，验证两个入口和实际 TLS 代理
 python3 -B server/check/nginx_install.py server/target/x86_64-unknown-linux-musl/release/weavora-signald
 ```
 

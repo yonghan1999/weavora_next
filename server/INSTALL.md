@@ -7,7 +7,7 @@
 
 ## 使用已有的宿主 Nginx
 
-适用于 Debian 宿主机的 Nginx 已经占用 80 和 443，Docker 运行信令的场景。先解压同一构建的 Linux 附件，在目录内执行 `sha256sum -c SHA256SUMS.txt`。请使用本版附带的 `install.sh`，旧脚本没有菜单 10。之前在端口预检时退出的安装可以直接重新执行。
+适用于 Debian 宿主机的 Nginx 已经占用 80 和 443，Docker 运行信令的场景。先解压同一构建的 Linux 附件，在目录内执行 `sha256sum -c SHA256SUMS.txt`。使用本版附带的 `install.sh`。菜单 10 的预览应显示「安装时无需访问 Docker Hub」。
 
 **只启用当前 Alpha 的固定 IP 明文入口**时，菜单选 `10 → 1 → 2`，副入口留空，公网 IP 保留默认值。也可以直接执行以下命令。只有控制该公网 IP 的管理员可以使用示例地址。
 
@@ -23,7 +23,18 @@ sudo bash install.sh install-center --nginx --insecure --host 101.42.1.164 \
   --alias wss://join.example.org/ws
 ```
 
-`--nginx` 已包含 Docker Compose。只检查并绑定 `127.0.0.1:8765`，安装器不会接管 80、443，不启用 Caddy 代理，不修改 Nginx 站点，也不签发证书。容器沿用固定摘要的基础镜像，首次运行需能拉取或已缓存镜像。此模式仅创建项目的 `_state` 数据卷。安装成功仅代表回环后端可用。
+`--nginx` 已包含 Docker Compose。只检查并绑定 `127.0.0.1:8765`，安装器不会接管 80、443，不启用 Caddy 代理，不修改 Nginx 站点，也不签发证书。有本地附件和所需依赖时，安装中心、普通节点均无需拉取镜像。安装器用 `docker image import` 在本机创建最小镜像，以非特权用户运行只读挂载的静态信令程序，保留中心的 `_state` 数据卷。安装成功仅代表回环后端可用。
+
+### 镜像拉取超时后重试
+
+[构建 #19](https://github.com/yonghan1999/weavora_next/actions/runs/49719131771) 中的原始脚本在菜单 10 也会为 `init` 拉取 Caddy 工具镜像。若安装在此处失败并已自动清理，将修复版独立脚本另存为 `install-offline.sh`，放在原 Linux 附件解压目录，不覆盖原脚本和摘要清单。保留安装记录和数据卷，直接重试。如使用固定 IP 的明文中心，可在该目录执行下列命令。
+
+```sh
+sha256sum -c SHA256SUMS.txt
+sudo bash install-offline.sh install-center --nginx --insecure --host 101.42.1.164 --bundle "$PWD"
+```
+
+菜单 9 和普通节点主动注册、运行心跳仍需启动含命令行工具的 Caddy 镜像。安装器使用本机 Docker 守护进程的镜像源。可用 `sudo docker --host unix:///var/run/docker.sock info --format '{{json .RegistryConfig.Mirrors}}'` 检查已加载的配置。出现 Docker Hub 超时也可能是镜像源失败后回退。可在本机用 `sudo journalctl -u docker --since "30 min ago" --no-pager` 查看当时的请求错误，勿公开含凭据的日志。
 
 ### 配置站点
 

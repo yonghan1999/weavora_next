@@ -64,6 +64,8 @@ jobs:
           go -C server/bench run . -rounds 1 -settle 100ms "$RUNNER_TEMP/go-signald" "$RUNNER_TEMP/signal/weavora-signald" > "$RUNNER_TEMP/bench.csv"
           python3 server/bench/summary.py "$RUNNER_TEMP/bench.csv"
       - run: npx playwright install --with-deps chromium
+      - name: Exercise host Nginx backends before pulling any proxy image
+        run: python3 -B server/check/nginx_install.py "$RUNNER_TEMP/signal/weavora-signald" --backend-only
       - name: Exercise isolated Docker center and node with local HTTP
         run: |
           docker pull "$(python3 -B -c 'from server.installer.containers import IMAGE; print(IMAGE)')"

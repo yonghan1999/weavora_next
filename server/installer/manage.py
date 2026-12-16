@@ -412,12 +412,16 @@ def uninstall(cfg):
                 "failed": cfg["status"] == "installing" and cfg.get("first", False)}
     if cfg.get("project"):
         retained["project"] = cfg["project"]
-        print("保留 Docker 项目数据卷", cfg["project"])
+        print("保留 Docker 项目标识和已有的数据卷", cfg["project"])
     if cfg.get("proxy") == "host-nginx":
         retained["proxy"] = "host-nginx"
-        print("保留 Nginx 片段。请从宿主机站点移除织界 include，检查配置后重载 Nginx。")
+        if cfg["status"] == "installed":
+            print("保留 Nginx 片段。请从宿主机站点移除织界 include，检查配置后重载 Nginx。")
     save(retained)
-    print("已停用并删除托管程序。保留证书、审核和注册数据，重新注册前请先核对原申请。")
+    if cfg["status"] == "installing":
+        print("已清理本次未完成的安装，保留已有数据。排除故障后可直接重新安装。")
+    else:
+        print("已停用并删除托管程序。保留证书、审核和注册数据，重新注册前请先核对原申请。")
 
 
 def nginx_snippets(role):
@@ -468,7 +472,8 @@ def deploy(cfg, email, arch, folder, build):
             if not nginx:
                 # The mounted file must also work under Docker user remapping.
                 write(APP / "Caddyfile", containers.caddyfile(host, email))
-            spec = containers.spec(APP, primary(cfg) if role == "center" else None, nginx, cfg.get("alias"))
+            spec = containers.spec(APP, primary(cfg) if role == "center" else None,
+                                   nginx, cfg.get("alias"), project=cfg["project"])
             spec["name"] = cfg["project"]
             write(APP / "compose.yaml", json.dumps(spec, indent=2) + "\n", 0o600)
             containers.Stack(APP, cfg).start()
@@ -709,6 +714,9 @@ def main():
         print("服务地址", endpoint(host, args.insecure))
         if args.nginx:
             print("Docker Compose 使用宿主机网络，仅监听 127.0.0.1:8765。不会占用 80、443 或改动宿主机 Nginx。")
+            print("使用本地最小镜像运行信令程序，安装时无需访问 Docker Hub。")
+            if role == "node":
+                print("如后续选择注册和心跳，需另备工具镜像或允许 Docker 拉取。")
             print(f"将生成 {ETC}/nginx-wss.conf 和 {ETC}/nginx-ws.conf，需自行配置站点与证书。")
             if args.alias:
                 print("官方副入口", args.alias)

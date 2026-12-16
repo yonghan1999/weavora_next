@@ -1,9 +1,11 @@
 """Private Compose project for the Linux installer. No Docker socket in containers."""
+import io
 import ipaddress
 import re
 import secrets
 import shutil
 import subprocess
+import tarfile
 
 # Caddy 2.11.9 Alpine multi-architecture index. Includes curl for the node helper.
 IMAGE = "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
@@ -25,6 +27,35 @@ def check_engine():
 def new_project():
     # Keep the same name on reinstall so down/up reuses only our named volumes.
     return "weavora-" + secrets.token_hex(8)
+
+
+def local_image(project):
+    if not re.fullmatch(r"weavora-[a-f0-9]{16}", project):
+        raise ValueError("Docker 项目标识无效")
+    return f"localhost/{project}:signal-v1"
+
+
+def ensure_local_image(project):
+    """Import a minimal rootfs for the bind-mounted static signal binary."""
+    tag = local_image(project)
+    found = subprocess.run([*DOCKER, "image", "inspect", tag], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    if found.returncode == 0:
+        return
+    # Docker initializes an empty named volume from its image directory,
+    # including ownership. Existing non-empty registry volumes are left alone.
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        state = tarfile.TarInfo("state")
+        state.type = tarfile.DIRTYPE
+        state.uid = state.gid = 65532
+        state.mode = 0o700
+        archive.addfile(state)
+        target = tarfile.TarInfo("weavora-signald")
+        target.mode = 0o755
+        archive.addfile(target)
+    subprocess.run([*DOCKER, "image", "import", "-", tag], input=data.getvalue(),
+                   stdout=subprocess.DEVNULL, check=True)
 
 
 def caddyfile(host, email):
@@ -101,7 +132,7 @@ def snippet(center, insecure):
     return "\n".join(lines) + "\n"
 
 
-def spec(app, public, nginx=False, alias=None):
+def spec(app, public, nginx=False, alias=None, *, project=None):
     """Render Compose as JSON (a YAML subset); never interpolate operator text as YAML."""
     base = {
         "image": IMAGE, "read_only": True, "cap_drop": ["ALL"],
@@ -116,11 +147,6 @@ def spec(app, public, nginx=False, alias=None):
                 "read_only": True, "bind": {"create_host_path": False}}
 
     services = {
-        "init": {
-            **base, "profiles": ["setup"], "network_mode": "none",
-            "entrypoint": ["sh", "-ec", "chmod 700 /state && chown 65532:65532 /state"],
-            "cap_add": ["CHOWN", "FOWNER"], "volumes": ["state:/state"],
-        },
         "signal": {
             **user, "restart": "unless-stopped", "network_mode": "host" if nginx else "service:caddy",
             "entrypoint": ["/weavora-signald"], "stop_signal": "SIGINT",
@@ -129,13 +155,22 @@ def spec(app, public, nginx=False, alias=None):
         },
     }
     volumes = {"state": {}}
-    if not nginx:
+    if nginx:
+        services["signal"].update(image=local_image(project), pull_policy="never")
+    else:
         services["caddy"] = {
             **base, "restart": "unless-stopped", "cap_add": ["NET_BIND_SERVICE"],
             "ports": ["80:80", "443:443"],
             "volumes": [mount("Caddyfile", "/etc/caddy/Caddyfile"), "certs:/data", "config:/config"],
         }
         volumes.update(certs={}, config={})
+    if not nginx or not public:
+        # On host Nginx a standalone node needs this only when it enrolls.
+        services["init"] = {
+            **base, "profiles": ["setup"], "network_mode": "none",
+            "entrypoint": ["sh", "-ec", "chmod 700 /state && chown 65532:65532 /state"],
+            "cap_add": ["CHOWN", "FOWNER"], "volumes": ["state:/state"],
+        }
     if public:
         services["signal"]["command"] += ["-registry", "/state", "-public", public]
         if alias:
@@ -177,13 +212,16 @@ class Stack:
 
     def start(self):
         self.run("config", "--quiet")
-        self.run("run", "--rm", "--no-deps", "-T", "init")
         if self.cfg.get("proxy") == "host-nginx":
+            ensure_local_image(self.cfg["project"])
             self.run("up", "-d", "signal")
         else:
+            self.run("run", "--rm", "--no-deps", "-T", "init")
             self.run("up", "-d", "caddy", "signal")
 
     def restart(self):
+        if self.cfg.get("proxy") == "host-nginx":
+            ensure_local_image(self.cfg["project"])
         self.run("up", "-d", "--no-deps", "--force-recreate", "signal")
         if self.cfg.get("registered"):
             self.start_heartbeat()
@@ -192,6 +230,8 @@ class Stack:
         self.run("up", "-d", "--no-deps", "--force-recreate", "heartbeat")
 
     def register(self, center, node):
+        if self.cfg.get("proxy") == "host-nginx":
+            self.run("run", "--rm", "--no-deps", "-T", "init")
         self.run("run", "--rm", "--no-deps", "-T", "enroll",
                  "ensure", center, node, "/state/registration")
         self.start_heartbeat()
@@ -200,8 +240,14 @@ class Stack:
         self.run("--profile", "*", "ps", "--all")
         if self.cfg.get("registered"):
             self.run("exec", "-T", "heartbeat", "test", "!", "-e", "/tmp/stopped")
-        self.run("exec", "-T", "signal", "curl", "-fsS", "--max-time", "3",
-                 "http://127.0.0.1:8765/healthz")
+        if self.cfg.get("proxy") == "host-nginx":
+            # manage.health checks the loopback HTTP endpoint from the host.
+            running = self.run("ps", "--status", "running", "-q", "signal", stdout=subprocess.PIPE)
+            if not running.stdout.strip():
+                raise RuntimeError("信令容器未运行，请查看 sudo weavora logs")
+        else:
+            self.run("exec", "-T", "signal", "curl", "-fsS", "--max-time", "3",
+                     "http://127.0.0.1:8765/healthz")
 
     def logs(self):
         self.run("--profile", "*", "logs", "--tail", "100", "--no-color")
