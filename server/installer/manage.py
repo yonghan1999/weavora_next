@@ -23,6 +23,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bundle
+import containers
 import tls
 
 OFFICIAL = "101.42.1.164"
@@ -158,8 +159,8 @@ def config():
     return cfg
 
 
-def check_ports():
-    for port in (80, 443, 8765):
+def check_ports(docker=False):
+    for port in ((80, 443) if docker else (80, 443, 8765)):
         for family, host in [(socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")]:
             try:
                 with socket.socket(family) as sock:
@@ -178,10 +179,12 @@ def health(cfg, attempts=1):
     host = cfg["host"]
     for n in range(attempts):
         try:
-            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)) as conn:
-                conn.request("GET", "/healthz")
-                if conn.getresponse().status != 204:
-                    raise ValueError("本机健康接口未返回 204")
+            # Compose keeps the Rust loopback port inside the proxy's namespace.
+            if not cfg.get("project"):
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)) as conn:
+                    conn.request("GET", "/healthz")
+                    if conn.getresponse().status != 204:
+                        raise ValueError("本机健康接口未返回 204")
             for path in ["/healthz"] + (["/v1/nodes"] if cfg["role"] == "center" else []):
                 with contextlib.closing(http.client.HTTPSConnection(host, 443, timeout=3)) as conn:
                     with socket.create_connection(("127.0.0.1", 443), timeout=3) as sock:
@@ -203,11 +206,13 @@ def health(cfg, attempts=1):
             time.sleep(1)
 
 
-def preflight(cfg, host, role):
+def preflight(cfg, host, role, docker=False):
     if cfg and cfg["status"] != "removed":
         raise RuntimeError("已安装或上次安装中断。请查看状态，使用 update 或先执行 uninstall。")
     if cfg and not cfg.get("failed") and (cfg["host"], cfg["role"]) != (host, role):
         raise RuntimeError("保留的数据属于其他角色或地址，请先检查并备份 /etc/weavora 和 /var/lib/weavora。")
+    if cfg and not cfg.get("failed") and bool(cfg.get("project")) != docker:
+        raise RuntimeError("保留的数据属于另一种安装方式，请使用原方式重装，避免丢失审核记录和证书。")
     paths = [APP, COMMAND, ETC / "Caddyfile", ETC / "tls"]
     for directory in [UNITS, Path("/run/systemd/system"), Path("/usr/lib/systemd/system"),
                       Path("/usr/local/lib/systemd/system"), Path("/lib/systemd/system")]:
@@ -220,6 +225,10 @@ def preflight(cfg, host, role):
     for path in paths:
         if os.path.lexists(path):
             raise RuntimeError(f"已有文件或服务 {path}，不会覆盖，请先核对。")
+    if docker:
+        containers.check_engine()
+        check_ports(docker=True)
+        return
     for user in ["weavora", "weavora-proxy"]:
         try:
             group = grp.getgrnam(user)
@@ -326,55 +335,76 @@ def activate(build):
 
 def uninstall(cfg):
     # The ACME account and registration state are intentionally left intact.
-    for name in SERVICES:
-        if (UNITS / name).is_file():
-            if name != "weavora-renew.service":
-                system("disable", "--now", name)
-            else:
-                system("stop", name)
-            (UNITS / name).unlink()
-    system("daemon-reload")
+    if cfg.get("project"):
+        containers.Stack(APP, cfg).down()
+    else:
+        for name in SERVICES:
+            if (UNITS / name).is_file():
+                if name != "weavora-renew.service":
+                    system("disable", "--now", name)
+                else:
+                    system("stop", name)
+                (UNITS / name).unlink()
+        system("daemon-reload")
     COMMAND.unlink(missing_ok=True)
     (ETC / "Caddyfile").unlink(missing_ok=True)
     for path in (ETC / "tls", APP):
         if path.exists():
             shutil.rmtree(path)
-    save({"status": "removed", "host": cfg["host"], "role": cfg["role"],
-          "failed": cfg["status"] == "installing" and cfg.get("first", False)})
-    print("已停用并删除托管程序。保留系统用户、证书、审核和注册数据，重新注册前请先核对原申请。")
+    retained = {"status": "removed", "host": cfg["host"], "role": cfg["role"],
+                "failed": cfg["status"] == "installing" and cfg.get("first", False)}
+    if cfg.get("project"):
+        retained["project"] = cfg["project"]
+        print("保留 Docker 项目数据卷", cfg["project"])
+    save(retained)
+    print("已停用并删除托管程序。保留证书、审核和注册数据，重新注册前请先核对原申请。")
 
 
-def install(host, role, email, arch, source):
+def install(host, role, email, arch, source, docker=False):
     with verified(arch, source) as (folder, build):
-        deploy(host, role, email, arch, folder, build)
+        deploy(host, role, email, arch, folder, build, docker)
 
 
-def deploy(host, role, email, arch, folder, build):
+def deploy(host, role, email, arch, folder, build, docker):
     prior = config()
     cfg = {"status": "installing", "host": host, "role": role,
            "first": not prior or prior.get("failed", False)}
+    if docker:
+        cfg["project"] = (prior or {}).get("project") or containers.new_project()
     ETC.mkdir(mode=0o755, exist_ok=True)
     ETC.chmod(0o755)
     save(cfg)
     try:
         APP.mkdir()
-        APP.chmod(0o755)
+        APP.chmod(0o700 if docker else 0o755)
         store(folder, build)
         activate(build)
-        prepare()
-        for name in ("tls.py", "bundle.py", "manage.py"):
+        for name in ("tls.py", "bundle.py", "manage.py", "containers.py"):
             write(APP / name, (HERE / name).read_text())
-        tls.install_tools(arch)
-        tls.provision(host, email)
-        units = tls.units()
-        units[SIGNAL] = unit(host, role)
-        if role == "node":
-            units[HEART] = unit(host, role, True)
-        for name, contents in units.items():
-            write(UNITS / name, contents)
-        system("daemon-reload")
-        system("enable", "--now", SIGNAL, PROXY, RENEW)
-        health(cfg, 12)
+        if docker:
+            print("Docker Compose 项目", cfg["project"])
+            # The parent is root-only. The mounted file must be readable
+            # by Caddy even when Docker remaps the container's root user.
+            write(APP / "Caddyfile", containers.caddyfile(host, email))
+            spec = containers.spec(APP, endpoint(host) if role == "center" else None)
+            spec["name"] = cfg["project"]
+            write(APP / "compose.yaml", json.dumps(spec, indent=2) + "\n", 0o600)
+            containers.Stack(APP, cfg).start()
+            print("等待 Caddy 获取证书并验证 HTTPS，首次签发可能需要几分钟。", flush=True)
+            health(cfg, 120)
+        else:
+            prepare()
+            tls.install_tools(arch)
+            tls.provision(host, email)
+            units = tls.units()
+            units[SIGNAL] = unit(host, role)
+            if role == "node":
+                units[HEART] = unit(host, role, True)
+            for name, contents in units.items():
+                write(UNITS / name, contents)
+            system("daemon-reload")
+            system("enable", "--now", SIGNAL, PROXY, RENEW)
+            health(cfg, 12)
         COMMAND.parent.mkdir(parents=True, exist_ok=True)
         write(COMMAND, f'#!/bin/sh\nexec /usr/bin/python3 -IB {APP}/manage.py "$@"\n', 0o755)
         cfg.pop("first")
@@ -382,6 +412,9 @@ def deploy(host, role, email, arch, folder, build):
         save(cfg)
     except (Exception, KeyboardInterrupt):
         print("安装未完成，正在清理本次托管的服务。", file=sys.stderr)
+        if docker and (APP / "compose.yaml").exists():
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                containers.Stack(APP, cfg).logs()
         uninstall(cfg)
         raise
     print(f"安装完成。信令地址 {endpoint(host)}，以后运行 sudo weavora 管理。")
@@ -395,6 +428,11 @@ def register(cfg):
     folder = STATE / "registration"
     center = "https://" + OFFICIAL
     node = endpoint(cfg["host"])
+    if cfg.get("project"):
+        containers.Stack(APP, cfg).register(center, node)
+        save(dict(cfg, registered=True))
+        print("已启用容器心跳。请向管理员提供申请 ID 和公开地址，不要发送凭据文件。")
+        return
     prefix = ("runuser", "-u", "weavora", "--")
     if os.path.lexists(folder):
         for name, expected in [("center", center), ("node", node)]:
@@ -418,6 +456,10 @@ def heartbeat_enabled(cfg):
 
 
 def restart(cfg):
+    if cfg.get("project"):
+        containers.Stack(APP, cfg).restart()
+        health(cfg, 12)
+        return
     system("restart", SIGNAL)
     health(cfg, 12)
     if heartbeat_enabled(cfg):
@@ -459,6 +501,11 @@ def status(cfg):
         print("备选版本", cfg["previous"])
     if (APP / "current").resolve(strict=True) != check_build(cfg["active"]):
         raise RuntimeError("当前程序与安装记录不一致，请检查 /opt/weavora/current")
+    if cfg.get("project"):
+        print("Docker Compose 项目", cfg["project"])
+        containers.Stack(APP, cfg).status()
+        health(cfg)
+        return
     required = [SIGNAL, PROXY, RENEW]
     if heartbeat_enabled(cfg):
         required.append(HEART)
@@ -475,8 +522,9 @@ def status(cfg):
 
 
 def options():
-    p = argparse.ArgumentParser(description="织界信令服务 · 无 Docker 部署和管理，省略命令进入菜单")
+    p = argparse.ArgumentParser(description="织界信令服务 · systemd 或 Docker Compose 部署和管理，省略命令进入菜单")
     p.add_argument("action", nargs="?", choices=list(ACTIONS))
+    p.add_argument("--docker", action="store_true", help="通过本机 Docker Compose 安装中心或普通节点")
     p.add_argument("--host", help="本机公网 IP 或域名，中心默认 " + OFFICIAL)
     p.add_argument("--email", help="Let's Encrypt 账户联系邮箱")
     p.add_argument("--bundle", type=Path, help="本地 Linux 附件 ZIP、带校验清单的目录或 tar.gz")
@@ -486,15 +534,21 @@ def options():
     if not args.action:
         for i, label in enumerate(ACTIONS.values(), 1):
             print(f"  {i}. {label}")
+        print("  9. 使用 Docker Compose 安装中心或普通节点")
         number = input("请选择操作 [0 退出] ").strip()
         if number in ("", "0"):
             sys.exit(0)
-        if number not in [str(i) for i in range(1, len(ACTIONS) + 1)]:
+        if number == "9":
+            args.docker = True
+            number = input("Docker 安装角色 [1 中心 / 2 普通节点] ").strip()
+            if number not in ("1", "2"):
+                p.error("Docker 角色选项无效")
+        elif number not in [str(i) for i in range(1, len(ACTIONS) + 1)]:
             p.error("菜单选项无效")
         args.action = list(ACTIONS)[int(number) - 1]
     installing = args.action.startswith("install-")
-    if not installing and (args.email or args.host):
-        p.error("--host 和 --email 仅用于安装")
+    if not installing and (args.email or args.host or args.docker):
+        p.error("--host、--email 和 --docker 仅用于安装，管理操作会自动识别部署方式")
     if args.bundle and not installing and args.action != "update":
         p.error("--bundle 仅用于安装或更新")
     return args
@@ -528,7 +582,10 @@ def main():
                     raise ValueError("请将附件解压到私有目录或用 --bundle 指定可信文件")
                 source = directory
         print(f"服务地址 {endpoint(host)}。使用专用主机，公网需放通 TCP 80、443，8765 仅供回环访问。")
-        print("将安装依赖和专用代理，申请可信证书并启用自动续期，创建 systemd 服务。")
+        if args.docker:
+            print("将使用本机 Docker Compose 启动信令和 Caddy，自动签发、续期，证书和数据保存在独立卷中。")
+        else:
+            print("将安装依赖和专用代理，申请可信证书并启用自动续期，创建 systemd 服务。")
         print("继续安装表示同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/")
     elif action == "register":
         print(f"将向中心 {OFFICIAL} 公开本节点地址、提交申请并启用持续心跳。")
@@ -546,10 +603,10 @@ def main():
         return
     if os.geteuid() != 0:
         raise RuntimeError("请使用 sudo 执行，或用 --dry-run 预览")
-    if not Path("/run/systemd/system").is_dir():
-        raise RuntimeError("需要运行 systemd 的 Linux 主机")
-    if installing and (not shutil.which("apt-get") or sys.version_info < (3, 10)):
-        raise RuntimeError("自动安装需要 apt 和 Python 3.10+，推荐 Debian 12/13 或 Ubuntu 22.04/24.04")
+    if installing and sys.version_info < (3, 10):
+        raise RuntimeError("自动安装需要 Python 3.10+")
+    if installing and not args.docker and not shutil.which("apt-get"):
+        raise RuntimeError("直接安装需要 apt，推荐 Debian 12/13 或 Ubuntu 22.04/24.04")
     if action not in ("status", "logs") and not args.yes:
         prompt = "确认执行并同意上述条款" if installing else "确认执行"
         if input(f"{prompt}？[y/N] ").strip().lower() not in ("y", "yes"):
@@ -562,16 +619,24 @@ def main():
         except BlockingIOError:
             raise RuntimeError("已有管理操作在进行") from None
         cfg = config()
+        docker = args.docker if installing else bool(cfg and cfg.get("project"))
+        if not docker and not Path("/run/systemd/system").is_dir():
+            raise RuntimeError("直接安装需要运行 systemd 的 Linux 主机，也可选择 Docker 部署")
         if installing:
-            preflight(cfg, host, role)
-            install(host, role, email, arch, source)
+            preflight(cfg, host, role, docker)
+            install(host, role, email, arch, source, docker)
             return
         if not cfg or cfg["status"] == "removed":
             raise RuntimeError("未安装由本脚本管理的服务")
+        if docker:
+            containers.check_engine()
         if action == "uninstall":
             uninstall(cfg)
         elif action == "logs":
-            run("journalctl", "--no-pager", "-n", "100", *[v for s in SERVICES for v in ("-u", s)])
+            if docker:
+                containers.Stack(APP, cfg).logs()
+            else:
+                run("journalctl", "--no-pager", "-n", "100", *[v for s in SERVICES for v in ("-u", s)])
         elif cfg["status"] != "installed":
             raise RuntimeError("安装中断，请先核对日志并运行卸载")
         elif cfg.get("pending"):
@@ -597,7 +662,7 @@ def main():
 
 if __name__ == "__main__":
     os.umask(0o077)
-    os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C.UTF-8")
+    os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin", LC_ALL="C.UTF-8")
     try:
         main()
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError, http.client.HTTPException) as error:

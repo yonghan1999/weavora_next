@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 const checksums = (dir, files) => files.map((file) => `${sha256(join(dir, file))}  ${file}\n`).join('')
-const modules = ['manage.py', 'bundle.py', 'tls.py']
+const modules = ['manage.py', 'bundle.py', 'tls.py', 'containers.py']
 const launcher = 'server/install.sh'
 const source = readFileSync(launcher, 'utf8')
 const missing = new Set(modules)

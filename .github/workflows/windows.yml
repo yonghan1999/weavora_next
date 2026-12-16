@@ -48,6 +48,8 @@ jobs:
           cmp release/server/install.sh "$RUNNER_TEMP/signal/install.sh"
           bash release/server/install.sh install-center --dry-run
           bash "$RUNNER_TEMP/signal/install.sh" install-node --host node.example.org --dry-run
+          bash release/server/install.sh install-center --docker --dry-run
+          bash "$RUNNER_TEMP/signal/install.sh" install-node --docker --host node.example.org --dry-run
           WEAVORA_DOMAIN=join.weavora.test docker compose -f server/compose.yaml config -q
           WEAVORA_DOMAIN=join.weavora.test docker compose -f "$RUNNER_TEMP/signal/compose.yaml" config -q
           go build -o "$RUNNER_TEMP/go-signald" ./cmd/signald
@@ -60,6 +62,10 @@ jobs:
           go -C server/bench run . -rounds 1 -settle 100ms "$RUNNER_TEMP/go-signald" "$RUNNER_TEMP/signal/weavora-signald" > "$RUNNER_TEMP/bench.csv"
           python3 server/bench/summary.py "$RUNNER_TEMP/bench.csv"
       - run: npx playwright install --with-deps chromium
+      - name: Exercise isolated Docker center and node with local HTTP
+        run: |
+          docker pull "$(python3 -B -c 'from server.installer.containers import IMAGE; print(IMAGE)')"
+          python3 -B server/check/docker_install.py "$RUNNER_TEMP/signal/weavora-signald"
       - name: Three-client WebRTC test with Rust signaling
         run: node server/check/client.mjs "$RUNNER_TEMP/signal/weavora-signald"
       - name: Browser suite using the packaged Rust service

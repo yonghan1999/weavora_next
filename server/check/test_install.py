@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,9 +61,9 @@ class InstallTest(unittest.TestCase):
             (self.src / name).write_bytes(content)
         (self.src / "SIGNAL-SHA256SUMS.txt").write_text("".join(sums))
 
-    def install(self, role="center"):
+    def install(self, role="center", docker=False):
         host = m.OFFICIAL if role == "center" else "node.example.org"
-        m.install(host, role, "ops@example.org", "amd64", self.src)
+        m.install(host, role, "ops@example.org", "amd64", self.src, docker)
         return m.config()
 
     def new_release(self):
@@ -119,6 +120,94 @@ class InstallTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "不匹配"):
             m.register(cfg)
         self.assertNotIn("test-token", self.output.getvalue())
+
+    def test_docker_menu_and_cli_preview_do_not_start_engine(self):
+        with patch.object(sys, "argv", ["install.sh", "--dry-run"]), patch(
+                "builtins.input", side_effect=["9", "1"]):
+            m.main()
+        self.assertIn("Docker Compose", self.output.getvalue())
+        self.assertIn(m.endpoint(m.OFFICIAL), self.output.getvalue())
+        with patch.object(sys, "argv", ["install.sh", "install-node", "--docker", "--dry-run",
+                                        "--host", "node.example.org"]):
+            m.main()
+        self.assertIn("wss://node.example.org/ws", self.output.getvalue())
+        self.prepare.assert_not_called()
+        self.service.assert_not_called()
+        self.assertFalse(m.APP.exists() or m.ETC.exists())
+
+    def test_docker_center_storage_and_certificates(self):
+        cfg = self.install(docker=True)
+        self.prepare.assert_not_called()
+        self.system.assert_not_called()
+        self.cert.assert_not_called()
+        self.assertFalse(any(m.UNITS.iterdir()))
+        self.assertEqual(m.APP.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((m.APP / "containers.py").is_file())
+        spec = json.loads((m.APP / "compose.yaml").read_text())
+        self.assertEqual(spec["name"], cfg["project"])
+        services = spec["services"]
+        self.assertEqual(set(services), {"init", "caddy", "signal"})
+        self.assertEqual(services["caddy"]["ports"], ["80:80", "443:443"])
+        self.assertNotIn("ports", services["signal"])
+        self.assertNotIn("docker.sock", json.dumps(spec))
+        self.assertEqual(services["signal"]["network_mode"], "service:caddy")
+        self.assertIn(m.endpoint(m.OFFICIAL), services["signal"]["command"])
+        caddy = (m.APP / "Caddyfile").read_text()
+        self.assertIn("default_sni " + m.OFFICIAL, caddy)
+        self.assertIn("profile shortlived", caddy)
+        self.assertIn("issuer acme https://acme-v02.api.letsencrypt.org/directory", caddy)
+        self.assertIn("https://[2606:4700:4700::1111]", m.containers.caddyfile(
+            "2606:4700:4700::1111", "ops@example.org"))
+        m.uninstall(cfg)
+        self.assertEqual(self.service.call_args.args[0][-1], "down")
+        self.assertFalse(m.APP.exists() or m.COMMAND.exists())
+        self.assertEqual(m.config()["project"], cfg["project"])
+        with self.assertRaisesRegex(RuntimeError, "另一种安装方式"):
+            m.preflight(m.config(), m.OFFICIAL, "center")
+        self.assertEqual(self.install(docker=True)["project"], cfg["project"])
+        for invocation in self.service.call_args_list:
+            argv = invocation.args[0]
+            self.assertIn(cfg["project"], argv)
+            self.assertNotIn("--volumes", argv)
+
+    def test_docker_opt_in_registration_and_updates(self):
+        cfg = self.install("node", docker=True)
+        spec = json.loads((m.APP / "compose.yaml").read_text())
+        self.assertNotIn("-registry", spec["services"]["signal"]["command"])
+        self.assertIn("state:/state:ro", spec["services"]["heartbeat"]["volumes"])
+        self.assertNotIn("profile shortlived", (m.APP / "Caddyfile").read_text())
+        self.assertFalse(any("heartbeat" in cmd.args[0] for cmd in self.service.call_args_list))
+        m.register(cfg)
+        self.assertTrue(m.config()["registered"])
+        self.assertIn("ensure", self.service.call_args_list[-2].args[0])
+        self.assertEqual(self.service.call_args.args[0][-1], "heartbeat")
+        self.service.reset_mock()
+        m.switch(m.config(), self.new_release())
+        self.assertEqual([cmd.args[0][-1] for cmd in self.service.call_args_list], ["signal", "heartbeat"])
+        m.status(m.config())
+        self.system.assert_not_called()
+
+    def test_docker_failed_update_restores_active_release(self):
+        cfg = self.install(docker=True)
+        self.service.reset_mock()
+        self.health.side_effect = [RuntimeError("bad proxy"), None]
+        with self.assertRaisesRegex(RuntimeError, "bad proxy"):
+            m.switch(cfg, self.new_release())
+        self.assertEqual(m.config(), cfg)
+        self.assertEqual((m.APP / "current").resolve().name, cfg["active"])
+        self.assertEqual([cmd.args[0][-1] for cmd in self.service.call_args_list], ["signal", "signal"])
+        self.system.assert_not_called()
+
+    def test_docker_failure_keeps_volume_identity(self):
+        self.health.side_effect = RuntimeError("no certificate")
+        with self.assertRaisesRegex(RuntimeError, "no certificate"):
+            self.install(docker=True)
+        cfg = m.config()
+        self.assertEqual(cfg["status"], "removed")
+        self.assertEqual(self.service.call_args.args[0][-1], "down")
+        self.assertEqual(self.service.call_args_list[-2].args[0][-4], "logs")
+        self.health.side_effect = None
+        self.assertEqual(self.install(docker=True)["project"], cfg["project"])
 
     def test_bad_package_never_installs(self):
         (self.src / "VERSION").write_text("9.9.9")

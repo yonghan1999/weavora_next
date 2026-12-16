@@ -27,13 +27,23 @@ check_urls() {
 }
 
 case "${1-}" in
-    apply)
+    apply|ensure)
         [ "$#" -eq 4 ] || usage
         center=$2
         node=$3
         dir=$4
         case "$dir" in /*) ;; *) usage ;; esac
         check_urls
+        if [ "$1" = ensure ] && [ -d "$dir" ]; then
+            [ "$(stat -c '%a' "$dir")" = 700 ] && [ "$(stat -c '%a' "$dir/header")" = 600 ] &&
+                [ -s "$dir/header" ] && [ "$(cat "$dir/center")" = "$center" ] &&
+                [ "$(cat "$dir/node")" = "$node" ] || fail "Check saved registration and permissions"
+            id=$(cat "$dir/id")
+            case "$id" in *[!0-9a-f]*) fail "Invalid registration ID" ;; esac
+            [ "${#id}" -eq 16 ] || fail "Invalid registration ID"
+            echo "Reusing registration: $id"
+            exit 0
+        fi
         mkdir -m 700 "$dir" || fail "Choose a new private directory"
         trap 'rm -f "$dir/reply"; rmdir "$dir" 2>/dev/null || :' EXIT
         status=$(request --max-filesize 1024 -o "$dir/reply" -w '%{http_code}' \

@@ -14,14 +14,14 @@
 
 ## 一键部署
 
-在专用 Debian 或 Ubuntu 服务器上，放通 TCP 80 和 443，解压可信的 Linux 构建附件后进入该目录。校验通过后运行安装器，无需 Docker。
+在专用 Linux 服务器上放通 TCP 80 和 443，解压可信的 Linux 构建附件后进入该目录。校验通过后运行安装器。
 
 ```sh
 sha256sum -c SHA256SUMS.txt
 sudo bash install.sh
 ```
 
-选 `1` 部署中心或 `2` 部署普通节点，按提示填写地址和证书邮箱。安装后使用 `sudo weavora` 管理。普通节点需要加入公共目录时再选 `3`。安装器使用独立的代理、证书和 systemd 服务。详见[一键部署、更新和回滚](INSTALL.md)。已使用安装器的主机无需执行下方手工安装步骤。
+有 Docker Engine 和 Compose v2 时，选 `9`，再选 `1` 部署中心或 `2` 部署普通节点。也可以直接选 `1` 或 `2` 使用 systemd。按提示填写地址和证书邮箱。安装后使用 `sudo weavora` 管理。普通节点需要加入公共目录时再选 `3`。Docker 模式由 Caddy 容器管理证书，直接安装使用 Certbot 和 systemd。详见[一键部署、更新和回滚](INSTALL.md)。已使用安装器的主机无需执行下方手工安装步骤。
 
 ## 估算内存
 
@@ -89,6 +89,8 @@ openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164
 从外网检查 204、证书和目录中官方节点的地址。用两个客户端实测自动建房和九位号审批，逐项确认 `/ws` 与 `/numbers` 都能升级 WebSocket。访问日志和错误报告不要包含注册令牌、邀请凭据或完整信令。续期或重载失败时，检查 `journalctl -u caddy -u weavora-center` 和 Certbot 日志。修复后重跑上面的 `sudo env RENEWED_LINEAGE=…` 命令并复查在线证书。证书失效期间使用可信的备用信令或 WV1 手动交换，不要绕过证书校验或改用公网明文 WS。
 
 ## 使用 Docker Compose
+
+一键部署支持公网 IP、域名、中心和普通节点，详见[安装器的 Docker 选项](INSTALL.md#docker-安装)。下方是手工部署域名普通节点的独立示例。
 
 适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 

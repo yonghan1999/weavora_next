@@ -16,7 +16,8 @@ Expand-Archive -Path release/*-Source.zip -DestinationPath "$env:RUNNER_TEMP/sou
 foreach ($file in @(
     'main.go', 'server/Cargo.lock', 'server/src/main.rs', 'server/public/index.html',
     'server/compose.yaml', 'scripts/package-server.mjs', 'server/INSTALL.md', 'server/install.sh',
-    'server/installer/manage.py', 'server/installer/bundle.py', 'server/installer/tls.py'
+    'server/installer/manage.py', 'server/installer/bundle.py',
+    'server/installer/tls.py', 'server/installer/containers.py'
 )) {
     if (!(Test-Path "$env:RUNNER_TEMP/source/$file")) { throw "Missing source file: $file" }
 }

@@ -2,7 +2,8 @@
 
 ## 1.2.1 · 信令服务一键部署（Alpha）
 
-- Linux 附件新增 `install.sh`。支持 AMD64 和 ARM64，在 Debian、Ubuntu 上可直接用公网 IP 或域名部署中心或普通节点，自动配置 Caddy、可信证书、定时续期和 systemd。无需 Docker。
+- Linux 附件新增 `install.sh`。支持 AMD64 和 ARM64，在 Debian、Ubuntu 上可直接用公网 IP 或域名部署中心或普通节点，自动配置 Caddy、可信证书、定时续期和 systemd。
+- 新增菜单第 9 项和 `--docker`，可以通过 Docker Compose 部署中心或普通节点。Caddy 容器管理证书，卸载后保留数据卷。
 - 普通节点可以选择向中心注册，获批后进入公共目录。安装后用 `sudo weavora` 查看状态、日志、更新或回滚。卸载保留审核记录、注册凭据和原证书。
 
 - 联机双方需要使用同一构建。更新后请重建房间，重新发送邀请。签名协商会检查邀请用途、跨网或本地模式、连接通道和重试轮次。

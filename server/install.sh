@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux builds embed all three Python modules. Refresh source digests with
+# Linux builds embed the Python installer modules. Refresh source digests with
 # node scripts/package-server.mjs --refresh-installer after changing a module.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -37,9 +37,10 @@ local = pathlib.Path(sys.argv[2])
 if not local.is_dir() and '--dry-run' in sys.argv[3:]:
     sys.exit('离线预览需完整源码或 Linux 附件中的独立安装脚本。')
 for name, digest in {
-    'manage.py': '9ea985dc2549f0f0560970d3c217d776ec94d1703b405da64a3155a088a31d27',
+    'manage.py': '2e3c0095f620ebc0e16064064ebc80d2c54c2995ba2c93124666f61d4abab046',
     'bundle.py': '08734db9ff584c995418d006cec0ee668c749022b2fc377987167d21cab244c5',
     'tls.py': 'a2b00c5a148f310cb30b0ba8e7280baad96506a7676a71bb11105e67d1e9a169',
+    'containers.py': 'fa54e8f63b74d9134fdf4621ac34e9b831c4b95d86f2bc9061b23dc1d316e82e',
 }.items():
     try:
         with ((local / name).open('rb') if local.is_dir()

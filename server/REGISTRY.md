@@ -4,7 +4,7 @@
 
 ## 启动一个中心
 
-按[部署指南](README.md)配置 HTTPS/WSS 代理。中心进程也提供普通信令，所以只部署这一个节点就可以工作。使用[一键部署](INSTALL.md)时选 `1`，管理命令中的 `weavora-signald` 使用完整路径 `/opt/weavora/current/weavora-signald`。手工部署可用随包的 `weavora-center.service`。如手动启动，先为专用服务用户准备权限为 0700 的私有持久目录，再以该用户执行以下命令。
+按[部署指南](README.md)配置 HTTPS/WSS 代理。中心进程也提供普通信令，所以只部署这一个节点就可以工作。使用[一键部署](INSTALL.md)时直接安装选 `1`，管理命令中的 `weavora-signald` 使用完整路径 `/opt/weavora/current/weavora-signald`。Docker 安装选 `9 → 1`，审核时用 `sudo docker compose -f /opt/weavora/compose.yaml exec -T signal /weavora-signald -registry /state list`，按下文将 `list` 换成具体命令。手工部署可用随包的 `weavora-center.service`。如手动启动，先为专用服务用户准备权限为 0700 的私有持久目录，再以该用户执行以下命令。
 
 ```sh
 weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 \
@@ -15,7 +15,7 @@ weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 \
 
 ## 第三方运营者申请
 
-使用[一键部署](INSTALL.md)时选 `2` 安装普通节点，从外网验证通过后运行 `sudo weavora register`。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。凭据保存在 `/var/lib/weavora/registration`，请勿重复手工申请。
+使用[一键部署](INSTALL.md)时选 `2` 直接安装普通节点，或用 `9 → 2` 通过 Docker 安装普通节点，从外网验证通过后运行 `sudo weavora register`。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。直接安装的凭据保存在 `/var/lib/weavora/registration`，Docker 安装保存在项目的 `_state` 命名卷中，请勿重复手工申请。
 
 1. 在自己的服务器按[部署指南](README.md)运行普通的 Rust 服务及 TLS 代理。无需开启注册中心。确认 `https://node.example.org/healthz` 返回 HTTP 204，可信证书有效，`wss://node.example.org/ws` 可从公网使用。
 2. 使用 Linux、POSIX shell、GNU stat、sed 和 curl 7.55 或以上版本执行下列命令。替换示例域名，准备仅运营者可写的父目录，最后一级目录须尚不存在。脚本会创建私有目录，保存节点地址和心跳凭据。不要提交此目录、复制凭据到命令行或把它放入网站根目录。
