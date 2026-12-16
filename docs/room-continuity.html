@@ -1,0 +1,1055 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+  />
+  <title>织界 · 四人房间演练</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1018;
+      --panel: #171a27;
+      --line: #303448;
+      --muted: #a4aec5;
+      --fg: #f2f4ff;
+      --mint: #63e9ce;
+      --lav: #b2a9ff;
+      --gold: #ffcb82;
+      font:
+        15px/1.62 'Segoe UI',
+        'Microsoft YaHei',
+        'Noto Sans CJK SC',
+        sans-serif;
+      color: var(--fg);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at 75% 0%, #201c39 0, transparent 54%), var(--bg);
+      min-height: 100vh;
+    }
+    main {
+      max-width: 1160px;
+      margin: auto;
+      padding: 0 28px 24px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    button,
+    input {
+      font: inherit;
+      cursor: pointer;
+    }
+    button {
+      background: transparent;
+      color: inherit;
+      border: 0;
+      border-radius: 9px;
+      transition:
+        background 0.15s,
+        color 0.15s;
+    }
+    button:hover:not(:disabled) {
+      background: #30364b;
+    }
+    :focus-visible {
+      outline: 3px solid #8cd5ff;
+      outline-offset: 3px;
+    }
+    header,
+    .brand,
+    .title,
+    .boardHead,
+    .actions,
+    .legend,
+    .routeInfo,
+    .foot,
+    .progress,
+    .options {
+      display: flex;
+      align-items: center;
+    }
+    header,
+    .title,
+    .boardHead,
+    .foot,
+    .routeInfo,
+    .options {
+      justify-content: space-between;
+    }
+    header {
+      height: 76px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 750;
+      gap: 10px;
+      letter-spacing: 1px;
+    }
+    .brand small {
+      font-size: 13px;
+      letter-spacing: 0;
+      border-left: 1px solid #50546b;
+      padding-left: 15px;
+      margin-left: 4px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .mode {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .mode:before,
+    .online:before {
+      content: '';
+      display: inline-block;
+      background: var(--lav);
+      width: 7px;
+      height: 7px;
+      border-radius: 100%;
+      margin-right: 8px;
+      vertical-align: 2px;
+    }
+    .online:before {
+      background: var(--mint);
+    }
+    .title {
+      margin: 25px 0 21px;
+      gap: 24px;
+    }
+    h1 {
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.4;
+      letter-spacing: 0.3px;
+    }
+    .title p {
+      color: var(--muted);
+      margin-top: 5px;
+      font-size: 14px;
+    }
+    .switch {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .switch input {
+      margin: 0;
+      appearance: none;
+      width: 41px;
+      height: 24px;
+      padding: 3px;
+      border-radius: 20px;
+      flex: none;
+      background: #484e64;
+    }
+    .switch input:before {
+      display: block;
+      content: '';
+      background: white;
+      border-radius: 100%;
+      width: 18px;
+      height: 18px;
+      transition: transform 0.17s;
+    }
+    .switch input:checked {
+      background: #7966ee;
+    }
+    .switch input:checked:before {
+      transform: translateX(17px);
+    }
+    .switch span {
+      display: flex;
+      flex-direction: column;
+    }
+    .switch small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    nav {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 6px;
+      margin-bottom: 17px;
+      background: #161824;
+      border: 1px solid var(--line);
+      padding: 5px;
+      border-radius: 14px;
+    }
+    nav button {
+      padding: 11px 4px;
+      font-size: 14px;
+      color: #b2bad0;
+    }
+    nav button[aria-pressed='true'],
+    nav button[aria-pressed='true']:hover {
+      color: white;
+      background: #403766;
+      box-shadow: inset 0 0 0 1px #7161b9;
+      font-weight: 650;
+    }
+    nav i {
+      font:
+        12px ui-monospace,
+        monospace;
+      letter-spacing: 1px;
+      margin-right: 8px;
+      color: var(--muted);
+    }
+    nav [aria-pressed='true'] i {
+      color: #d1caff;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.48fr) minmax(360px, 1fr);
+      gap: 17px;
+    }
+    .board,
+    .steps {
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: var(--panel);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .boardHead {
+      padding: 17px 22px;
+      background: #1a1e2d;
+      gap: 12px;
+    }
+    .boardHead h2 {
+      font-size: 16px;
+    }
+    .online {
+      color: var(--mint);
+      font-size: 13px;
+    }
+    #diagram {
+      background-color: #131725;
+      background-image: radial-gradient(#2c3349 0.85px, transparent 0.9px);
+      background-size: 16px 16px;
+      display: flex;
+      align-items: center;
+      flex: auto;
+      min-height: 285px;
+      padding: 6px;
+    }
+    svg#mesh {
+      display: block;
+      width: 100%;
+      max-height: 368px;
+    }
+    .legend {
+      justify-content: center;
+      gap: 24px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 9px 0;
+      background: #131725;
+    }
+    .legend span:before {
+      content: '';
+      display: inline-block;
+      width: 20px;
+      height: 0;
+      border-top: 2px solid #666d89;
+      margin-right: 7px;
+      vertical-align: 4px;
+    }
+    .legend span:nth-child(1):before {
+      border-color: var(--mint);
+      border-width: 3px;
+    }
+    .legend span:nth-child(3):before {
+      border-color: #dfaa6a;
+      border-top-style: dashed;
+    }
+    .routeInfo {
+      line-height: 1.5;
+      padding: 16px 22px;
+      gap: 12px;
+      border-top: 1px solid var(--line);
+    }
+    .routeInfo strong {
+      font-size: 15px;
+      color: var(--mint);
+    }
+    .routeInfo small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .steps {
+      padding: 22px 24px;
+    }
+    .progress {
+      gap: 11px;
+      color: var(--lav);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    #time {
+      font:
+        600 14px ui-monospace,
+        monospace;
+      color: #c3baff;
+      background: #302a51;
+      padding: 6px 10px;
+      letter-spacing: 0.6px;
+      border-radius: 6px;
+    }
+    #timeline {
+      display: flex;
+      gap: 6px;
+      flex: 1;
+    }
+    #timeline button {
+      flex: 1;
+      height: 25px;
+      display: flex;
+      align-items: center;
+      padding: 0;
+    }
+    #timeline span {
+      background: #393c54;
+      flex: 1;
+      height: 5px;
+      border-radius: 4px;
+    }
+    #timeline button.past span {
+      background: #7567c3;
+    }
+    #timeline button[aria-current='step'] span {
+      background: var(--lav);
+    }
+    h3 {
+      font-size: 22px;
+      line-height: 1.46;
+      margin: 20px 0 8px;
+    }
+    #story {
+      color: #bbc4da;
+      font-size: 14px;
+      min-height: 73px;
+    }
+    dl {
+      margin: 18px 0;
+      display: grid;
+      gap: 0;
+      border-top: 1px solid var(--line);
+      padding-top: 7px;
+    }
+    dl div {
+      display: flex;
+      justify-content: space-between;
+      gap: 15px;
+      font-size: 14px;
+      padding: 6px 0;
+    }
+    dt {
+      color: var(--muted);
+    }
+    dd {
+      margin: 0;
+      text-align: right;
+      font-weight: 600;
+    }
+    .note {
+      background: #242238;
+      color: #d3cefa;
+      padding: 12px 15px;
+      border-radius: 10px;
+      font-size: 13px;
+      border-left: 3px solid #9687fa;
+      margin: auto 0 20px;
+      min-height: 65px;
+      display: flex;
+      align-items: center;
+    }
+    .actions {
+      gap: 10px;
+    }
+    .actions button {
+      padding: 11px 12px;
+      white-space: nowrap;
+      font-size: 14px;
+    }
+    #prev {
+      border: 1px solid #41455b;
+      flex: 1;
+    }
+    #prev:disabled {
+      cursor: default;
+      opacity: 0.4;
+    }
+    #next {
+      flex: 2;
+      background: #7864ed;
+      font-weight: bold;
+      color: white;
+    }
+    #next:hover {
+      background: #8a79f9;
+    }
+    .foot {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+      padding-top: 15px;
+      gap: 14px;
+    }
+    .foot strong {
+      color: #c9cde2;
+    }
+    .foot button {
+      white-space: nowrap;
+      border: 1px solid var(--line);
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+    .warn {
+      color: var(--gold) !important;
+    }
+    .ok {
+      color: var(--mint);
+    }
+    @media (max-width: 920px) {
+      main {
+        padding: 0 17px 20px;
+      }
+      nav i {
+        display: none;
+      }
+      .grid {
+        gap: 12px;
+        grid-template-columns: minmax(0, 1.18fr) minmax(335px, 1fr);
+      }
+      .steps {
+        padding: 17px;
+      }
+      .title {
+        flex-wrap: wrap;
+        gap: 14px;
+      }
+      .legend {
+        gap: 12px;
+      }
+      .routeInfo {
+        padding: 15px;
+      }
+      .switch span {
+        font-size: 13px;
+      }
+    }
+    @media (max-width: 760px) {
+      nav {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      nav button {
+        padding: 9px 3px;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      header {
+        height: 58px;
+      }
+      .brand {
+        font-size: 16px;
+        gap: 6px;
+      }
+      .brand small {
+        font-size: 12px;
+        margin-left: 1px;
+        padding-left: 9px;
+      }
+      .title {
+        margin: 17px 0;
+      }
+      .title p {
+        font-size: 13px;
+      }
+      .switch span {
+        display: block;
+      }
+      .switch small {
+        display: block;
+      }
+      .legend {
+        gap: 11px;
+        flex-wrap: wrap;
+        padding-top: 0;
+      }
+      .legend span:before {
+        width: 14px;
+      }
+      #diagram {
+        min-height: 0;
+      }
+      #mesh {
+        max-height: 295px;
+      }
+      .boardHead {
+        padding: 12px 16px;
+      }
+      .routeInfo {
+        padding: 11px 16px;
+      }
+      .foot {
+        flex-wrap: wrap-reverse;
+      }
+      .mode {
+        font-size: 11px;
+      }
+      .mode:before {
+        display: none;
+      }
+      #story {
+        min-height: auto;
+      }
+      h3 {
+        font-size: 20px;
+        margin-top: 12px;
+      }
+      dl {
+        margin: 12px 0;
+      }
+      .note {
+        min-height: 0;
+      }
+      .steps {
+        gap: 0;
+      }
+      #diagram {
+        padding: 3px;
+      }
+      main {
+        padding: 0 11px 18px;
+      }
+    }
+    @media (max-width: 370px) {
+      .brand small {
+        display: none;
+      }
+      .routeInfo {
+        flex-wrap: wrap;
+        gap: 2px;
+      }
+      .legend {
+        font-size: 11px;
+      }
+      nav button {
+        font-size: 12px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <div class="brand">
+        <svg
+          width="33"
+          height="33"
+          style="display: block"
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 64 64"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id="a" x2=".8" y2="1">
+              <stop stop-color="#8dfffc" />
+              <stop offset="1" stop-color="#4cb6ff" />
+            </linearGradient>
+            <linearGradient id="b" x1=".15" y1=".25" x2=".93" y2=".62">
+              <stop stop-color="#586bff" />
+              <stop offset="1" stop-color="#bb96ff" />
+            </linearGradient>
+          </defs>
+          <g stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 19l12 29c1 2 3 2 4 0l13-32" stroke="url(#a)" />
+            <path d="M32 27l10 21c1 2 3 2 4 0l12-29" stroke="url(#b)" />
+            <path d="M26 39l10-23" stroke="url(#a)" />
+          </g>
+        </svg>
+        织界 <small>四人房间演练</small>
+      </div>
+      <span class="mode">方案草案 · 离线模拟</span>
+    </header>
+    <div class="title">
+      <div>
+        <h1>房主掉线后，队伍还在</h1>
+        <p>从 B 的视角，看队友还能不能联机、谁能邀请新人。选择场景，逐步查看变化。</p>
+      </div>
+      <label class="switch"
+        ><input type="checkbox" id="allow" checked role="switch" /><span
+          >A 已提前授权 B 接待新人<small>切换开关可对比两种结果，实际建议默认关闭</small></span
+        ></label
+      >
+    </div>
+    <nav aria-label="选择故障场景" id="scenes"></nav>
+    <div class="grid">
+      <section class="board" aria-label="队友之间的连接">
+        <div class="boardHead">
+          <h2>四人小队 · 上限 6 人</h2>
+          <span id="count" class="online"></span>
+        </div>
+        <div id="diagram"><svg id="mesh" role="img" viewBox="0 0 640 390"></svg></div>
+        <div class="legend"><span>B 与 C 的线路</span><span>其他直连</span><span>暂时不通</span></div>
+        <div class="routeInfo"><strong id="path"></strong><small>你的游戏地址始终为 10.20.30.2</small></div>
+      </section>
+      <section class="steps" aria-label="本步结果">
+        <div class="progress">
+          <span id="time"></span>
+          <div id="timeline" aria-label="演练步骤"></div>
+          <span id="index"></span>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <h3 id="incident"></h3>
+          <p id="story"></p>
+          <dl>
+            <div>
+              <dt>我的房间</dt>
+              <dd class="ok">保留会话与记录</dd>
+            </div>
+            <div>
+              <dt>房间服务</dt>
+              <dd id="witness"></dd>
+            </div>
+            <div>
+              <dt>谁能邀请</dt>
+              <dd id="invite"></dd>
+            </div>
+            <div>
+              <dt>谁能移除成员</dt>
+              <dd id="kick"></dd>
+            </div>
+          </dl>
+          <p class="note" id="note"></p>
+        </div>
+        <div class="actions"><button id="prev">上一步</button><button id="next"></button></div>
+      </section>
+    </div>
+    <div class="foot">
+      <p>
+        <strong>演练假设</strong>　20 秒从上次续期算起，已授权的 B
+        在收到请求后立即确认。演示时间经过压缩，实际恢复速度取决于网络。<br />织界不会迁移游戏进程。若游戏开在
+        A 的电脑上，A 关机后还需游戏本身支持迁移。
+      </p>
+      <button id="reset">重新演练</button>
+    </div>
+  </main>
+  <script>
+    // Each step supplies a physical topology, never a grant of permissions.
+    // The example only authorizes B as a backup, with immediate acknowledgement.
+    const $ = (id) => document.getElementById(id)
+    const steps = (title, frames) => ({ title, frames })
+    const frame = (t, links, headline, body, options = {}) => ({
+      t,
+      links: links ? links.split(' ') : [],
+      headline,
+      body,
+      ...options,
+    })
+    const away = { present: 'BCD' }
+    const cases = [
+      steps('房主掉线', [
+        frame(
+          0,
+          'BD CD',
+          'A 的电脑突然关机',
+          '此前 B 和 C 一直通过 D 联机。A 一离线，大家只断开与 A 的连接。D 继续中转，不用重开语音或重新填游戏地址。',
+          away,
+        ),
+        frame(
+          8,
+          'BD CD',
+          '先给 A 重连的机会',
+          'A 的连接尚未恢复。B 和 C 的游戏数据仍经 D 传输，D 不会因此获得任何管理权限。',
+          away,
+        ),
+        frame(
+          20,
+          'BD CD',
+          '检查谁能接待新人',
+          '房间服务核对 A 上次续期的时间和 B 的授权。即使没有人能邀请，大家也留在房里。',
+          away,
+        ),
+        frame(
+          28,
+          'BC BD CD',
+          'B 和 C 恢复直连',
+          '后台重试成功，B 和 C 切回直连，D 停止为这两人转发。邀请权限不随线路变化。',
+          away,
+        ),
+        frame(
+          45,
+          'AB AC AD BC BD CD',
+          'A 回来，先作为队友加入',
+          'A 在保留期内证明身份并同步最新名单。服务拒绝 A 上个任期的指令，A 不会自动接管房间。',
+          { returned: true },
+        ),
+        frame(
+          48,
+          'AB AC AD BC BD CD',
+          'A 主动恢复管理',
+          '服务确认 A 仍保有正式管理资格，提交新的任期。旧邀请和待批申请失效，其他人的连接保持不变。',
+          { restored: true },
+        ),
+      ]),
+      steps('网络分区', [
+        frame(
+          0,
+          'AD BC',
+          '队伍分成了两组',
+          'A 和 D 彼此能说话，B 和 C 也能继续联机。四人仍能访问同一个房间服务。单凭 B 看不到 A，不能断定 A 离线。',
+          { normal: true },
+        ),
+        frame(
+          5,
+          'AD BC',
+          '只有 B 和 C 能联系服务',
+          'A 和 D 失去与房间服务的联系，仍保留彼此的直接连接。房间服务暂不接受 A 的管理操作。',
+          { split: true },
+        ),
+        frame(
+          20,
+          'AD BC',
+          '两组不能各选一个房主',
+          '房间服务停止承认 A 的旧权限。只有能联系服务的这一组才有机会取得接待权限。另一组仍可继续在组内联机。',
+          { split: true },
+        ),
+        frame(
+          35,
+          'AB AC AD BC BD CD',
+          '网络恢复，旧操作被拒绝',
+          'A 延迟送达的移除请求仍带着旧任期，不能生效。每一方先同步名单，再恢复跨组连接。',
+          { returned: true },
+        ),
+      ]),
+      steps('服务中断', [
+        frame(
+          0,
+          'BD CD',
+          'A 和房间服务同时失联',
+          'B 和 C 通过 D 继续聊天、通话和联机。没人可以趁此把陌生人加入房间。',
+          { ...away, down: true },
+        ),
+        frame(
+          25,
+          'BD CD',
+          '超过 20 秒仍不换人',
+          '本地计时结束不等于获得授权。房间服务尚未恢复，谁都不能批准新人。即使 B 预先获准，也必须等待确认。',
+          { ...away, down: true },
+        ),
+        frame(
+          40,
+          'BD CD',
+          '服务恢复，重新核实资格',
+          '服务保留了原房间的记录。B、C、D 重新证明身份后，服务核对上次管理授权，原有聊天与语音线路不重建。',
+          away,
+        ),
+      ]),
+      steps('唯一中转离开', [
+        frame(
+          0,
+          'AB AC',
+          '两人只能经 A 中转',
+          'D 已离线，B 和 C 尚不能直连。A 目前既是管理者，又恰好是唯一的中转人。',
+          { normal: true, present: 'ABC' },
+        ),
+        frame(
+          1,
+          '',
+          'A 掉线，联机暂时中断',
+          'B 和 C 还在房里，仍有本机聊天记录，但两人之间已经没有通路。房间服务能帮忙交换加密的连接信息。',
+          { present: 'BC' },
+        ),
+        frame(
+          20,
+          '',
+          '能接待新人也不一定能联机',
+          '这次重新打洞失败，没有其他队友可以中转。即使 B 有权邀请，也无法让被网络拦截的游戏数据自动通过。',
+          { present: 'BC' },
+        ),
+        frame(
+          35,
+          'BD CD',
+          'D 回来，恢复中转',
+          'D 是之前已获准的队友，在位置保留期内重新验证身份。D 与双方建立直接连接，B 和 C 可以借助 D 继续玩。',
+          away,
+        ),
+        frame(
+          50,
+          'BC BD CD',
+          '线路改善，切回直连',
+          'B 与 C 的新直连验证成功，随后释放 D 的转发资源。接待人与转发人可以是不同的玩家。',
+          away,
+        ),
+      ]),
+      steps('只剩一人', [
+        frame(
+          0,
+          '',
+          '房间里只剩下你',
+          'A、C、D 都突然离线。你可以继续查看本机聊天记录，游戏地址也保留。现在没有人能收到你的新消息。',
+          { present: 'B' },
+        ),
+        frame(
+          20,
+          '',
+          '只剩一人也不用退房',
+          '是否有权邀请新人取决于事先授权。你可以等老队友回来，也可以自行离开。',
+          { present: 'B' },
+        ),
+        frame(
+          90,
+          'BC',
+          'C 找回原来的位置',
+          'C 用原设备在保留期内证明身份，房间服务核实 C 没有被移除。你和 C 重新直连，无需 A 重新审批。',
+          { present: 'BC' },
+        ),
+      ]),
+      steps('正常交接', [
+        frame(
+          0,
+          'AB AC AD BD CD',
+          'A 准备主动离开',
+          'A 确认将完整管理权限交给 B。D 仍负责转发，A 不需要把中转工作一同交给 B。',
+          { normal: true, planned: true },
+        ),
+        frame(
+          1,
+          'BD CD',
+          'B 正式接任管理',
+          '服务已确认 A 的交接和 B 的接受，旧邀请立即失效。B 可重新发布邀请，也能移除成员。无需等待 20 秒。',
+          { ...away, planned: true, transferred: true },
+        ),
+        frame(
+          30,
+          'AB AC AD BD CD',
+          'A 使用新邀请重新加入',
+          'A 已经主动离开过，失去了原来的管理资格。这次由 B 批准，只作为普通队友加入。',
+          { planned: true, transferred: true },
+        ),
+      ]),
+    ]
+    function evaluate(f, allow) {
+      const people = f.present || 'ABCD'
+      const link = (a, b) => f.links.includes([a, b].sort().join(''))
+      const via = ['D', 'A'].find((x) => link('B', x) && link('C', x))
+      const route = link('B', 'C') ? 'BC' : via ? 'B' + via + 'C' : ''
+      const path =
+        route === 'BC'
+          ? 'B 与 C 直接连接'
+          : route
+            ? 'B 与 C 通过 ' + via + ' 中转'
+            : people.includes('C')
+              ? 'B 与 C 暂时无法互通'
+              : 'C 离线，等待队友回来'
+      const full = f.down ? '' : f.transferred ? 'B' : f.normal || f.restored ? 'A' : ''
+      const reception = !full && !f.down && f.t >= 20 && allow && people.includes('B')
+      const invite = full ? full + ' · 正式管理' : reception ? 'B · 临时接待' : '暂时无人'
+      const kick = full || '暂时无人'
+      const help = f.down
+        ? '服务失联时暂停授权。当前可用的队友线路不依赖房间服务。'
+        : f.transferred
+          ? '正式交接需要明确授权。旧房主不能凭以前的身份恢复管理。'
+          : f.planned
+            ? '上方开关只控制意外掉线后的接待权限，不影响双方明确确认的交接。'
+            : f.restored
+              ? '原管理者主动恢复权限后，临时接待自动结束。'
+              : f.normal
+                ? '现在 A 仍可正常续期。P2P 线路出现问题不会改变管理人。'
+                : f.t < 20
+                  ? '还需等待 ' +
+                    (20 - f.t) +
+                    ' 秒才会检查候选人。' +
+                    (allow ? 'B 已获预先授权，仍需服务确认。' : 'A 没有预先授权任何队友。')
+                  : reception
+                    ? 'B 已获授权，只能接待新人。若要比较无人接待的情况，请关闭上方开关。'
+                    : 'A 没有预先授权 B。老队友仍可凭原身份回来，邀请新人暂时不可用。'
+      return { people, route, path, full, reception, invite, kick, help }
+    }
+    const xy = { A: [320, 62], B: [95, 195], C: [545, 195], D: [320, 328] }
+    function draw(f, s) {
+      const paths = [],
+        nodes = []
+      const alive = (id) => s.people.includes(id)
+      const line = (a, b, color, width, dash = '') => {
+        const [x1, y1] = xy[a],
+          [x2, y2] = xy[b]
+        paths.push(
+          '<line x1="' +
+            x1 +
+            '" y1="' +
+            y1 +
+            '" x2="' +
+            x2 +
+            '" y2="' +
+            y2 +
+            '" stroke="' +
+            color +
+            '" stroke-width="' +
+            width +
+            '" stroke-linecap="round" stroke-dasharray="' +
+            dash +
+            '"/>',
+        )
+      }
+      for (const pair of f.links) line(...pair, '#535f7d', 2.5)
+      if (!s.route && alive('C')) line('B', 'C', '#dfaa6a', 2.5, '8 10')
+      for (let k = 1; k < s.route.length; k++) {
+        const a = s.route[k - 1],
+          b = s.route[k]
+        line(a, b, '#1b484d', 10)
+        line(a, b, '#63e9ce', 3.5)
+      }
+      const badge =
+        s.route === 'BC'
+          ? '已直连'
+          : s.route
+            ? '经 ' + s.route[1] + ' 中转'
+            : alive('C')
+              ? '暂时不通'
+              : '仅自己在线'
+      const ink = s.route ? '#63e9ce' : '#ffcb82'
+      paths.push(
+        '<rect x="251" y="173" width="138" height="44" rx="22" stroke="' +
+          ink +
+          '" fill="#151d2a"/><text x="320" y="202" fill="' +
+          ink +
+          '" text-anchor="middle" font-size="19" font-weight="650">' +
+          badge +
+          '</text>',
+      )
+      for (const [id, [x, y]] of Object.entries(xy)) {
+        const offline = !alive(id),
+          self = id === 'B',
+          active = s.route.includes(id)
+        const accent = offline ? '#8990a7' : self ? '#b5aaff' : active ? '#63e9ce' : '#b7c2db'
+        const role = offline
+          ? '离线'
+          : s.full === id
+            ? '管理者'
+            : self && s.reception
+              ? '临时接待'
+              : id === 'D' && active
+                ? '正在中转'
+                : f.split && (id === 'A' || id === 'D')
+                  ? '仅组内联机'
+                  : '队友'
+        const name = id + (self ? ' · 我' : '')
+        nodes.push(
+          '<g transform="translate(' +
+            x +
+            ' ' +
+            y +
+            ')"><rect x="-82" y="-45" width="164" height="90" rx="19" fill="' +
+            (offline ? '#171a27' : self ? '#2a254b' : '#1e2739') +
+            '" stroke="' +
+            (offline ? '#43495d' : self ? '#a292ff' : active ? '#409a94' : '#49546b') +
+            '" stroke-width="2" ' +
+            (offline ? 'stroke-dasharray="5 5"' : '') +
+            '/>' +
+            '<circle cx="-52" cy="-14" r="6" fill="' +
+            (offline ? '#737b96' : '#63e9ce') +
+            '"/><text x="-35" y="-5" fill="' +
+            accent +
+            '" font-size="25" font-weight="700">' +
+            name +
+            '</text><text x="-59" y="25" font-size="18" fill="' +
+            (offline ? '#939ab0' : '#e2e7f7') +
+            '">' +
+            role +
+            '</text></g>',
+        )
+      }
+      $('mesh').innerHTML = paths.join('') + nodes.join('')
+      $('mesh').setAttribute(
+        'aria-label',
+        s.path +
+          '。场景中在线的玩家有 ' +
+          s.people.split('').join('、') +
+          '。现有直连 ' +
+          (f.links.join('、') || '无'),
+      )
+    }
+    let cur = 0,
+      pos = 0
+    function select(n, i) {
+      cur = n
+      pos = i
+      render()
+    }
+    function render() {
+      const list = cases[cur].frames
+      const f = list[pos]
+      const s = evaluate(f, $('allow').checked)
+      $('count').textContent = '场景中 ' + s.people.length + ' 人在线'
+      draw(f, s)
+      $('path').textContent = s.path
+      $('path').className = s.route ? '' : 'warn'
+      $('time').textContent = 'T + ' + String(f.t).padStart(2, '0') + ' s'
+      $('index').textContent = String(pos + 1) + ' / ' + list.length
+      $('incident').textContent = f.headline
+      $('story').textContent = f.body
+      $('witness').textContent = f.down ? '暂时不可用' : f.split ? '仅 B、C 可访问' : '可以访问'
+      $('witness').className = f.down || f.split ? 'warn' : ''
+      $('invite').textContent = s.invite
+      $('invite').className = s.reception ? 'ok' : ''
+      $('kick').textContent = s.kick
+      $('note').textContent = s.help
+      $('prev').disabled = !pos
+      $('next').textContent = pos === list.length - 1 ? '重看本场 ↺' : '下一步  →'
+      $('allow').disabled = f.planned || false
+      document.querySelector('.switch').style.opacity = f.planned ? '.65' : '1'
+      Array.from($('scenes').children).forEach((b, i) => b.setAttribute('aria-pressed', String(i === cur)))
+      if ($('timeline').childElementCount !== list.length) {
+        $('timeline').replaceChildren(
+          ...list.map((frame, i) => {
+            const b = document.createElement('button')
+            b.innerHTML = '<span></span>'
+            b.onclick = () => select(cur, i)
+            return b
+          }),
+        )
+      }
+      Array.from($('timeline').children).forEach((b, i) => {
+        b.title = list[i].headline
+        b.setAttribute('aria-label', '第 ' + (i + 1) + ' 步，' + b.title)
+        b.setAttribute('aria-current', i === pos ? 'step' : 'false')
+        b.className = i < pos ? 'past' : ''
+      })
+    }
+    cases.forEach((c, i) => {
+      const b = document.createElement('button')
+      b.innerHTML = '<i aria-hidden="true">0' + (i + 1) + '</i>' + c.title
+      b.onclick = () => select(i, 0)
+      $('scenes').append(b)
+    })
+    $('allow').onchange = render
+    $('next').onclick = () => select(cur, (pos + 1) % cases[cur].frames.length)
+    $('prev').onclick = () => select(cur, Math.max(0, pos - 1))
+    $('reset').onclick = () => {
+      $('allow').checked = true
+      select(0, 0)
+    }
+    render()
+  </script>
+</html>

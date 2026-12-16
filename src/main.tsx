@@ -17,10 +17,12 @@ import {
   ScanLine,
   Settings as Gear,
   ShieldCheck,
+  Waypoints,
   Wifi,
   WifiOff,
 } from 'lucide-react'
 import { Voice } from './audio'
+import { cleanFileCache } from './fileStorage'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
 import { parseJoinLink, parseSignalInvite } from './inviteLink'
@@ -33,6 +35,8 @@ import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, native, post } from './platform'
 import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
 import './style.css'
+
+void cleanFileCache()
 
 type Panel =
   | 'create'
@@ -80,14 +84,17 @@ function App() {
     [max, setMax] = useState(4),
     [broadcast, publish] = useState(false)
   const current = useRef<Session | null>(null),
+    leaving = useRef<Promise<void> | undefined>(undefined),
+    quitting = useRef(false),
     [, redraw] = useState(0)
   const game = useRef<GameLink | null>(null),
     [loading, busy] = useState(false)
   const session = current.current,
     s = session?.room.state,
     me = s?.members.find((m) => m.id === s.me)
+  const hosting = s && s.host === s.me
   const inviting = panel === 'invite' || panel === 'manualInvite' || panel === 'numberInvite'
-  const inside = session && (s?.phase === 'connected' || s?.phase === 'reconnecting')
+  const inside = session && s?.phase === 'connected'
   const setting = (i: number) => {
     tab(i)
     open('settings')
@@ -115,7 +122,7 @@ function App() {
     if ('deaf' in v) session?.room.flags({ deaf: next.deaf })
     void session?.voice.configure(v)
   }
-  function leave() {
+  function leave(immediate = false) {
     const old = current.current
     current.current = null
     setJoinMuted(false)
@@ -123,13 +130,26 @@ function App() {
     game.current?.close()
     game.current = null
     busy(false)
-    old?.room.leave()
+    if (old) leaving.current = old.room.leave(immediate).catch((e) => notice(err(e)))
     old?.voice.close()
     close()
     redraw((v) => v + 1)
+    return leaving.current
+  }
+  async function quit() {
+    if (!native || quitting.current) return
+    quitting.current = true
+    // Keep WebView2 alive until the departing host has handed over the room.
+    try {
+      await leave()
+      await post('desktop/close')
+    } catch (e) {
+      quitting.current = false
+      notice(err(e))
+    }
   }
   function begin(host: boolean, approved?: string) {
-    if (current.current) return
+    if (current.current || quitting.current) return
     if (!host && number && !approved) {
       if (!invalidInvite) open('number')
       return
@@ -150,7 +170,7 @@ function App() {
           stun: p.lanMode ? [] : servers(p.stun),
           server,
           center: p.center,
-          directory: host && publicSignals ? (p.signalMode === 'node' ? 'node' : 'auto') : undefined,
+          directory: publicSignals ? (p.signalMode === 'node' ? 'node' : 'auto') : undefined,
           lan: discovery ? lan.local : '',
           allowLocal: p.lanMode,
           track: voice.track,
@@ -189,8 +209,12 @@ function App() {
         .catch(() => notice('未能读取邀请，请在大厅粘贴链接'))
     }
     window.addEventListener('weavora-invite', receive)
+    window.addEventListener('weavora-close', quit)
     receive()
-    return () => window.removeEventListener('weavora-invite', receive)
+    return () => {
+      window.removeEventListener('weavora-invite', receive)
+      window.removeEventListener('weavora-close', quit)
+    }
   }, [])
   useEffect(() => {
     if (!incoming || first) return
@@ -220,12 +244,13 @@ function App() {
     }
     window.addEventListener('offline', update)
     window.addEventListener('online', update)
-    window.addEventListener('pagehide', leave)
+    const unload = () => void leave(true)
+    window.addEventListener('pagehide', unload)
     void deviceId().catch((e) => notice(err(e)))
     return () => {
       window.removeEventListener('offline', update)
       window.removeEventListener('online', update)
-      window.removeEventListener('pagehide', leave)
+      window.removeEventListener('pagehide', unload)
     }
   }, [])
   useEffect(() => {
@@ -262,9 +287,9 @@ function App() {
     if (!discovery) return
     void post(
       'lan/publish',
-      session?.broadcast && s?.lanCode ? { name: s.name, invite: s.lanCode } : {},
+      hosting && session?.broadcast && s.lanCode ? { name: s.name, invite: s.lanCode } : {},
     ).catch((e) => notice(err(e)))
-  }, [s?.lanCode, discovery])
+  }, [s?.lanCode, discovery, hosting])
   useEffect(() => {
     if (!native) return
     post('desktop/settings', {
@@ -352,7 +377,7 @@ function App() {
   }
   return (
     <main className={p.theme + (first ? ' first' : '')}>
-      <Title notice={notice}>
+      <Title notice={notice} quit={quit}>
         {!first && (
           <>
             {!inside && (
@@ -703,6 +728,10 @@ function App() {
                 <ShieldAlert size={16} />
                 只和信任的人组队，队友可能看到你的 IP 地址。
               </div>
+              <div className="row hint">
+                <Waypoints size={16} />
+                队友间直连失败时，可能会用你的带宽自动中转。
+              </div>
               {!p.lanMode && (p.stun || (panel === 'create' && server) || (panel === 'join' && !manual)) && (
                 <details>
                   <summary>连接与隐私</summary>
@@ -755,7 +784,7 @@ function App() {
           room={session.room}
           s={s}
           allowLocal={p.lanMode}
-          close={leave}
+          close={() => void leave()}
           notice={notice}
           manual={() => {
             leave()
@@ -780,13 +809,13 @@ function App() {
           }}
         />
       )}
-      {inviting && session && (
+      {inviting && hosting && session && (
         <Invite
           room={session.room}
-          lan={lan}
+          lan={s.manualOnly ? emptyLAN : lan}
           initialTab={panel === 'manualInvite' ? 'manual' : panel === 'numberInvite' ? 'auto' : undefined}
-          server={s?.signalUrl || server}
-          publicSignals={publicSignals}
+          server={s.manualOnly ? '' : s.signalUrl || server}
+          publicSignals={s.publicSignals ?? publicSignals}
           allowLocal={p.lanMode}
           broadcast={session.broadcast}
           enableStun={() => patch({ stun: defaultStun })}
@@ -795,7 +824,7 @@ function App() {
           close={close}
         />
       )}
-      {inside && s.requests?.[0] && (!panel || inviting) && (
+      {inside && hosting && s.requests?.[0] && (!panel || inviting) && (
         <NumberApproval
           key={s.requests[0].id}
           request={s.requests[0]}
@@ -804,16 +833,23 @@ function App() {
         />
       )}
       {panel === 'leave' && s && (
-        <Modal title={s.host === s.me ? '解散房间？' : '离开房间？'} close={close}>
-          <p>
-            {s.host === s.me ? '所有队友会一起断开。' : ''}本次聊天记录将被清除，语音与游戏联机会同时断开。
-          </p>
+        <Modal title="离开房间？" close={close}>
+          {hosting && (
+            <p>
+              {s.members.length === 1
+                ? '你是最后一位成员，离开后房间会关闭。'
+                : s.members.some((member) => member.id !== s.me && member.status === 'connected')
+                  ? '在线队友会自动接任房主。想回来时，请向新房主索取邀请。'
+                  : '当前没有在线队友可以接任房主。'}
+            </p>
+          )}
+          <p>你的语音和游戏联机会断开，本机的聊天记录会清除。</p>
           <div className="row actions">
             <button className="btn" onClick={close}>
               取消
             </button>
-            <button className="btn danger" onClick={leave}>
-              {s.host === s.me ? '确认解散' : '确认离开'}
+            <button className="btn danger" onClick={() => void leave()}>
+              确认离开
             </button>
           </div>
         </Modal>

@@ -188,7 +188,10 @@ test('the room engine rejects credentials without an explicit node before openin
   expect(sockets).toEqual([])
 })
 
-test('full invitations, reconnection and chat after signald exits', async ({ page, signald }) => {
+test('full invitations, reconnecting only the lost host leg and chat after signald exits', async ({
+  page,
+  signald,
+}) => {
   await page.goto('/mark.svg')
   test.setTimeout(90_000)
   await page.exposeFunction('stopSignal', signald.stop)
@@ -231,7 +234,15 @@ test('full invitations, reconnection and chat after signald exits', async ({ pag
     ])
     const complete = () =>
       [host, a, b].every(
-        (r) => r.state.members.length === 3 && r.state.members.every((m) => m.status === 'connected'),
+        (r) =>
+          r.state.phase === 'connected' &&
+          r.state.host === host.state.me &&
+          r.state.members.length === 3 &&
+          r.state.members.every(
+            (m) =>
+              m.status === 'connected' &&
+              (m.id === r.state.me || r['links'].get(m.id)?.control.readyState === 'open'),
+          ),
       )
     await wait(complete)
     const ip = a.state.members.find((m) => m.id === a.state.me)!.ip
@@ -240,28 +251,28 @@ test('full invitations, reconnection and chat after signald exits', async ({ pag
     host.send('new code')
     await wait(() => a.state.messages.some((m) => m.text === 'new code'))
     // Drop the control channel; require a new encrypted WebRTC connection.
-    const map = (a as unknown as { links: Map<string, { control: RTCDataChannel }> }).links
-    const old = map.get(host.state.me)
-    const previousMesh = map.get(b.state.me)
-    old!.control.close()
-    await wait(() => complete() && map.has(host.state.me) && map.get(host.state.me) !== old)
-    const recovered =
-      a.state.members.find((m) => m.id === a.state.me)!.ip === ip &&
-      previousMesh !== undefined &&
-      map.get(b.state.me) !== previousMesh
+    const old = a['links'].get(host.state.me)!
+    const aToB = a['links'].get(b.state.me)!
+    const bToA = b['links'].get(a.state.me)!
+    old.control.close()
+    await wait(() => complete() && a['links'].get(host.state.me) !== old)
+    const recovered = a.state.members.find((m) => m.id === a.state.me)!.ip === ip
+    const uninterrupted = a['links'].get(b.state.me) === aToB && b['links'].get(a.state.me) === bToA
     await (window as unknown as { stopSignal: () => Promise<void> }).stopSignal()
     await wait(() => !host.state.code && !host.state.lanCode)
     a.send('peer to peer')
     await wait(() => [host, b].every((r) => r.state.messages.some((m) => m.text === 'peer to peer')))
     const connected = complete()
-    host.leave()
+    await host.leave()
     await audio.close()
-    return { recovered, connected }
+    return { recovered, connected, uninterrupted }
   }, signald.url)
-  expect(result).toEqual({ recovered: true, connected: true })
+  expect(result).toEqual({ recovered: true, connected: true, uninterrupted: true })
 })
 
-test('manual session reports peer loss rather than reconnecting without signaling', async ({ page }) => {
+test('a lone manual guest stays in the room without acquiring host permissions after transport loss', async ({
+  page,
+}) => {
   const state = await page.evaluate(async () => {
     const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
     const audio = new AudioContext()
@@ -281,17 +292,39 @@ test('manual session reports peer loss rather than reconnecting without signalin
     await host.accept(guest.state.answer)
     const connected = () => guest.state.phase === 'connected'
     for (let i = 0; !connected() && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 30))
-    const links = (host as unknown as { links: Map<string, { control: RTCDataChannel }> }).links
-    links.get(guest.state.me)!.control.close()
-    for (let i = 0; connected() && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 30))
-    const result = guest.state
-    host.leave()
+    const me = guest.state.me
+    const ip = guest.state.members.find((m) => m.id === me)!.ip
+    host['links'].get(me)!.control.close()
+    for (let i = 0; guest.state.host && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 30))
+    const canInvite = await guest.offer().then(
+      () => true,
+      () => false,
+    )
+    const result = {
+      phase: guest.state.phase,
+      host: guest.state.host,
+      name: guest.state.name,
+      canInvite,
+      alone:
+        guest.state.members.length === 1 &&
+        guest.state.members[0].id === me &&
+        guest.state.members[0].ip === ip,
+      links: guest['links'].size,
+    }
+    await guest.leave()
+    await host.leave()
     await audio.close()
-    return result
+    return { ...result, afterLeave: guest.state.phase }
   })
-  expect(state.phase).toBe('closed')
-  expect(state.members).toHaveLength(0)
-  expect(state.error).toContain('和房主断开了连接')
+  expect(state).toEqual({
+    phase: 'connected',
+    host: '',
+    name: 'Test',
+    canInvite: false,
+    alone: true,
+    links: 0,
+    afterLeave: 'closed',
+  })
 })
 
 test('authoritative control frames survive a chat burst and reject stale IP reassignment', async ({

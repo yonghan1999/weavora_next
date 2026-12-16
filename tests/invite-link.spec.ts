@@ -193,7 +193,7 @@ test('a running host stays in the current room and can revoke a single shared li
   await expect(field).toHaveValue(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
   await expect(field).not.toHaveValue(first)
   await button(page, '关闭弹窗').click()
-  await expect(button(page, '解散房间')).toBeVisible()
+  await expect(button(page, '离开房间')).toBeVisible()
 })
 
 test('incomplete invitations and invalid HTTPS links cannot initiate a connection', async ({ page }) => {
@@ -265,3 +265,58 @@ test('service capacity and an expired invitation produce distinct, sanitized err
   }
   expect(replies).toHaveLength(0)
 })
+
+for (const trigger of ['title bar', 'native event', 'native event during leave', 'pagehide']) {
+  test('room handoff and desktop shutdown via ' + trigger, async ({ page }) => {
+    await page.routeWebSocket('wss://own.example.org/ws', () => {})
+    await desktop(page, undefined, '风间')
+    const handoff = await page.evaluateHandle(async () => {
+      const rtc = performance
+        .getEntriesByType('resource')
+        .find((r) => new URL(r.name).pathname === '/src/rtc.ts')
+      const { Room }: typeof import('../src/rtc') = await import(rtc!.name)
+      const leave = Room.prototype.leave
+      const events: string[] = []
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      Room.prototype.leave = async function (immediate = false) {
+        events.push(immediate ? 'unloading' : 'leaving')
+        await leave.call(this, immediate)
+        await pending
+        events.push('handed off')
+      }
+      const request = window.fetch
+      window.fetch = (...args) => {
+        if (args[0] === '/desktop/close') events.push('closed')
+        return request(...args)
+      }
+      return { events, finish }
+    })
+    await button(page, '创建房间').click()
+    await button(page, '创建并进入').click()
+    const events = () => handoff.evaluate(({ events }) => events)
+    if (trigger === 'pagehide') {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+      expect(await events()).toEqual(['unloading'])
+      await handoff.evaluate(({ finish }) => finish())
+      await expect.poll(events).toEqual(['unloading', 'handed off'])
+      return
+    }
+    if (trigger === 'native event during leave') {
+      await button(page, '离开房间').click()
+      await button(page, '确认离开').click()
+    }
+    if (trigger === 'title bar') await button(page, '关闭').click()
+    if (trigger !== 'native event') expect(await events()).toEqual(['leaving'])
+    // A second native quit signal must not bypass or duplicate a pending handoff.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('weavora-close'))
+      window.dispatchEvent(new Event('weavora-close'))
+    })
+    expect(await events()).toEqual(['leaving'])
+    await handoff.evaluate(({ finish }) => finish())
+    await expect.poll(events).toEqual(['leaving', 'handed off', 'closed'])
+  })
+}

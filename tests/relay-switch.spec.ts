@@ -1,0 +1,253 @@
+import { expect, test } from '@playwright/test'
+import type { Kind, RelaySwitch } from '../src/relaySwitch'
+import type { Link } from '../src/rtcLink'
+
+declare global {
+  interface Window {
+    switchTest: {
+      Kind: typeof Kind
+      relay: RelaySwitch
+      frames: string[]
+      counts: number[]
+      online: Set<string>
+      gaming: Set<string>
+      blocked: Set<string>
+      send: (from: string, to: string, kind: number, size?: number) => void
+      connect: (low: string, high: string) => void
+    }
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  const time = Date.now()
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 5000)
+  await page.goto('/mark.svg')
+  await page.evaluate(async () => {
+    const path = '/src/relaySwitch.ts'
+    const { Kind, RelaySwitch, readFrame }: typeof import('../src/relaySwitch') = await import(path)
+    const online = new Set('BCDEFG')
+    const gaming = new Set<string>()
+    const blocked = new Set<string>()
+    const counts: number[] = []
+    const frames: string[] = []
+    const direct = (id: string) => {
+      const to = id[0]
+      if (!online.has(to)) return
+      return {
+        sendRelay(data: Uint8Array, fast: boolean) {
+          if (blocked.has(to)) return false
+          const frame = readFrame(data.slice().buffer, fast)
+          if (!frame?.delivery || frame.id !== frame.id[0].repeat(22)) throw Error('Invalid delivery')
+          if (frame.body.some((byte) => byte !== 42)) throw Error('Changed payload')
+          const kind = Object.keys(Kind).find((name) => Kind[name as keyof typeof Kind] === frame.kind)
+          frames.push(`${frame.id[0]}>${to} ${kind} ${frame.body.length}`)
+          return true
+        },
+      } as Link
+    }
+    const relay = new RelaySwitch(
+      direct,
+      (id) => gaming.has(id[0]),
+      (n) => counts.push(n),
+    )
+    const send = (from: string, to: string, kind: number, size = 32) =>
+      relay.forward(from.repeat(22), to.repeat(22), kind, new Uint8Array(size).fill(42))
+    function connect(low: string, high: string) {
+      send(low, high, Kind.offer)
+      send(high, low, Kind.answer)
+    }
+    window.switchTest = { Kind, relay, frames, counts, online, gaming, blocked, send, connect }
+  })
+})
+
+test('only negotiated pairs deliver one hop with authenticated origins and mutual game consent', async ({
+  page,
+}) => {
+  const result = await page.evaluate(() => {
+    const { Kind, send, gaming, frames, counts } = window.switchTest
+    send('C', 'B', Kind.offer)
+    send('B', 'B', Kind.offer)
+    send('C', 'B', Kind.answer)
+    send('B', 'C', Kind.control)
+    send('B', 'C', Kind.offer)
+    send('B', 'C', Kind.offer)
+    send('B', 'C', Kind.answer)
+    send('B', 'C', Kind.voice)
+    send('C', 'B', Kind.answer)
+    send('C', 'B', Kind.answer)
+    send('B', 'C', Kind.control | 128) // an already delivered frame must never be routed again
+    send('B', 'C', Kind.control)
+    send('C', 'B', Kind.voice)
+    gaming.add('B')
+    send('B', 'C', Kind.game, 100)
+    send('C', 'B', Kind.game, 100)
+    gaming.add('C')
+    send('B', 'C', Kind.game, 1500)
+    gaming.delete('B')
+    send('B', 'C', Kind.game, 100)
+    send('C', 'B', Kind.game, 100)
+    return { frames, counts }
+  })
+  expect(result).toEqual({
+    frames: ['B>C offer 32', 'C>B answer 32', 'B>C control 32', 'C>B voice 32', 'B>C game 1500'],
+    counts: [1],
+  })
+})
+
+test('four slots include pending offers and leave, stop and shutdown invalidate routes', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const { Kind, relay, send, connect, frames, counts, online } = window.switchTest
+    connect('B', 'C')
+    connect('B', 'D')
+    for (const id of 'EFG') send('B', id, Kind.offer)
+    const full = { load: relay.load, last: frames.at(-1) }
+    online.delete('C')
+    send('C', 'B', Kind.control)
+    send('B', 'C', Kind.control)
+    const disconnected = { load: relay.load, last: frames.at(-1) }
+    online.add('C')
+    send('B', 'C', Kind.control)
+    connect('B', 'G')
+    send('G', 'B', Kind.stop, 0)
+    relay.drop('D'.repeat(22))
+    send('B', 'D', Kind.control)
+    const pending = relay.load
+    relay.drop()
+    send('E', 'B', Kind.answer)
+    return {
+      full,
+      disconnected,
+      pending,
+      load: relay.load,
+      counts,
+      leaked: frames.filter((f) => f.includes('control')),
+    }
+  })
+  expect(result).toEqual({
+    full: { load: 4, last: 'G>B stop 0' },
+    disconnected: { load: 3, last: 'C>B stop 0' },
+    pending: 2,
+    load: 0,
+    counts: [1, 2, 1, 2, 1, 0],
+    leaked: [],
+  })
+})
+
+test('bursts are shared, high load defers new pairs and congestion drops only unreliable traffic', async ({
+  page,
+}) => {
+  const burst = await page.evaluate(() => {
+    const { Kind, send, connect, frames, gaming } = window.switchTest
+    connect('B', 'C')
+    connect('B', 'D')
+    for (const id of 'BCD') gaming.add(id)
+    frames.length = 0
+    for (const id of 'CD') for (let n = 0; n < 100; n++) send('B', id, Kind.game, 1520)
+    return ['C', 'D'].map((id) => frames.filter((f) => f === `B>${id} game 1520`).length)
+  })
+  // Each pair has a 64 KiB burst, including the 23-byte header.
+  expect(burst).toEqual([42, 42])
+  await page.clock.fastForward(200)
+  const busy = await page.evaluate(() => {
+    const { Kind, send, frames, relay } = window.switchTest
+    relay.tick()
+    frames.length = 0
+    send('B', 'E', Kind.offer)
+    send('C', 'B', Kind.game, 100)
+    return { frames, load: relay.load }
+  })
+  expect(busy).toEqual({ frames: ['E>B stop 0', 'C>B game 100'], load: 2 })
+  await page.clock.fastForward(1000)
+  const recovered = await page.evaluate(() => {
+    const { Kind, send, connect, blocked, frames, relay } = window.switchTest
+    relay.tick()
+    frames.length = 0
+    connect('B', 'E')
+    blocked.add('E')
+    send('B', 'E', Kind.voice)
+    const afterVoice = relay.load
+    send('B', 'E', Kind.control)
+    return { frames, afterVoice, afterControl: relay.load }
+  })
+  expect(recovered).toEqual({
+    frames: ['B>E offer 32', 'E>B answer 32', 'E>B stop 0'],
+    afterVoice: 3,
+    afterControl: 2,
+  })
+})
+
+test('the shared byte budget closes only the pair whose ordered frame would be lost', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const { Kind, send, connect, frames, relay } = window.switchTest
+    connect('B', 'C')
+    connect('B', 'D')
+    frames.length = 0
+    for (const id of 'CCCD') send('B', id, Kind.control, 40_000)
+    send('B', 'C', Kind.control)
+    return { frames, load: relay.load }
+  })
+  expect(result).toEqual({
+    frames: [...Array(3).fill('B>C control 40000'), 'D>B stop 0', 'B>D stop 0', 'B>C control 32'],
+    load: 1,
+  })
+})
+
+test('unanswered offers and active routes with a silent leg expire independently', async ({ page }) => {
+  await page.evaluate(() => {
+    const { Kind, send, connect } = window.switchTest
+    connect('B', 'C')
+    send('B', 'D', Kind.offer)
+  })
+  await page.clock.fastForward(6001)
+  expect(
+    await page.evaluate(() => {
+      const { relay, send, Kind } = window.switchTest
+      relay.tick()
+      send('D', 'B', Kind.answer)
+      send('B', 'C', Kind.control)
+      return relay.load
+    }),
+  ).toBe(1)
+  await page.clock.fastForward(10000)
+  expect(
+    await page.evaluate(() => {
+      const { relay, counts } = window.switchTest
+      relay.tick()
+      return { load: relay.load, counts }
+    }),
+  ).toEqual({ load: 0, counts: [1, 0] })
+})
+
+test('load balancing nominates one pair at a time and rotates the turn', async ({ page }) => {
+  const read = () =>
+    page.evaluate(() => {
+      const { relay } = window.switchTest
+      relay.tick()
+      return [...'BCDE'].map((id) => relay.rebalance(id.repeat(22))?.[0] ?? '-').join('')
+    })
+  await page.evaluate(() => {
+    const { connect } = window.switchTest
+    connect('B', 'C')
+    connect('D', 'E')
+  })
+  expect(await read()).toBe('C---')
+  await page.clock.fastForward(14_999)
+  expect(await read()).toBe('C---')
+  await page.clock.fastForward(1)
+  expect(await read()).toBe('--E-')
+})
+
+test('voice has reserved bandwidth even during a game burst', async ({ page }) => {
+  const tail = await page.evaluate(() => {
+    const { connect, gaming, send, Kind, frames } = window.switchTest
+    connect('B', 'C')
+    gaming.add('B')
+    gaming.add('C')
+    for (let i = 0; i < 200; i++) send('B', 'C', Kind.game, 1520)
+    send('B', 'C', Kind.voice, 120)
+    send('C', 'B', Kind.voice, 120)
+    return frames.slice(-2)
+  })
+  expect(tail).toEqual(['B>C voice 120', 'C>B voice 120'])
+})

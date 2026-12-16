@@ -55,8 +55,39 @@ function device() {
     throw Error('无法保存设备密钥，请允许本地存储后重试')
   }))
 }
+export async function deviceKey() {
+  return (await device()).key
+}
 export async function deviceId() {
-  return encode((await hash((await device()).key)).slice(0, 16))
+  return encode((await hash(await deviceKey())).slice(0, 16))
+}
+
+// A distinct signing domain from compressed SDP. Bind both device identities,
+// including the intended recipient, without trusting a key supplied in the proof.
+const relayLifetime = 5 * 60_000
+function relayBody(scope: string, from: string, to: string, payload: string) {
+  return encoder.encode('weavora/relay/1/' + JSON.stringify([scope, from, to, payload]))
+}
+export async function signRelayKey(scope: string, recipient: string, publicKey: CryptoKey) {
+  const { pair, key } = await device()
+  const ephemeral = encode(new Uint8Array(await crypto.subtle.exportKey('raw', publicKey)))
+  const payload = `${Date.now() + relayLifetime}.${ephemeral}`
+  const body = relayBody(scope, key, recipient, payload)
+  const signature = await crypto.subtle.sign(signing, pair.privateKey, body)
+  return payload + '.' + encode(new Uint8Array(signature))
+}
+export async function verifyRelayKey(scope: string, sender: string, proof: string) {
+  if (typeof proof !== 'string' || proof.length > 1024 || !/^[\w-]{87}$/.test(sender)) throw Error()
+  const match = /^(\d{13})\.([\w-]{87})\.([\w-]{86})$/.exec(proof)
+  if (!match) throw Error()
+  const [, expires, ephemeral, signature] = match
+  const remaining = Number(expires) - Date.now()
+  if (remaining <= 0 || remaining > 2 * relayLifetime) throw Error()
+  const peer = await crypto.subtle.importKey('raw', decode(sender), curve, false, ['verify'])
+  const body = relayBody(scope, sender, await deviceKey(), expires + '.' + ephemeral)
+  const sig = decode(signature)
+  if (encode(sig) !== signature || !(await crypto.subtle.verify(signing, peer, sig, body))) throw Error()
+  return crypto.subtle.importKey('raw', decode(ephemeral), { name: 'ECDH', namedCurve: 'P-256' }, false, [])
 }
 
 export interface Description {
@@ -151,7 +182,7 @@ export async function verify(input: string): Promise<Verified> {
 // A shareable capability commits to a device key and a fresh 128-bit salt.
 // The rendezvous server sees a separate hashed room index, never this code.
 export async function codeFor(salt: string, key?: string) {
-  return encode((await hash('weavora/code/1/' + (key ?? (await device()).key) + '/' + salt)).slice(0, 16))
+  return encode((await hash('weavora/code/1/' + (key ?? (await deviceKey())) + '/' + salt)).slice(0, 16))
 }
 export async function mailbox(code: string) {
   const raw = await hash('weavora/room/1/' + code)

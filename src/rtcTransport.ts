@@ -48,6 +48,11 @@ export class Transport {
   readonly pc: RTCPeerConnection
   readonly control: RTCDataChannel
   readonly game: RTCDataChannel
+  readonly relay: RTCDataChannel
+  readonly relayFast: RTCDataChannel
+  readonly file: RTCDataChannel
+  readonly screen: RTCDataChannel
+  video!: RTCRtpTransceiver
   audio!: RTCRtpTransceiver
   status?: InviteStatus
   private readonly useStun: boolean
@@ -74,6 +79,16 @@ export class Transport {
       maxRetransmits: 0,
     })
     this.game.binaryType = 'arraybuffer'
+    this.relay = this.pc.createDataChannel('relay', { negotiated: true, id: 4 })
+    this.relayFast = this.pc.createDataChannel('relay-fast', {
+      negotiated: true,
+      id: 6,
+      ordered: false,
+      maxRetransmits: 0,
+    })
+    this.file = this.pc.createDataChannel('file', { negotiated: true, id: 8 })
+    this.screen = this.pc.createDataChannel('screen', { negotiated: true, id: 10 })
+    this.file.binaryType = this.relay.binaryType = this.relayFast.binaryType = 'arraybuffer'
   }
 
   async describe(offer?: string, target?: IPFamily) {
@@ -84,8 +99,19 @@ export class Transport {
     this.audio = offer
       ? pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')!
       : pc.addTransceiver('audio', { direction: 'sendrecv' })
-    if (!this.audio || pc.getTransceivers().length !== 1) throw Error('语音连接失败，请重新邀请')
-    this.audio.direction = 'sendrecv'
+    // Reserve an empty video sender during the signed exchange. Sharing then
+    // needs neither another ICE round nor access to a microphone or camera.
+    this.video = offer
+      ? pc.getTransceivers().find((t) => t.receiver.track.kind === 'video')!
+      : pc.addTransceiver('video', { direction: 'sendrecv' })
+    if (!this.audio || !this.video || pc.getTransceivers().length !== 2)
+      throw Error('语音或画面连接失败，请双方使用同一版本重新邀请')
+    this.audio.direction = this.video.direction = 'sendrecv'
+    // A single WebRTC baseline codec keeps manual invitations compact.
+    const video = RTCRtpReceiver.getCapabilities('video')?.codecs.filter((c) =>
+      ['video/vp8', 'video/rtx'].includes(c.mimeType.toLowerCase()),
+    )
+    if (video?.some((c) => c.mimeType.toLowerCase() === 'video/vp8')) this.video.setCodecPreferences(video)
     const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(
       (c) => c.mimeType.toLowerCase() === 'audio/opus',
     )

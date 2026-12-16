@@ -593,16 +593,23 @@ dialog::backdrop {
   margin-bottom: 4px;
 }
 @media (max-height: 610px) {
-  dialog:has(.join-form) {
+  dialog:has(.join-form, .create-form) {
     width: 466px;
     padding: 12px 20px 16px;
   }
-  dialog:has(.join-form) .dialogbar {
+  dialog:has(.join-form, .create-form) .dialogbar {
     margin-bottom: 5px;
   }
-  .join-form .field {
-    margin: 8px 0;
+  :is(.join-form, .create-form) .field {
+    margin: 6px 0;
     gap: 5px;
+  }
+  .join-form .field input {
+    padding-block: 8px;
+  }
+  .join-form .room-privacy {
+    padding-top: 6px;
+    margin: 8px 0;
   }
   .join-form textarea {
     padding-block: 6px;
@@ -611,7 +618,7 @@ dialog::backdrop {
   .join-form .invite-origin {
     padding: 6px 12px;
   }
-  .join-form .btn.full {
+  :is(.join-form, .create-form) .btn.full {
     margin: 0;
     height: 40px;
   }
@@ -655,6 +662,7 @@ dialog::backdrop {
 }
 .game-details {
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .hint,
 .warning {
@@ -880,6 +888,17 @@ aside {
   display: block;
   margin-top: 3px;
   font-weight: 400;
+}
+.relay-status {
+  color: var(--tint);
+}
+.relay-status span {
+  display: inline-block;
+  max-width: calc(100% - 5em);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 .person.speaking .avatar {
   outline: 2px solid #65d9b1;
@@ -1277,6 +1296,22 @@ header .network {
   margin: 0;
 }
 @media (max-height: 600px) {
+  aside {
+    padding-top: 12px;
+  }
+  .roomname {
+    padding-bottom: 10px;
+  }
+  .roomname small {
+    margin-top: 5px;
+  }
+  aside h5 {
+    margin-block: 10px 6px;
+  }
+  .person {
+    padding: 6px 4px;
+    gap: 7px;
+  }
   .home .hero {
     height: 36vh;
   }

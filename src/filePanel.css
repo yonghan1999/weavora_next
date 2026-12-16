@@ -1,0 +1,112 @@
+dialog:has(.file-compose) {
+  color: #f2f3fd;
+}
+dialog:has(.file-history) .dialogbar {
+  position: sticky;
+  top: -23px;
+  z-index: 1;
+  background: var(--layer);
+  padding-block: 14px;
+  margin-block: -14px 4px;
+}
+.file-compose p,
+.file-history p {
+  font-size: 12px;
+  margin: 10px 0;
+}
+.file-pick {
+  width: 100%;
+  display: flex;
+  padding: 16px;
+  border: 1px dashed color-mix(in srgb, var(--tint) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--tint);
+  text-align: left;
+  gap: 13px;
+}
+.file-pick:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.file-pick small {
+  display: block;
+  margin-top: 4px;
+}
+.file-compose,
+.file-history {
+  overflow-wrap: anywhere;
+}
+.file-pick bdi,
+.file-history bdi {
+  white-space: break-spaces;
+}
+.file-history [role='alert'] {
+  color: #ff9095;
+}
+.file-history ul {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.file-history li {
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.file-history li + li {
+  margin-top: 10px;
+}
+.file-history .row > svg {
+  color: var(--tint);
+}
+.file-history li > small {
+  display: block;
+  margin-top: 5px;
+}
+.file-history progress {
+  display: block;
+  width: 100%;
+  accent-color: var(--accent);
+  height: 7px;
+  margin-top: 10px;
+}
+.file-actions {
+  margin-top: 8px;
+}
+.file-actions .btn {
+  padding: 0 12px;
+  height: 32px;
+  font-size: 13px;
+}
+.file-actions .btn:not(.primary) {
+  background: var(--layer);
+}
+.file-activity {
+  flex: none;
+  justify-content: flex-start;
+  margin: 9px 22px 0;
+  background: var(--soft);
+  color: var(--tint);
+  padding: 10px 13px;
+  text-align: left;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.file-activity:hover {
+  background: color-mix(in srgb, var(--soft), var(--accent) 16%);
+}
+.file-activity .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #e5e6f4;
+}
+.file-activity b {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 680px) {
+  .file-activity {
+    margin-inline: 10px;
+  }
+  .file-activity small {
+    display: none;
+  }
+}

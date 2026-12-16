@@ -127,7 +127,15 @@ export function CopyButton({ text, notice, label }: { text: string; notice: Noti
     </button>
   )
 }
-export function Title({ notice, children }: { notice: Notice; children?: ReactNode }) {
+export function Title({
+  notice,
+  children,
+  quit,
+}: {
+  notice: Notice
+  children?: ReactNode
+  quit: () => void
+}) {
   function run(action: string, data?: object) {
     if (native) post('desktop/' + action, data).catch((e) => notice(err(e)))
   }
@@ -155,7 +163,7 @@ export function Title({ notice, children }: { notice: Notice; children?: ReactNo
             <button title="最大化或还原" onClick={() => run('maximize')}>
               <Square size={14} />
             </button>
-            <button title="关闭" className="close" onClick={() => run('close')}>
+            <button title="关闭" className="close" onClick={quit}>
               <X />
             </button>
           </>

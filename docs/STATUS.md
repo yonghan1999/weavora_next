@@ -3,12 +3,15 @@
 ## 本次交接 · 2026-12-16
 
 - **当前阶段为 Alpha**。用户明确宣布发布正式版前，开发和验收无需兼容旧版本。正式版发布后，以该正式版为后续兼容基线。详见[协作规则](../AGENTS.md#版本兼容策略)。
-- **1.2.2 Alpha** 默认中心为 `wss://api.weavora.nullptr.work/ws`。目录、注册和心跳使用同域名 HTTPS。新配置和「恢复默认中心」使用此值，已保存的 IP、域名和端口继续生效。测试地址由用户自行指定。WSS 不自动降级。
-- **玩家界面**。大厅新增「语音设置」和「检测连接」。房间号、核对和手动交换按步骤展示，入房前提示实际开麦策略和未加密风险。联机协议与地址移入「连接详情」「检测详情」，自定义服务在「网络设置 → 高级网络设置」。只调整界面、引导和错误提示，保留原连接与授权流程。
-- **交付**。菜单 10 免拉取镜像的 `982ea87` 已推送至 main，[构建 #20](https://github.com/yonghan1999/weavora_next/actions/runs/49728302285) 通过。默认域名与玩家界面改版沿用 1.2.2 Alpha，推送后按提交号查看 [GitHub Actions](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml) 的 Windows 和 Linux 验收结果。未部署公网服务或修改现有主机。
-- **本地验证**。界面改版后前端构建、101 项浏览器测试、Go 竞态及桌面端测试、Linux 双架构打包通过。已检查 760 × 520 与 960 × 640 窗口，未在 Windows 真机验收。此前默认域名变更已通过 55 项 Python 部署测试与安装预演。临时 CA 与回环 Caddy、Rust、Chromium 验证默认 HTTPS / WSS 建房、邀请与九位号，显式 WS IP 入口和跨入口加入也通过。详见[路线图](ROADMAP.md)。
-- **公网待验收**。从当前环境访问新域名的 `/healthz` 时代理返回 503，尚未确认 DNS、证书、代理及公网握手。测试主机 `101.42.1.164:18080` 的健康检查返回 204，目录只公布省略端口的 WS 入口。测试九位号需让中心目录公布与客户端完全相同的地址。保留[菜单 10 的部署方式](../server/INSTALL.md)，未将测试端口设为默认值。
-- **已知限制**。中心离线时不能发号或通过号码加入。手动邀请仍可用，信令服务不承担流量中继。审批发放的邀请可重复使用，房主可撤销。第三方运营者申请需管理员核实控制权后批准。
+- **1.2.2 Alpha 后续开发**。保留版本号。本次在 `acddacf`（[构建 #21](https://github.com/yonghan1999/weavora_next/actions/runs/49757345919)）基础上加入队友中转、房主交接、无房主保留房间、文件传输和屏幕共享。本次构建结果与附件请按提交在 [main 的 Actions 记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml?query=branch%3Amain) 中核对。未部署公网服务。所有成员更新到同一构建并重建房间，信令服务协议未变。
+- **文件与屏幕**。通过已接纳的直连传输，不经过信令服务器和队友中转。文件取消单文件和累计接收的容量上限，改用 64 位偏移和分块写盘。接收时选择保存位置，没有系统选择器时暂存到浏览器专用空间并手动保存。受磁盘和运行时配额约束。画面可在开始前或共享中切换四档，默认 720p 15 帧，最高 1080p 30 帧。需明确选人、系统选窗和主动观看，无系统声音。选中成员断连后权限失效，房主交接不影响保留的直连。文件协议和视频协商已改变，全员更换本次构建，重新邀请。
+- **房主交接**。房主正常离开时按双向直连覆盖人数、加入顺序选择接任者。保留其他成员已有的语音、聊天和游戏地址，继承密码、容量与移除记录。邀请和号码由新房主重新发布，手动方式保持手动。意外掉线无人接任时保留房间，继续使用队友间的直连和中转。重连超时或只剩自己都不会自动退房。暂停邀请、审批与移除，不自行选举。无可用通路时队友无法互通。
+- **队友中转**。每位房内成员自动参与，优先直连，选取一名共同直连队友转发。端点加密，游戏双方分别授权。最多 4 对，发送预算 512 KiB/s。见[决策记录](DECISIONS.md)。
+- **本地验收**。`npm run build`、`WEAVORA_BROWSER_TEST=1 go test -race -count=1 ./...`、Windows 桌面测试交叉编译与 `go vet`、本地回环 `server/check/https.mjs` 和 `client.mjs` 通过。浏览器并行回归 165 项通过，1 项手动入房测试超时。该项独立重跑 5 次、与共享相关的 23 项串行复测均通过，超时未复现。追加 4 GiB 正向边界用例后文件协议 10 项通过。本机 WebRTC 验证连续交接、房主和信令同时离线、无房主时中转及恢复直连、最后一人保留房间、权限与九位号替换。另验收 Chromium 文件收发、模拟屏幕采集、画面解码、未授权观看隔离和 IPv4 / IPv6 选路。指定网络阻断和公网地址使用模拟。Windows x64 安装包和便携包在 Linux 交叉构建。
+- **大文件抽查**。本机两个 Chromium 上下文选择 1080p 30 帧并反向传输 160 MiB 随机文件，约 188 秒，独立 SHA-256 比对一致。另在持久化配置中使用稀疏文件和预置位置，验证跨越 4 GiB 的 19 个真实 WebRTC 分块读写，文件头未改动。无痕临时空间触发配额错误时正确报错。尚未实传完整的 4 GiB 以上文件，未做 Windows 真机或跨公网验收。
+- **讨论稿**。新增[无房主房间设计](room-continuity.md)和[交互演练](room-continuity.html)。首要目标为无人管理时已入房成员找回彼此。后续可评估预授权临时接待。演练是规则模拟，已检查 6 个场景、48 组步骤与授权组合。重连与临时接待草案暂停，尚未实施。
+- **下一步**。按[路线图](ROADMAP.md)在多台 Windows 上验收 Alt+F4、托盘退出、WebView2 窗口选择器、画面与下载、语音、Wintun、真实游戏和多地网络。更换局域网邀请服务主机后，如需重连请向接任者重新索取邀请。
+- **公网**。默认中心 `wss://api.weavora.nullptr.work/ws` 尚待核对 DNS、证书与外网握手。已有测试中心目录已公布含 18080 端口的副入口，用户在客户端自行设置。九位号需与目录的完整地址一致。未改动远程主机。
 
 ## 最重要的回归场景
 
@@ -26,6 +29,9 @@
 | 节点目录与入房审批 | [客户端选路](../src/directory.ts) · [加密审批](../src/roomNumber.ts) · [目录服务](../server/src/registry.rs) · [房间号服务](../server/src/numbers.rs) · [节点管理](../server/REGISTRY.md) |
 | 建房、换向与双栈回退 | [房间逻辑](../src/rtc.ts) · [连接选路](../src/rtcLink.ts) · [跨网测试](../tests/wan.spec.ts) |
 | 信令与部署 | [安装器](../server/install.sh) · [部署指南](../server/INSTALL.md) · [Rust 服务指南](../server/README.md) · [监听入口](../server/src/main.rs) · [房间状态](../server/src/hub.rs) · [独立 Go 服务](../cmd/signald/README.md) |
+| 房主交接和离线 | [无房主测试](../tests/hostless-signal.spec.ts) · [接任选择](../src/hostTransfer.ts) · [房间逻辑](../src/rtc.ts) · [手动及中转测试](../tests/host-transfer.spec.ts) · [信令重连](../tests/transfer-signal.spec.ts) · [桌面关闭](../internal/desktop/window_windows.go) |
+| 队友自动中转 | [线路管理](../src/peerRelay.ts) · [选路](../src/relayPolicy.ts) · [转发](../src/relaySwitch.ts) · [端点加密](../src/relayCrypto.ts) · [语音](../src/relayVoice.ts) · [多人联调](../tests/peer-relay.spec.ts) |
+| 文件传输和屏幕共享 | [文件协议](../src/fileTransfers.ts) · [写入磁盘](../src/fileStorage.ts) · [共享控制](../src/screenShare.ts) · [双端界面测试](../tests/sharing.spec.ts) · [测试范围](ROADMAP.md#alpha-开发中--文件传输与屏幕共享) |
 | 语音与游戏 | [音频处理](../src/audio.ts) · [游戏自测](../src/GameProbe.tsx) · [驱动验收](../internal/game/README.md) |
 
 交接段只保留最新状态。需要追溯某次交接时运行 `git log -p -- docs/STATUS.md`。

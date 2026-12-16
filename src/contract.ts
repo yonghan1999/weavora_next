@@ -1,3 +1,6 @@
+import type { FileTransfer, FileTransfers } from './fileTransfers'
+import type { ScreenShare, ScreenState } from './screenShare'
+
 export interface Profile {
   name: string
   avatar: string
@@ -15,7 +18,9 @@ export interface Member extends Profile, Flags {
   ping?: number // ms
   loss?: number // percent
   family?: IPFamily
-  path?: 'direct' | 'nat' // based on the selected ICE pair, never on a probe
+  path?: 'direct' | 'nat' | 'relay'
+  relayPing?: number // authenticated round trip through the current intermediary
+  via?: string // member ID, only for an established relay path
 }
 export interface Message extends Profile {
   id: string
@@ -30,15 +35,20 @@ export interface ConnectionIssue {
   advice: string
 }
 export interface RoomState {
-  phase: 'idle' | 'joining' | 'waiting' | 'connected' | 'reconnecting' | 'closed'
+  phase: 'idle' | 'joining' | 'waiting' | 'connected' | 'closed'
   name: string
   max: number
   locked: boolean
   me: string
-  host: string
+  host: string // empty when no host is online
   members: Member[]
   messages: Message[]
+  transfers?: FileTransfer[]
+  screen?: ScreenState
+  relayPairs?: number // pairs currently using this device
   code: string // host signaling code, only once published
+  publicSignals?: boolean // automatic invite mode for this room
+  manualOnly?: boolean // a successor without an approved invitation service
   signalError?: string // keep directory failures visible across manual offers
   signalUrl?: string // selected for this room only
   number?: string
@@ -71,6 +81,8 @@ export interface Network {
 }
 export interface RoomEngine {
   state: RoomState
+  readonly files: FileTransfers
+  readonly screens: ScreenShare
   create(name: string, max: number, password?: string): void
   join(invite: string, password?: string, guestFirst?: boolean): Promise<void>
   setStun(urls: string[]): void // changes future connections without interrupting active peers
@@ -82,5 +94,5 @@ export interface RoomEngine {
   flags(change: Partial<Flags>): void
   profile(profile: Profile): void
   game(id: string, packet: Uint8Array): void // target member ID
-  leave(): void
+  leave(immediate?: boolean): Promise<void>
 }

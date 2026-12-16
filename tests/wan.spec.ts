@@ -710,6 +710,43 @@ for (const [scenario, description] of Object.entries(scenarios)) {
             ),
           )
           .toEqual([true, true])
+        // Check the selected transport, including a secondary IPv4 fallback.
+        // Share in one direction and send a file back before testing game UDP.
+        if (['dualGuest', 'prefer6', 'fallback4'].includes(scenario)) {
+          await host.evaluate(({ room }, id) => room.screens.start([id]), member.id)
+          await expect
+            .poll(() => guest.evaluate(({ room }) => room.state.screen?.available))
+            .toEqual([owner.id])
+          const video = await guest.evaluateHandle(({ room }, id) => {
+            room.screens.watch(id)
+            const video = document.createElementNS('http://www.w3.org/1999/xhtml', 'video')
+            if (!(video instanceof HTMLVideoElement)) throw Error('Expected a video element')
+            video.muted = true
+            video.autoplay = true
+            video.srcObject = new MediaStream([room.state.screen!.watching!.track])
+            room.files.send(id, new File(['save'.repeat(8193)], 'save.bin'))
+            return video
+          }, owner.id)
+          await expect
+            .poll(() => host.evaluate(({ room }) => room.state.transfers?.[0]?.status))
+            .toBe('pending')
+          await host.evaluate(({ room }) => {
+            Reflect.deleteProperty(window, 'showSaveFilePicker')
+            return room.files.accept(room.state.transfers![0].id)
+          })
+          await expect
+            .poll(() =>
+              host.evaluate(async ({ room }) => {
+                const blob = room.state.transfers?.[0]?.blob
+                return (await blob?.text()) === 'save'.repeat(8193)
+              }),
+            )
+            .toBe(true)
+          await expect.poll(() => video.evaluate((v) => v.videoWidth), { timeout: 10000 }).toBeGreaterThan(0)
+          await expect
+            .poll(() => guest.evaluate(({ room }) => room.state.transfers?.[0]?.status))
+            .toBe('complete')
+        }
         for (const [sender, receiver, from, to] of [
           [host, guest, owner, member],
           [guest, host, member, owner],

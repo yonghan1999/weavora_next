@@ -20,6 +20,7 @@ export class Link {
   onMessage?: (event: MessageEvent) => void
   onGame?: (event: MessageEvent) => void
   onState?: () => void
+  onRelay?: (data: ArrayBuffer, fast: boolean) => void
   call = nonce()
   round?: 1 | 2 | 3
   previous?: string
@@ -29,6 +30,7 @@ export class Link {
   expires = Date.now() + 600_000
   inviteStatus?: InviteStatus
   guestFirst = false
+  mesh = false
   manualDeadline?: number
   localCandidates = candidateSummary('')
   remoteCandidates = candidateSummary('')
@@ -57,6 +59,15 @@ export class Link {
   }
   get game() {
     return this.primary.game
+  }
+  get file() {
+    return this.primary.file
+  }
+  get screen() {
+    return this.primary.screen
+  }
+  get video() {
+    return this.primary.video
   }
   private get audio() {
     return this.primary.audio
@@ -103,6 +114,12 @@ export class Link {
     }
     game.onmessage = (event) => {
       if (live() && path === this.primary && this.channelOpened) this.onGame?.(event)
+    }
+    for (const channel of [path.relay, path.relayFast]) {
+      channel.onmessage = ({ data }) => {
+        if (live() && path === this.primary && this.active && data instanceof ArrayBuffer)
+          this.onRelay?.(data, channel === path.relayFast)
+      }
     }
     control.onclose = () => {
       if (!live()) return
@@ -288,11 +305,12 @@ export class Link {
       if (row.type === 'inbound-rtp' && row.kind === 'audio') {
         const lost = Math.max(0, row.packetsLost - this.lost)
         const count = row.packetsReceived - this.packets + lost
-        if (count > 0) loss = Math.round((lost / count) * 1000) / 10
+        if (count > 0) loss = Math.max(loss ?? 0, Math.round((lost / count) * 1000) / 10)
         this.packets = row.packetsReceived
         this.lost = row.packetsLost
       }
       if (row.type === 'remote-inbound-rtp' && row.kind === 'audio' && Number.isFinite(row.fractionLost)) {
+        loss = Math.max(loss ?? 0, Math.round(row.fractionLost * 1000) / 10)
         const target =
           row.fractionLost > 0.05
             ? Math.max(16000, this.cap - 8000)
@@ -303,6 +321,23 @@ export class Link {
       }
     })
     return { ping, loss, path, family }
+  }
+
+  sendRelay(data: Uint8Array, fast: boolean) {
+    const channel = fast ? this.primary.relayFast : this.primary.relay
+    if (
+      !this.active ||
+      this.closed ||
+      channel.readyState !== 'open' ||
+      channel.bufferedAmount + data.length > (fast ? 96 : 256) * 1024
+    )
+      return false
+    try {
+      channel.send(new Uint8Array(data))
+      return true
+    } catch {
+      return false
+    }
   }
 
   send(packet: object) {

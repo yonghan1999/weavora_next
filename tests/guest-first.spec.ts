@@ -47,15 +47,25 @@ test('manual internet invitation supports a guest offer and reopening the confir
   context,
 }) => {
   const guest = await context.newPage()
+  const requests: string[] = []
+  await guest.route('https://center.example.org/**', (route) => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  await guest.routeWebSocket('wss://center.example.org/**', (ws) => {
+    requests.push(ws.url())
+  })
   const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
   for (const [page, name] of [
     [host, '风间'],
     [guest, '星野'],
   ] as const) {
-    await page.addInitScript(
-      (name) => localStorage.setItem('weavora', JSON.stringify({ name, stun: '', signalMode: 'off' })),
+    await page.addInitScript((settings) => localStorage.setItem('weavora', JSON.stringify(settings)), {
       name,
-    )
+      stun: '',
+      signalMode: page === host ? 'off' : 'auto',
+      center: 'wss://center.example.org/ws',
+    })
     await page.goto('/')
     await expect(page.getByText('房间大厅')).toBeVisible()
     await page.evaluate(localNetwork)
@@ -83,7 +93,14 @@ test('manual internet invitation supports a guest offer and reopening the confir
   await expect(guest.getByText('欢迎来到 周末联机')).toBeVisible({ timeout: 10000 })
   await expect(host.locator('dialog')).toHaveCount(0)
   await expect(host.locator('.roster')).toContainText('星野')
-  await expect(button(host, '解散房间')).toBeVisible()
+  // Taking over a manually joined room must not publish it through the
+  // guest's preferred public service or leave an unusable auto-invite tab.
+  await button(host, '离开房间').click()
+  await button(host, '确认离开').click()
+  await button(guest, '邀请队友').click({ timeout: 15_000 })
+  await expect(button(guest, '自动邀请')).toHaveCount(0)
+  await expect(guest.getByLabel('邀请', { exact: true })).toHaveValue(/^WV1\./, { timeout: 12_000 })
+  expect(requests).toEqual([])
 })
 
 async function setup(page: Page) {

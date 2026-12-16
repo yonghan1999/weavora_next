@@ -1,0 +1,123 @@
+.screen-controls.row {
+  gap: 6px;
+}
+.screen-controls .btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+  gap: 6px;
+}
+.screen-peers {
+  margin-top: 12px;
+  max-height: 33vh;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--base);
+}
+.screen-peers > .row {
+  width: 100%;
+  padding: 9px 13px;
+  text-align: left;
+}
+.screen-peers > p {
+  text-align: center;
+}
+.screen-peers > label {
+  cursor: pointer;
+}
+.screen-peers > :is(label, button):hover {
+  background: var(--soft);
+}
+.screen-peers .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen-peers label:has(:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+.screen-peers input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.screen-quality {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.screen-quality select {
+  width: auto;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.screen-quality select:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+.screen-peers + .screen-quality {
+  margin: 15px 0 5px;
+  justify-content: space-between;
+}
+.screen-peers + .screen-quality select {
+  min-width: 60%;
+}
+dialog.wide:has(.screen-view) {
+  width: min(840px, 91vw);
+  padding: 14px 18px 18px;
+}
+dialog:has(.screen-view) .dialogbar {
+  margin-bottom: 10px;
+}
+dialog.wide:has(.screen-view.expanded) {
+  width: 96vw;
+}
+.screen-picture {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: #060709;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.screen-picture video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  max-height: calc(91vh - 140px);
+}
+.screen-view:has(.screen-peers) .screen-picture video {
+  max-height: calc(91vh - 199px);
+}
+.expanded .screen-picture video {
+  height: calc(91vh - 140px);
+}
+.screen-picture span {
+  position: absolute;
+  color: var(--muted);
+}
+.screen-tools {
+  padding-top: 12px;
+}
+.screen-view .screen-peers {
+  max-height: 100px;
+}
+@media (max-height: 610px) {
+  dialog:has(.screen-peers + .screen-quality) {
+    width: 466px;
+    padding: 12px 20px 16px;
+  }
+  dialog:has(.screen-peers + .screen-quality) :is(.dialogbar, p) {
+    margin-bottom: 8px;
+  }
+  .screen-peers:has(+ .screen-quality) {
+    max-height: 24vh;
+  }
+}
+@media (max-width: 900px) {
+  .chathead:has(.screen-controls .enabled) > small {
+    display: none;
+  }
+}

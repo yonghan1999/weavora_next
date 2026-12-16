@@ -105,8 +105,30 @@ try {
     await guest.getByTitle('打开麦克风').click()
     await host.locator('.roster .speaking').waitFor()
     await guest.getByPlaceholder('发消息给队友…').fill('已连通')
-    await guest.getByTitle('发送').click()
+    await guest.getByTitle('发送', { exact: true }).click()
     await host.getByText('已连通').waitFor()
+
+    // Exercise capture and explicit Blob downloads under the packaged CSP.
+    const click = (p, name) => p.getByRole('button', { name, exact: true }).click()
+    await click(host, '共享屏幕')
+    await click(host, '选择共享内容')
+    await click(guest, '观看屏幕')
+    await guest.waitForFunction(() => document.querySelector('video')?.videoWidth > 0)
+    await click(host, '停止共享')
+    await guest.locator('video').waitFor({ state: 'detached' })
+    await click(guest, '发送文件')
+    const buffer = Buffer.from('存档')
+    await guest
+      .getByLabel('选择文件')
+      .setInputFiles({ name: 'save.dat', mimeType: 'application/octet-stream', buffer })
+    await click(guest, '确认发送')
+    // Exercise the private-disk fallback for runtimes without a system picker.
+    await host.evaluate(() => Reflect.deleteProperty(window, 'showSaveFilePicker'))
+    await click(host, '查看文件传输')
+    await click(host, '接收')
+    const saved = host.waitForEvent('download')
+    await click(host, '保存文件')
+    assert.deepEqual(readFileSync(await (await saved).path()), buffer)
   } else {
     await host.getByTitle('关闭弹窗').click()
     await host.getByTitle('打开麦克风').click()

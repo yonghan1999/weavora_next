@@ -2,10 +2,14 @@ import type { ConnectionIssue, Flags, Member, Network, Profile, RoomEngine, Room
 import { codeFor, nonce, sign, verify, type Verified } from './rtcIdentity'
 import { parseSignalInvite } from './inviteLink'
 import { Link } from './rtcLink'
+import { PeerRelay } from './peerRelay'
+import { FileTransfers } from './fileTransfers'
+import { ScreenShare } from './screenShare'
+import { HostTransfer } from './hostTransfer'
 import { explainFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
-import { chooseNode, numberCenter, OFFICIAL } from './directory'
+import { chooseNode, numberCenter, OFFICIAL, permittedNode } from './directory'
 import { publishNumber } from './roomNumber'
 export { deviceId } from './rtcIdentity'
 
@@ -23,6 +27,7 @@ const manualWaitMs = 90_000
 const signalWaitMs = 35_000
 const punchBudgetMs = 60_000
 const admissionMs = 15_000
+const reconnectGraceMs = signalWaitMs + punchBudgetMs + admissionMs
 const iceAttemptMs = 12_000
 const noRoute = '没能找到可用的连接方式。请双方在大厅点击「检测连接」，或换个网络再试。'
 function profile(input: Profile): Profile {
@@ -39,6 +44,9 @@ function profile(input: Profile): Profile {
 }
 function flags(input: Flags) {
   return { muted: input.muted === true, deaf: input.deaf === true, game: input.game === true }
+}
+function subnet(ip: string) {
+  return ip.slice(0, ip.lastIndexOf('.') + 1)
 }
 function randomPrefix() {
   const bytes = crypto.getRandomValues(new Uint8Array(2))
@@ -93,6 +101,18 @@ export class Room implements RoomEngine {
   private generation = 0
   private meshEpoch = 0
   private rosterDeadline = 0
+  // A missing host is not a vacancy to be claimed. Keep its identity and
+  // address pinned privately while the existing players stay in the room.
+  private offlineHost?: Member
+  private departed = new Set<string>()
+  private unreachableSince = new Map<string, number>()
+  private relay: PeerRelay
+  readonly files = new FileTransfers((transfers) => this.update({ transfers }))
+  readonly screens = new ScreenShare((screen) => this.update({ screen }))
+  private sharingLinks = new Set<Link>()
+  private transfer?: HostTransfer
+  private survey?: { token: string; until: number }
+  private waitingForHost?: number
 
   constructor(
     user: Profile,
@@ -102,8 +122,25 @@ export class Room implements RoomEngine {
     private onGame: (id: string, packet: Uint8Array) => void,
   ) {
     this.me = { ...profile(user), ...defaultFlags }
+    this.relay = new PeerRelay({
+      state: () => this.state,
+      room: () => this.room,
+      user: () => this.me,
+      key: (id) => this.keys.get(id),
+      link: (id) => this.links.get(id),
+      track: options.track,
+      audio: onAudio,
+      game: onGame,
+      control: (id, packet) => this.peerMessage(id, packet),
+      edit: (id, changes) => this.edit(id, changes),
+      pairs: (relayPairs) => this.update({ relayPairs }),
+      error: (error) => this.update({ error }),
+    })
   }
 
+  private get owner() {
+    return this.offlineHost?.id ?? this.state.host
+  }
   private get hosting() {
     return this.state.host === this.state.me
   }
@@ -119,6 +156,7 @@ export class Room implements RoomEngine {
     this.changed()
   }
   private edit(id: string, change: Partial<Member>) {
+    if (change.status === 'connected') this.unreachableSince.delete(id)
     if (this.member(id))
       this.update({ members: this.state.members.map((m) => (m.id === id ? { ...m, ...change } : m)) })
   }
@@ -139,20 +177,43 @@ export class Room implements RoomEngine {
     this.statsTimer = window.setInterval(() => {
       // Periodic membership confirmation also covers a stalled control stream
       // where ICE has not yet noticed a failed peer.
-      if (this.hosting && ++ticks % 4 === 0) this.syncRoster()
-      if (!this.hosting && this.state.phase === 'connected' && Date.now() > this.rosterDeadline) {
+      const refresh = ++ticks % 4 === 0
+      if (this.hosting && refresh) this.syncRoster()
+      if (this.offlineHost) {
+        // A participant can crash without sending a departure. Allow time
+        // for a new direct or relayed path before pruning only that peer.
+        const now = Date.now()
+        for (const { id, status, path } of this.state.members) {
+          if (id === this.state.me) continue
+          if (status !== 'connected') {
+            const since = this.unreachableSince.get(id)
+            if (since === undefined) this.unreachableSince.set(id, now)
+            else if (now - since >= reconnectGraceMs) this.remove(id)
+          } else if (refresh && id > this.state.me && path === 'relay') void this.dial(id)
+        }
+      }
+      if (
+        !this.hosting &&
+        this.state.host &&
+        this.state.phase === 'connected' &&
+        Date.now() > this.rosterDeadline
+      ) {
         const host = this.links.get(this.state.host)
         if (host) this.failed(host)
       }
+      const samples = []
       for (const [id, link] of this.links) {
         if (link.active)
-          void link
-            .stats()
-            .then((stats) => {
-              if (!link.closed) this.edit(id, stats)
-            })
-            .catch(() => {})
+          samples.push(
+            link
+              .stats()
+              .then((stats) => {
+                if (!link.closed) this.edit(id, stats)
+              })
+              .catch(() => {}),
+          )
       }
+      void Promise.all(samples).then(() => this.relay.tick())
     }, 3000)
   }
   create(name: string, max: number, password = '') {
@@ -360,13 +421,13 @@ export class Room implements RoomEngine {
     if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
       throw Error('请使用房主生成的邀请')
     if (guestFirst && offer.local) throw Error('请让房主在在线联机模式下发送手动邀请')
-    const host = this.state.host
+    const host = this.owner
     if (host && (host !== offer.from || this.room !== offer.room || this.keys.get(host) !== offer.key))
       throw Error('房主身份已变更，请重新加入')
     if (this.done) throw Error('已取消加入')
     this.room = offer.room
     this.keys.set(offer.from, offer.key)
-    this.update({ host: offer.from, progress: '正在安全连接房主…' })
+    if (!this.offlineHost) this.update({ host: offer.from, progress: '正在安全连接房主…' })
     const link = this.link(offer.from)
     link.call = offer.call
     link.round = offer.round
@@ -448,11 +509,20 @@ export class Room implements RoomEngine {
     if (this.done) throw Error('房间已关闭')
     const link = new Link(this.options.stun, !this.options.allowLocal)
     link.peer = peer
+    this.relay.bind(link)
     this.pending.add(link)
     link.onOpen = () => {
       if (link.closed) return
       link.manualDeadline = undefined
-      if (peer === this.state.host) {
+      if (link.mesh) {
+        if (this.state.phase === 'connected' && this.keys.has(peer) && this.links.get(peer) === link) {
+          this.enable(link)
+          if (peer === this.state.host) this.syncWithHost(link)
+          else if (this.hosting) this.syncRoster()
+        }
+        return
+      }
+      if (peer === this.owner) {
         if (link === this.request) this.request = undefined
         clearTimeout(this.joinTimer)
         if (!link.send({ type: 'hello', user: this.me, password: this.password })) return this.failed(link)
@@ -466,22 +536,24 @@ export class Room implements RoomEngine {
       } else if (this.hosting && (link.guestFirst || link.round)) {
         link.timeout(admissionMs, () => this.failed(link))
         if (link.guestFirst) this.update({ answerDeadline: undefined, progress: '正在验证队友…' })
-      } else if (this.state.phase === 'connected' && !this.hosting && peer && this.keys.has(peer))
-        this.enable(link)
+      }
     }
     link.onClose = () => this.failed(link)
     let last = Date.now(),
       budget = 60
     link.onMessage = ({ data }) => {
       if (link.closed) return
-      const host = link.peer === this.state.host
+      const host = link.peer === this.owner
       try {
         if (typeof data !== 'string' || data.length > 64000) throw Error()
         const packet = JSON.parse(data)
         // Chat floods must never consume capacity reserved for revocations.
         if (
           packet.type !== 'bye' &&
-          !(host && ['welcome', 'roster', 'refresh', 'denied'].includes(packet.type))
+          !(
+            host &&
+            ['welcome', 'roster', 'refresh', 'denied', 'handoff', 'survey', 'hostBans'].includes(packet.type)
+          )
         ) {
           const now = Date.now()
           budget = Math.min(60, budget + (now - last) / 50) - 1
@@ -528,22 +600,41 @@ export class Room implements RoomEngine {
       }
       if (status === 'failed' || status === 'closed') this.failed(link)
       else if (link.active && status === 'disconnected') {
-        this.edit(link.peer, { status: 'reconnecting', ping: undefined })
-        if (link.peer === this.state.host) this.suspendMesh()
-        else if (this.hosting) this.syncRoster()
+        this.detachSharing(link)
+        if (link.peer === this.owner) this.detachHost()
+        else if (this.hosting) {
+          this.relay.drop(link.peer)
+          this.edit(link.peer, { status: 'reconnecting', ping: undefined })
+        } else return this.failed(link)
         link.timeout(12000, () => this.failed(link))
       } else if (!link.active && status === 'connected') {
         link.iceConnected = true
       } else if (link.active && status === 'connected') {
         link.clearTimeout()
         this.edit(link.peer, { status: 'connected' })
-        if (link.peer === this.state.host) {
+        if (link.peer === this.owner) {
           link.timeout(15000, () => this.failed(link))
           link.send({ type: 'sync' })
-        } else if (this.hosting) this.syncRoster()
+        } else if (this.hosting) {
+          this.attachSharing(link)
+          this.syncRoster()
+        }
       }
     }
     return link
+  }
+  // Only authenticated, active direct links may carry personal data. A
+  // replacement link must never inherit permission to see an existing share.
+  private attachSharing(link: Link) {
+    if (this.sharingLinks.has(link) || this.done || this.transfer) return
+    this.sharingLinks.add(link)
+    this.files.attach(link.peer, link.file)
+    this.screens.attach(link.peer, link.screen, link.video)
+  }
+  private detachSharing(link: Link) {
+    if (!this.sharingLinks.delete(link)) return
+    this.files.detach(link.peer)
+    this.screens.detach(link.peer)
   }
   private enable(link: Link) {
     if (link.closed || link.active) return
@@ -558,22 +649,57 @@ export class Room implements RoomEngine {
     void link.enable(this.options.track).catch(() => {
       if (!link.closed) this.update({ error: '语音发送失败，请检查麦克风' })
     })
+    this.relay.drop(id)
+    this.attachSharing(link)
     this.onAudio(id, link.remoteTrack)
-    this.edit(id, { status: 'connected', path: undefined, family: undefined })
+    this.edit(id, {
+      status: 'connected',
+      path: undefined,
+      family: undefined,
+      via: undefined,
+      relayPing: undefined,
+      ping: undefined,
+      loss: undefined,
+    })
     link.send({ type: 'user', user: this.me })
+    if (this.survey) this.sendPaths()
   }
 
-  // Membership is authoritative only on the host channel. Chat and IP packets
-  // are never forwarded. The sender is always the authenticated link peer.
+  private peerLeft(from: string) {
+    if (from === this.owner || from === this.state.me || !this.member(from)) return
+    // Participants may notice a host outage at different times. A roster
+    // already in flight must not resurrect a peer that just said goodbye.
+    if (!this.hosting) this.departed.add(from)
+    this.remove(from)
+  }
+
+  // An authenticated endpoint can speak only for itself, including when
+  // leaving or retrying its own signed mesh exchange. No host commands.
+  private peerMessage(from: string, packet: Record<string, unknown>) {
+    const { type, user, text } = packet
+    if (!this.hosting && type === 'peerLeft') {
+      this.peerLeft(from)
+    } else if (this.offlineHost && type === 'peerMesh' && typeof text === 'string' && text.length < 39_000) {
+      void this.mesh(from, text).catch(() => {})
+    } else if (type === 'chat' && typeof text === 'string' && text.trim() && text.length <= 2000) {
+      this.message(text, from)
+    } else if (type === 'user' && user) {
+      this.edit(from, { ...profile(user as Profile), ...flags(user as Flags) })
+    } else if (type === 'flags' && user) {
+      this.edit(from, flags(user as Flags))
+    }
+  }
+
   private receive(link: Link, packet: Record<string, unknown>) {
     const from = link.peer
-    const host = from === this.state.host
-    const { type, user, text, id } = packet
+    const host = from === this.owner
+    const { type, text, id } = packet
     if (!link.active) {
       if (this.hosting && type === 'hello') this.admit(link, packet)
       else if (host && type === 'welcome') {
         this.roster(packet.list, packet.name, packet.max, packet.locked)
         this.guest?.stop()
+        this.guest = undefined
         this.enable(link)
         clearTimeout(this.joinTimer)
         this.update({ phase: 'connected', answer: '', expires: 0, progress: '', error: '' })
@@ -582,16 +708,32 @@ export class Room implements RoomEngine {
         this.close(packet.full ? '房间人数已满' : '房间密码错误或邀请已撤销')
       return
     }
+    if (this.transfer && (type === 'directPeers' || type === 'acceptedHost')) {
+      this.transfer.receive(from, packet)
+      return
+    }
+    if (host && this.links.get(from) === link) {
+      if (type === 'survey' && typeof packet.token === 'string') {
+        this.survey = { token: packet.token, until: Date.now() + 2000 }
+        this.sendPaths()
+        return
+      }
+      if (type === 'hostBans') {
+        if (!Array.isArray(packet.keys) || packet.keys.length > 256) throw Error()
+        for (const key of packet.keys) {
+          if (typeof key !== 'string' || !/^[\w-]{87}$/.test(key)) throw Error()
+          this.banned.add(key)
+        }
+        return
+      }
+      if (type === 'handoff') return this.handoff(link, packet)
+    }
     if (type === 'bye') {
-      if (host) this.close(packet.kicked ? '你已被房主移出房间' : '房主已关闭房间')
-      else if (this.hosting) this.remove(from)
-      else this.discard(link)
-    } else if (type === 'chat' && typeof text === 'string' && text.trim() && text.length <= 2000) {
-      this.message(text, from)
-    } else if (type === 'user' && user) {
-      this.edit(from, { ...profile(user as Profile), ...flags(user as Flags) })
-    } else if (type === 'flags' && user) {
-      this.edit(from, flags(user as Flags))
+      if (host && packet.kicked) this.close('你已被房主移出房间')
+      else if (host) this.failed(link)
+      else this.peerLeft(from)
+    } else if (type === 'routes') {
+      this.relay.report(from, packet.report)
     } else if (
       host &&
       type === 'refresh' &&
@@ -601,20 +743,29 @@ export class Room implements RoomEngine {
     ) {
       this.route.code = text
     } else if (this.hosting && type === 'sync') {
+      const route = this.source.get(link)
+      if (route && this.state[route]) link.send({ type: 'refresh', text: this.state[route] })
       this.syncRoster(link)
     } else if (host && type === 'roster' && link.pc.connectionState === 'connected') {
+      const returning = !!this.offlineHost
       this.roster(packet.list)
+      if (returning) {
+        this.attachSharing(link)
+        this.onAudio(from, link.remoteTrack)
+        link.send({ type: 'user', user: this.me })
+      }
       this.resumeMesh()
     } else if (type === 'mesh' && typeof id === 'string' && typeof text === 'string' && text.length < 60000) {
       if (this.hosting && from !== id) this.links.get(id)?.send({ type, id: from, text })
       else if (host && this.keys.has(id) && id !== from) void this.mesh(id, text).catch(() => {})
-    }
+    } else this.peerMessage(from, packet)
   }
   private admit(link: Link, packet: Record<string, unknown>) {
     const id = link.peer
     const existing = this.member(id)
     const full = !existing && this.state.members.length >= this.state.max
     if (
+      this.transfer ||
       !link.key ||
       full ||
       packet.password !== this.password ||
@@ -629,8 +780,8 @@ export class Room implements RoomEngine {
     }
     const user = packet.user as Profile & Flags
     const members = this.state.members
-    const prefix = members[0].ip.slice(0, -1)
-    let n = 2
+    const prefix = subnet(members[0].ip)
+    let n = 1
     while (members.some((m) => m.ip === prefix + n)) n++
     const guest: Member = {
       ...profile(user),
@@ -663,9 +814,10 @@ export class Room implements RoomEngine {
     this.syncRoster()
   }
   private list() {
-    return this.state.members
-      .filter((m) => m.status === 'connected')
-      .map(({ id, name, ip }) => ({ id, name, ip, key: this.keys.get(id) }))
+    // A broken host leg is not a revocation. Keep admitted members in the
+    // signed-in roster during their reconnect grace period so their healthy
+    // peer links survive. Removal, kick and reservation expiry still prune it.
+    return this.state.members.map(({ id, name, ip }) => ({ id, name, ip, key: this.keys.get(id) }))
   }
   private syncRoster(target?: Link) {
     const packet = { type: 'roster', list: this.list() }
@@ -675,7 +827,7 @@ export class Room implements RoomEngine {
     }
   }
   private roster(list: unknown, name?: unknown, max?: unknown, locked?: unknown) {
-    if (!Array.isArray(list) || list.length < 2 || list.length > 12 || list[0].id !== this.state.host)
+    if (!Array.isArray(list) || list.length < 2 || list.length > 12 || list[0].id !== this.owner)
       return invalid()
     if (
       name !== undefined &&
@@ -689,7 +841,7 @@ export class Room implements RoomEngine {
       return invalid()
     const ids = new Set<string>(),
       ips = new Set<string>()
-    const prefix = list[0].ip.slice(0, -1)
+    const prefix = subnet(list[0].ip)
     if (
       !/^10\.(\d{1,3})\.(\d{1,3})\.$/.test(prefix) ||
       prefix.split('.').some((v: string) => +v > 255 || /^0\d/.test(v))
@@ -704,17 +856,16 @@ export class Room implements RoomEngine {
         typeof ip !== 'string' ||
         !ip.startsWith(prefix) ||
         !/^(?:[1-9]|1[012])$/.test(ip.slice(prefix.length)) ||
-        (index === 0
-          ? ip !== prefix + 1
-          : typeof key !== 'string' || key.length !== 87 || (this.keys.has(id) && this.keys.get(id) !== key))
+        (index > 0 &&
+          (typeof key !== 'string' || key.length !== 87 || (this.keys.has(id) && this.keys.get(id) !== key)))
       )
         return invalid()
-      const previous = this.member(id)
+      const previous = this.member(id) ?? (id === this.offlineHost?.id ? this.offlineHost : undefined)
       if (previous && previous.ip !== ip) return invalid()
       ids.add(id)
       ips.add(ip)
       return (
-        this.member(id) ?? {
+        previous ?? {
           ...defaultFlags,
           ...profile({ name, avatar: '' }),
           id,
@@ -726,44 +877,223 @@ export class Room implements RoomEngine {
     })
     if (!ids.has(this.state.me)) return invalid()
     for (const member of this.state.members) if (!ids.has(member.id)) this.remove(member.id)
-    for (const item of list.slice(1)) if (item.id !== this.state.me) this.keys.set(item.id, item.key)
+    for (const id of this.departed) if (!ids.has(id)) this.departed.delete(id)
+    for (const item of list.slice(1))
+      if (item.id !== this.state.me && !this.departed.has(item.id)) this.keys.set(item.id, item.key)
     if (this.state.members.length)
-      for (const member of members) if (!this.member(member.id)) this.message(member.name + ' 加入了房间')
-    this.update({ members, ...(typeof name === 'string' && { name, max: Number(max), locked: !!locked }) })
+      for (const member of members)
+        if (!this.member(member.id) && !this.departed.has(member.id))
+          this.message(member.name + ' 加入了房间')
+    // Restore authority only after validating the complete roster on the
+    // pinned host's authenticated link, never from a peer announcement.
+    this.offlineHost = undefined
+    this.unreachableSince.clear()
+    this.update({
+      host: members[0].id,
+      members: members.filter((m) => !this.departed.has(m.id)).map((m) => this.member(m.id) ?? m),
+      ...(typeof name === 'string' && { name, max: Number(max), locked: !!locked }),
+    })
     function invalid(): never {
       throw Error('成员信息无效')
     }
   }
-  private suspendMesh() {
+  private sendPaths() {
+    const survey = this.survey
+    if (!survey || survey.until < Date.now()) return
+    const paths = [...this.links.values()]
+      .filter(
+        (link) =>
+          link.active && link.peer !== this.state.host && this.member(link.peer)?.status === 'connected',
+      )
+      .map((link) => link.peer)
+    this.links.get(this.state.host)?.send({ type: 'directPeers', token: survey.token, paths })
+  }
+
+  private syncWithHost(link: Link) {
+    clearTimeout(this.waitingForHost)
+    this.waitingForHost = undefined
+    this.rosterDeadline = Date.now() + 35_000
+    this.update({ progress: '' })
+    link.send({ type: 'sync' })
+  }
+
+  // This runs only on the previous host's admitted, ordered DTLS channel.
+  // Never accept a new address, password or device identity from this packet.
+  private handoff(old: Link, packet: Record<string, unknown>) {
+    const { host, token, salt } = packet
+    if (typeof host === 'string' && this.departed.has(host)) {
+      // The proposed successor left before the old host noticed.
+      this.route = undefined
+      return this.failed(old)
+    }
+    const next = typeof host === 'string' && this.member(host)
+    if (
+      !next ||
+      next.id === old.peer ||
+      typeof token !== 'string' ||
+      !/^[\w-]{22}$/.test(token) ||
+      (salt !== undefined && (typeof salt !== 'string' || !/^[\w-]{22}$/.test(salt)))
+    )
+      throw Error()
+    const elected = next.id === this.state.me
+    const key = this.keys.get(next.id)
+    if (!elected && !key) throw Error()
+    const route =
+      this.route && (packet.route === 'code' || packet.route === 'lanCode') ? packet.route : undefined
+    const url = route === 'code' ? this.route?.url : route === 'lanCode' ? this.options.lan : ''
+    old.send({ type: 'acceptedHost', token })
+    this.survey = undefined
     this.meshEpoch++
+    this.guest?.stop()
+    this.guest = undefined
+    clearTimeout(this.joinTimer)
     for (const timer of this.lost.values()) clearTimeout(timer)
     this.lost.clear()
-    for (const [id, link] of this.links) if (id !== this.state.host) this.discard(link)
+    this.unreachableSince.clear()
+    if (elected) this.departed.clear()
+    if (this.offlineHost) {
+      this.discard(old)
+      this.keys.delete(old.peer)
+      this.offlineHost = undefined
+    } else this.remove(old.peer)
+    const members = this.state.members.filter((m) => m.id !== next.id)
+    // Keep admitted links, audio tracks, game IPs and remote device keys.
     this.update({
-      phase: 'reconnecting',
-      progress: '等待网络恢复…',
-      members: this.state.members.map((m) =>
-        m.id === this.state.me ? m : { ...m, status: 'reconnecting', ping: undefined, loss: undefined },
-      ),
+      host: next.id,
+      members: [this.member(next.id)!, ...members],
+      phase: 'connected',
+      progress: '',
+      error: '',
     })
+    this.message(elected ? '你已接任房主，可以继续邀请队友' : next.name + ' 已接任房主')
+    if (elected) {
+      this.route = undefined
+      const server = route === 'code' && url ? url : ''
+      const directory =
+        server && packet.directory === true && permittedNode(this.options.center ?? OFFICIAL, server)
+          ? this.options.directory
+          : undefined
+      this.options = { ...this.options, server, directory, lan: route === 'lanCode' ? this.options.lan : '' }
+      this.node = server || undefined
+      this.update({ signalUrl: server, manualOnly: !url, publicSignals: !!directory })
+      const peers = new Set(Array.isArray(packet.peers) ? packet.peers : [])
+      for (const { id } of members) {
+        const link = this.links.get(id)
+        if (link && route && url && peers.has(id)) this.source.set(link, route)
+        if (!link?.active) this.reserve(id)
+      }
+      this.rotate(salt)
+      this.syncRoster()
+      return
+    }
+    // A LAN hub may have lived on the departing player's PC. Never send
+    // new credentials to that host or follow a replacement URL from a peer.
+    if (!route || (route === 'lanCode' && this.route?.url !== this.options.lan)) this.route = undefined
+    else if (this.route) this.route.code = '' // never reconnect using the retired host's invitation
+    this.resumeMesh()
+    const link = this.links.get(next.id)
+    if (link?.active) return this.syncWithHost(link)
+    this.update({ progress: '正在连接新房主…' })
+    // The departing host might have been the only path. Let an in-flight
+    // direct connection finish, then try the previously approved service.
+    this.waitingForHost = window.setTimeout(
+      () => {
+        this.waitingForHost = undefined
+        if (this.done || this.state.host !== next.id || this.links.get(next.id)?.active) return
+        const pending = this.links.get(next.id)
+        if (pending) this.discard(pending)
+        this.detachHost()
+        if (this.route?.code) this.connect()
+      },
+      this.route && salt ? 2000 : 25_000,
+    )
+    if (salt && this.route) {
+      const route = this.route
+      void codeFor(salt, key)
+        .then((code) => {
+          if (this.route === route && !route.code) route.code = code
+        })
+        .catch(() => {})
+    }
   }
+
+  private reserve(id: string) {
+    clearTimeout(this.lost.get(id))
+    this.lost.set(
+      id,
+      window.setTimeout(() => this.remove(id), reconnectGraceMs),
+    )
+  }
+
+  private detachHost() {
+    const host = this.member(this.state.host)
+    if (!host || this.hosting || this.offlineHost) return
+    this.offlineHost = {
+      ...host,
+      status: 'connected',
+      path: undefined,
+      via: undefined,
+      ping: undefined,
+      loss: undefined,
+      family: undefined,
+      relayPing: undefined,
+    }
+    this.survey = undefined
+    this.meshEpoch++
+    this.relay.drop(host.id)
+    if (this.links.get(host.id)?.active) this.onAudio(host.id, null)
+    this.update({
+      host: '',
+      members: this.state.members.filter((m) => m.id !== host.id),
+      phase: 'connected',
+      progress: '',
+      error: '',
+    })
+    this.message('房主已离线，房间保留。')
+    this.relay.sync()
+  }
+
+  // Exhausting a recovery attempt ends just that attempt. Initial admission
+  // failures, explicit removal and invalid authoritative rosters stay fatal.
+  private connectionFailed(error: string, issue?: ConnectionIssue) {
+    if (!this.offlineHost) return this.close(error, issue)
+    clearTimeout(this.joinTimer)
+    this.guest?.stop()
+    this.guest = undefined
+    for (const link of this.pending) if (link.peer === this.owner) this.discard(link)
+    this.update({ error: '', progress: '' })
+  }
+
   private resumeMesh() {
     this.links.get(this.state.host)?.clearTimeout()
     this.rosterDeadline = Date.now() + 35_000
-    if (this.state.phase === 'reconnecting') this.update({ phase: 'connected', progress: '' })
+    this.relay.sync()
     for (const member of this.state.members) {
       if (member.id !== this.state.host && member.id > this.state.me) void this.dial(member.id)
     }
   }
+  private exchangeMesh(id: string, text: string) {
+    if (this.offlineHost) return this.relay.exchange(id, text)
+    return this.links.get(this.state.host)?.send({ type: 'mesh', id, text })
+  }
   private async dial(id: string) {
-    if (this.links.has(id) || !this.keys.has(id) || this.state.phase !== 'connected') return
+    if (
+      this.hosting ||
+      id === this.owner ||
+      (this.offlineHost && this.member(id)?.path !== 'relay') ||
+      this.links.has(id) ||
+      !this.keys.has(id) ||
+      this.state.phase !== 'connected'
+    )
+      return
     const link = this.link(id)
+    link.mesh = true
     this.links.set(id, link)
     link.timeout(25_000, () => this.failed(link))
     try {
       const text = await this.description('mesh', link)
       if (link.closed) return
-      if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text })) return this.failed(link)
+      if (!this.exchangeMesh(id, text)) return this.failed(link)
       // Start the remote gathering/response deadline after the offer was sent.
       link.timeout(25_000, () => this.failed(link))
     } catch {
@@ -771,7 +1101,7 @@ export class Room implements RoomEngine {
     }
   }
   private async mesh(id: string, text: string) {
-    if (this.state.phase !== 'connected') return
+    if (this.state.phase !== 'connected' || this.hosting || id === this.owner || !this.member(id)) return
     const epoch = this.meshEpoch
     const sdp = await this.packet('mesh', text)
     if (
@@ -785,9 +1115,10 @@ export class Room implements RoomEngine {
       return
     const prior = this.links.get(id)
     if (sdp.type === 'answer' && prior) return this.acceptFor(prior, sdp)
-    if (sdp.type !== 'offer' || id > this.state.me) return
+    if (sdp.type !== 'offer' || id > this.state.me || (this.offlineHost && prior?.active)) return
     if (prior) this.discard(prior)
     const link = this.link(id)
+    link.mesh = true
     this.links.set(id, link)
     link.call = sdp.call
     link.key = sdp.key
@@ -796,7 +1127,7 @@ export class Room implements RoomEngine {
     try {
       const answer = await this.description('mesh', link, sdp)
       if (link.closed) return
-      if (!this.links.get(this.state.host)?.send({ type: 'mesh', id, text: answer })) return this.failed(link)
+      if (!this.exchangeMesh(id, answer)) return this.failed(link)
       link.timeout(25_000, () => this.failed(link))
     } catch {
       this.failed(link)
@@ -804,16 +1135,21 @@ export class Room implements RoomEngine {
   }
 
   revoke() {
-    if (!this.hosting || this.done) return
+    if (!this.hosting || this.done || this.transfer) return
+    this.rotate()
+  }
+
+  private rotate(salt?: string) {
     this.generation++
-    for (const link of this.pending) this.discard(link)
+    for (const link of this.pending) if (!link.mesh) this.discard(link)
     for (const signal of this.signals.values()) signal.stop()
     this.signals.clear()
     this.stopNumber()
     this.update({ code: '', lanCode: '', link: false, progress: '', error: '', signalError: '' })
-    if (this.options.directory && !this.options.allowLocal) void this.publishPublic()
-    else if (this.options.server) void this.publish('code', this.options.server)
-    if (this.options.allowLocal && this.options.lan) void this.publish('lanCode', this.options.lan)
+    if (this.options.directory && !this.options.allowLocal && !this.node) void this.publishPublic()
+    else if (this.node || this.options.server)
+      void this.publish('code', this.node || this.options.server, salt)
+    if (this.options.allowLocal && this.options.lan) void this.publish('lanCode', this.options.lan, salt)
     clearTimeout(this.renewTimer)
     this.renewTimer = window.setTimeout(() => this.revoke(), 6 * 60 * 60_000)
   }
@@ -931,10 +1267,9 @@ export class Room implements RoomEngine {
     }
   }
 
-  private async publish(route: Route, url: string) {
+  private async publish(route: Route, url: string, salt = nonce()) {
     const generation = this.generation
     try {
-      const salt = nonce()
       const code = await codeFor(salt)
       if (this.done || generation !== this.generation) return
       const attempts = new Map<string, HostAttempt>()
@@ -1034,12 +1369,13 @@ export class Room implements RoomEngine {
     let deadline = 0
     let attempts = 0
     const expire = () => {
+      if (this.guest !== signal) return
       const issue =
         current?.inviteStatus && !this.options.allowLocal ? explainFailure(current, false, false) : undefined
       const timeout = deadline
         ? '连接超时。请双方检查网络后重新邀请。'
         : '未收到房主的邀请，请确认邀请有效且房主在线。'
-      this.close(issue?.title ?? (this.state.error || timeout), issue)
+      this.connectionFailed(issue?.title ?? (this.state.error || timeout), issue)
     }
     this.joinTimer = window.setTimeout(expire, signalWaitMs)
     this.update({ progress: '正在寻找房间…' })
@@ -1071,8 +1407,11 @@ export class Room implements RoomEngine {
       if (attempts < 3) {
         link.retry = () => {
           void reverse(id, link).catch((e) => {
-            if (current === link || (current?.previous === link.call && !current.closed))
-              this.close(reason(e))
+            if (
+              this.guest === signal &&
+              (current === link || (current?.previous === link.call && !current.closed))
+            )
+              this.connectionFailed(reason(e))
           })
         }
       }
@@ -1092,7 +1431,7 @@ export class Room implements RoomEngine {
           if (text === 'denied:' + link.call) return this.close('你已被房主移出房间')
           if (text === 'retry:' + link.call && !link.answerAccepted) {
             if (link.retry) return link.retry()
-            return this.close('没能连上房主，请双方检查网络后重新邀请')
+            return this.connectionFailed('没能连上房主，请双方检查网络后重新邀请')
           }
           if (link.round === 1 || link.answerAccepted) return
           void this.packet('signal', text)
@@ -1102,7 +1441,8 @@ export class Room implements RoomEngine {
               arm(id, link)
             })
             .catch(() => {
-              if (link === current && link.closed) this.close('没能确认这次应答，请重新邀请')
+              if (this.guest === signal && link === current && link.closed)
+                this.connectionFailed('没能确认这次应答，请重新邀请')
             })
           return
         }
@@ -1129,17 +1469,17 @@ export class Room implements RoomEngine {
             await signal.send(id, packet)
           })
           .catch((e) => {
-            if (this.guest === signal && token === epoch) this.close(reason(e))
+            if (this.guest === signal && token === epoch) this.connectionFailed(reason(e))
           })
       },
       error: (error, rejected) => {
         if (current?.channelOpened) return signal.stop()
-        if ((rejected && this.state.phase !== 'reconnecting') || attempts >= 3) return this.close(error)
+        if ((rejected && !this.offlineHost) || attempts >= 3) return this.connectionFailed(error)
         epoch++
         started = false
         current = undefined
-        for (const link of this.pending) if (link.peer === this.state.host) this.discard(link)
-        this.update({ error, progress: '正在重新连接邀请服务…' })
+        for (const link of this.pending) if (link.peer === this.owner) this.discard(link)
+        if (!this.offlineHost) this.update({ error, progress: '正在重新连接邀请服务…' })
       },
     }))
   }
@@ -1157,25 +1497,21 @@ export class Room implements RoomEngine {
       !link.active &&
       link.inviteStatus &&
       !this.options.allowLocal &&
-      (id === this.state.host || (this.hosting && !!id))
+      (id === this.owner || (this.hosting && !!id))
         ? explainFailure(link, this.hosting, !this.route && !this.source.has(link))
         : undefined
     this.discard(link)
-    if (id === this.state.host) {
-      if (link.active && this.route) {
-        this.suspendMesh()
-        this.connect()
-      } else
-        this.close(link.active ? '和房主断开了连接，请向房主索取新邀请' : (issue?.title ?? failed), issue)
+    if (id === this.owner) {
+      if (link.mesh && !link.active && this.waitingForHost) return
+      if (link.active) {
+        this.detachHost()
+        if (this.route?.code) this.connect()
+      } else this.connectionFailed(issue?.title ?? failed, issue)
     } else if (this.hosting) {
-      if (link.active && !this.source.has(link)) this.remove(id)
-      else if (link.active) {
+      if (link.active) {
         this.edit(id, { status: 'reconnecting', ping: undefined })
         this.syncRoster()
-        this.lost.set(
-          id,
-          window.setTimeout(() => this.remove(id), signalWaitMs + punchBudgetMs + admissionMs),
-        )
+        this.reserve(id)
       } else
         this.update({
           progress: '',
@@ -1183,7 +1519,15 @@ export class Room implements RoomEngine {
           issue: this.source.has(link) ? undefined : issue,
         })
     } else if (this.keys.has(id)) {
-      this.edit(id, { status: 'reconnecting', ping: undefined })
+      if (this.member(id)?.path !== 'relay')
+        this.edit(id, {
+          status: 'reconnecting',
+          path: undefined,
+          family: undefined,
+          ping: undefined,
+          loss: undefined,
+        })
+      this.relay.sync()
       if (id > this.state.me)
         this.lost.set(
           id,
@@ -1193,9 +1537,13 @@ export class Room implements RoomEngine {
   }
   private discard(link: Link) {
     if (link.closed) return
+    this.detachSharing(link)
     this.pending.delete(link)
     if (this.links.get(link.peer) === link) this.links.delete(link.peer)
-    if (link.active) this.onAudio(link.peer, null)
+    if (link.active) {
+      this.relay.drop(link.peer)
+      this.onAudio(link.peer, null)
+    }
     link.close()
     if (link === this.manual) this.clearManual()
     if (link === this.request) this.request = undefined
@@ -1219,7 +1567,9 @@ export class Room implements RoomEngine {
     this.lost.delete(id)
     const link = this.links.get(id)
     if (link) this.discard(link)
+    this.relay.drop(id)
     this.keys.delete(id)
+    this.unreachableSince.delete(id)
     this.update({ members: this.state.members.filter((m) => m.id !== id) })
     this.message(member.name + ' 离开了房间')
     if (this.hosting) this.syncRoster()
@@ -1235,9 +1585,10 @@ export class Room implements RoomEngine {
     }
     this.revoke()
   }
-  private broadcast(packet: object) {
-    let sent = 0
-    for (const link of this.links.values()) if (link.active && link.send(packet)) sent++
+  private broadcast(packet: { type: string; [key: string]: unknown }) {
+    let sent = this.relay.broadcast(packet)
+    for (const link of this.links.values())
+      if (link.active && link.peer !== this.offlineHost?.id && link.send(packet)) sent++
     return sent
   }
   send(input: string) {
@@ -1261,28 +1612,63 @@ export class Room implements RoomEngine {
   }
   game(id: string, packet: Uint8Array) {
     const link = this.links.get(id)
-    if (
-      !link?.active ||
-      !this.me.game ||
-      !this.member(id)?.game ||
-      packet.length < 20 ||
-      packet.length > 1500 ||
-      link.game.readyState !== 'open' ||
-      link.game.bufferedAmount >= 128 * 1024
-    )
-      return
+    if (!this.me.game || !this.member(id)?.game || packet.length < 20 || packet.length > 1500) return
+    if (!link?.active) return this.relay.game(id, packet)
+    if (link.game.readyState !== 'open' || link.game.bufferedAmount >= 128 * 1024) return
     try {
       link.game.send(new Uint8Array(packet))
     } catch {
       /* Unreliable datagram channel. */
     }
   }
-  leave() {
-    this.broadcast({ type: 'bye' })
-    this.close('')
+  private stopSharing() {
+    this.screens.close()
+    this.files.close()
+    this.sharingLinks.clear()
+  }
+  leave(immediate = false): Promise<void> {
+    // Stop capturing immediately, before the bounded host handoff wait.
+    this.stopSharing()
+    if (this.transfer) return this.transfer.finished
+    if (!this.hosting && !immediate && !this.done && this.state.members.some((m) => m.path === 'relay')) {
+      return this.relay.depart().then(() => {
+        this.broadcast({ type: 'bye' })
+        this.close('')
+      })
+    }
+    if (!this.hosting || this.done || this.state.members.length === 1) {
+      this.broadcast({ type: 'bye' })
+      this.close('')
+      return Promise.resolve()
+    }
+    // Stop issuing invites during the survey. Existing connections stay
+    // up until they receive the handoff or the bounded exit deadline.
+    this.generation++
+    clearTimeout(this.renewTimer)
+    this.stopNumber()
+    for (const signal of this.signals.values()) signal.stop()
+    this.signals.clear()
+    const transfer = (this.transfer = new HostTransfer(
+      () =>
+        this.state.members.flatMap((m) => {
+          const link = this.links.get(m.id)
+          return link?.active &&
+            !link.closed &&
+            m.status === 'connected' &&
+            link.control.readyState === 'open'
+            ? [{ link, route: this.source.get(link) }]
+            : []
+        }),
+      this.banned,
+      !!this.options.directory,
+    ))
+    const finished = transfer.finished.then(() => this.close(''))
+    transfer.start(immediate)
+    return finished
   }
   private close(error: string, issue?: ConnectionIssue) {
     if (this.done) return
+    this.stopSharing()
     this.stopNumber()
     this.guest?.stop()
     this.route = undefined
@@ -1292,16 +1678,24 @@ export class Room implements RoomEngine {
     clearTimeout(this.joinTimer)
     clearTimeout(this.renewTimer)
     clearInterval(this.statsTimer)
+    clearTimeout(this.waitingForHost)
+    this.offlineHost = undefined
+    this.relay.close()
     for (const timer of this.lost.values()) clearTimeout(timer)
     for (const link of this.pending) this.discard(link)
     for (const link of this.links.values()) this.discard(link)
     this.keys.clear()
     this.lost.clear()
     this.banned.clear()
+    this.departed.clear()
+    this.unreachableSince.clear()
     this.password = ''
     this.update({
       ...initial(),
+      transfers: undefined,
+      screen: undefined,
       phase: 'closed',
+      relayPairs: 0,
       error,
       issue,
       guestRequest: undefined,

@@ -37,7 +37,7 @@ func TestDesktopWebView2(t *testing.T) {
 	defer windows.CoUninitialize()
 	app := New()
 	app.browser.profile = filepath.Join(os.TempDir(), "WeavoraLite-WebView2-test")
-	var escaped, received atomic.Bool
+	var escaped, received, acknowledged atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		escaped.Store(true)
 		w.WriteHeader(http.StatusOK)
@@ -51,6 +51,12 @@ func TestDesktopWebView2(t *testing.T) {
                 if (e.detail === "mute") {
                     location.assign(%q)
                     setTimeout(() => fetch("/done", { method: "POST" }), 600)
+                }
+            })
+            let closeEvents = 0
+            addEventListener('weavora-close', () => {
+                if (++closeEvents === 1) {
+                    setTimeout(() => fetch("/desktop/close?events=" + closeEvents, {method:"POST"}), 100)
                 }
             })
             fetch("/start", {method: "POST"})
@@ -75,8 +81,19 @@ func TestDesktopWebView2(t *testing.T) {
 			return
 		}
 		received.Store(true)
-		_ = app.execute(command{action: "close"})
+		// A second Alt+F4 during handoff should not start a second exit.
+		hwnd := app.handle.Load()
+		postMessage.Call(hwnd, wmClose, 0, 0)
+		postMessage.Call(hwnd, wmClose, 0, 0)
 		w.WriteHeader(204)
+	})
+	mux.HandleFunc("POST /desktop/close", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "http://"+r.Host {
+			w.WriteHeader(403)
+			return
+		}
+		acknowledged.Store(r.URL.Query().Get("events") == "1")
+		app.ServeHTTP(w, r)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -89,5 +106,8 @@ func TestDesktopWebView2(t *testing.T) {
 	}
 	if escaped.Load() || !received.Load() {
 		t.Fatal("unexpected navigation or WebView failed to acknowledge the hotkey")
+	}
+	if !acknowledged.Load() {
+		t.Fatal("WebView did not acknowledge exactly one native close request")
 	}
 }

@@ -18,7 +18,9 @@ async function start(page: Page, nickname: string) {
   })
 }
 
-test('two separate profiles exchange an invite, chat, toggle audio and disband', async ({ browser }) => {
+test('a guest stays in the room with chat, audio and invitation controls when the host leaves', async ({
+  browser,
+}) => {
   const host = await browser.newPage(),
     guest = await browser.newPage()
   const errors: string[] = []
@@ -50,9 +52,23 @@ test('two separate profiles exchange an invite, chat, toggle audio and disband',
     await host.getByPlaceholder('发消息给队友…').fill('准备好了')
     await click(host, '发送')
     await expect(guest.getByText('准备好了')).toBeVisible()
-    await click(host, '解散房间')
-    await click(host, '确认解散')
-    await expect(guest.getByText('房间大厅')).toBeVisible({ timeout: 15000 })
+    await expect(guest.getByRole('button', { name: '邀请队友', exact: true })).toHaveCount(0)
+    await click(host, '离开房间')
+    await expect(host.getByRole('dialog')).toContainText('自动接任房主')
+    await click(host, '确认离开')
+    await expect(host.getByText('房间大厅')).toBeVisible()
+    await expect(guest.locator('.person')).toHaveCount(1, { timeout: 15000 })
+    await expect(guest.locator('.person').filter({ hasText: '星野' }).getByLabel('房主')).toBeVisible()
+    await expect(guest.getByText('欢迎来到 星露谷小队')).toBeVisible()
+    await expect(guest.getByText('准备好了')).toBeVisible()
+    await expect(guest.getByTitle('关闭麦克风')).toBeVisible()
+    await click(guest, '邀请队友')
+    await expect(guest.getByLabel('邀请', { exact: true })).toHaveValue(/^WV1\./, { timeout: 12000 })
+    await click(guest, '关闭弹窗')
+    await click(guest, '离开房间')
+    await expect(guest.getByRole('dialog')).toContainText('最后一位成员')
+    await click(guest, '确认离开')
+    await expect(guest.getByText('房间大厅')).toBeVisible()
     await expect(guest.getByText('准备好了')).toHaveCount(0)
     expect(await guest.evaluate(() => JSON.stringify(localStorage))).not.toContain('一起种地')
     await guest.reload()
@@ -91,8 +107,8 @@ test('the scan dialog decodes a real invite QR image and lets the user confirm',
   const uri = await page.getByAltText('邀请二维码').getAttribute('src')
   expect(uri).toMatch(/^data:image\/png;base64,/)
   await click(page, '关闭弹窗')
-  await click(page, '解散房间')
-  await click(page, '确认解散')
+  await click(page, '离开房间')
+  await click(page, '确认离开')
   await click(page, '扫描邀请')
   await page.locator('dialog input[type=file]').setInputFiles({
     name: 'invite.png',
@@ -138,6 +154,7 @@ test('player controls and trust prompts are visible in a compact online lobby', 
     expect(await dialog.innerText()).not.toMatch(technical)
     await expect(dialog.getByRole('button', { name: action, exact: true })).toBeInViewport({ ratio: 1 })
     await expect(dialog.getByText(/队友可能看到你的 IP 地址/)).toBeVisible()
+    await expect(dialog.getByText(/用你的带宽自动中转/)).toBeInViewport({ ratio: 1 })
   }
   expect(await page.locator('.home').innerText()).not.toMatch(technical)
   await click(page, '语音设置')
@@ -160,6 +177,57 @@ test('player controls and trust prompts are visible in a compact online lobby', 
   await checkForm('确认加入')
 })
 
+test('a player can see who relays a game and how many pairs they help', async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  await start(page, '星野')
+  // Feed the view a guest's roster with stale direct stats from before the switch.
+  await page.evaluate(async () => {
+    const rtc = performance
+      .getEntriesByType('resource')
+      .find((r) => new URL(r.name).pathname === '/src/rtc.ts')
+    const { Room }: typeof import('../src/rtc') = await import(rtc!.name)
+    const create = Room.prototype.create
+    Room.prototype.create = function (...args) {
+      create.apply(this, args)
+      const [me] = this.state.members
+      this.state = {
+        ...this.state,
+        host: 'host',
+        relayPairs: 1,
+        members: [
+          me,
+          { ...me, id: 'host', name: '飞鸟' },
+          { ...me, id: 'via', name: '白露' },
+          {
+            ...me,
+            id: 'peer',
+            name: '山风',
+            path: 'relay',
+            via: 'via',
+            game: true,
+            ip: '10.42.0.4',
+            ping: 42,
+            loss: 3,
+            family: 'IPv4',
+          },
+        ],
+      }
+    }
+  })
+  await click(page, '创建房间')
+  await click(page, '创建并进入')
+  await expect(page.getByText('正在为 1 对队友中转')).toBeInViewport()
+  const peer = page.locator('.person').filter({ hasText: '山风' })
+  await expect(peer.getByText(/通过 白露 中转/)).toBeInViewport({ ratio: 1 })
+  await expect(peer).toContainText('10.42.0.4')
+  await peer.click()
+  const details = page.locator('dialog .game-details')
+  await details.locator('summary').click()
+  await expect(details).toContainText('通过 白露 中转')
+  await expect(details).toContainText('自动切回')
+  await expect(details).not.toContainText(/P2P|IPv4|延迟|丢包|42 ms/)
+})
+
 test('join preview matches the actual microphone policy when the player normally speaks freely', async ({
   page,
 }) => {
@@ -176,4 +244,65 @@ test('join preview matches the actual microphone policy when the player normally
   await invitation.fill('WV1.manual')
   await expect(form.getByText(/进房后会自动开麦/)).toBeVisible()
   await expect(form.getByText(/进房时麦克风/)).toHaveCount(0)
+})
+
+test('a compact room without a host keeps player controls and hides management until recovery', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  await start(page, '星野')
+  // Drive only the view here. The network tests exercise actual departures.
+  const view = await page.evaluateHandle(async () => {
+    const rtc = performance
+      .getEntriesByType('resource')
+      .find((r) => new URL(r.name).pathname === '/src/rtc.ts')
+    const { Room }: typeof import('../src/rtc') = await import(rtc!.name)
+    let active: InstanceType<typeof Room>
+    const create = Room.prototype.create
+    Room.prototype.create = function (...args) {
+      create.apply(this, args)
+      active = this
+    }
+    return (mode: 'peers' | 'alone' | 'recovered') => {
+      const me = active.state.members.find((m) => m.id === active.state.me)!
+      const peer = { ...me, id: 'peer', name: '白露', ip: '10.42.0.2' }
+      active['update']({
+        host: mode === 'recovered' ? me.id : '',
+        members: mode === 'alone' ? [me] : [me, peer],
+        // Even stale invitation data must not grant a hostless client controls.
+        number: mode === 'recovered' ? undefined : '123456789',
+        requests: mode === 'recovered' ? [] : [{ id: 'pending', check: '123456' }],
+      })
+    }
+  })
+  await click(page, '创建房间')
+  await click(page, '创建并进入')
+  await view.evaluate((set) => set('peers'))
+  const status = page.locator('.roomname').getByRole('status')
+  await expect(status).toContainText('房主离线，仍可和队友联机')
+  await expect(status).toContainText('暂时无法邀请或管理成员')
+  await expect(status).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '邀请队友', exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('房主', { exact: true })).toHaveCount(0)
+  await click(page, '打开麦克风')
+  await expect(page.getByTitle('关闭麦克风')).toBeVisible()
+  await expect(page.getByRole('button', { name: '游戏联机', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '离开房间' })).toBeInViewport({ ratio: 1 })
+  await page.getByPlaceholder('发消息给队友…').fill('继续联机')
+  await click(page, '发送')
+  await expect(page.getByText('继续联机', { exact: true })).toBeVisible()
+  const peer = page.locator('.person').filter({ hasText: '白露' })
+  await peer.click()
+  await expect(page.getByRole('button', { name: '移出房间并撤销邀请' })).toHaveCount(0)
+  await click(page, '关闭弹窗')
+  await view.evaluate((set) => set('alone'))
+  await expect(status).toContainText('暂无队友在线')
+  await expect(page.locator('.welcome')).not.toContainText(/房间号|开麦聊天/)
+  await view.evaluate((set) => set('recovered'))
+  await expect(status).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '邀请队友', exact: true })).toBeVisible()
+  await expect(page.getByText('继续联机', { exact: true })).toBeVisible()
+  await peer.click()
+  await expect(page.getByRole('button', { name: '移出房间并撤销邀请' })).toBeVisible()
 })

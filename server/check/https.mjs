@@ -321,6 +321,13 @@ const settings = (p) =>
   })
 const password = 'example-join-password'
 const numberField = (p) => p.getByLabel('九位房间号', { exact: true })
+async function applyNumber(g, value, secret) {
+  await g.locator('.paste input').fill(value)
+  await button(g, '加入').click()
+  await g.getByPlaceholder('有密码时填写').fill(secret)
+  await button(g, '确认加入').click()
+}
+
 async function publicRoom(host, guest, expectedNode, testDenials) {
   const h = host.p,
     g = guest.p
@@ -342,15 +349,9 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   await expect(h.getByLabel(link ? '邀请' : '邀请链接', { exact: true })).toHaveCount(0)
   const prefix = link ? 'https://api.weavora.nullptr.work/' : expectedNode
   await expect(field).toHaveValue(prefix + '#' + code)
-  async function apply(value, secret) {
-    await g.locator('.paste input').fill(value)
-    await button(g, '加入').click()
-    await g.getByPlaceholder('有密码时填写').fill(secret)
-    await button(g, '确认加入').click()
-  }
   async function decide(allow, secret) {
     const before = guest.connections.length
-    await apply(number, secret)
+    await applyNumber(g, number, secret)
     await expect(g.getByTestId('number-check')).toHaveText(/^\d{3}\s?\d{3}$/)
     const check = await g.getByTestId('number-check').innerText()
     await expect(h.getByTestId('number-check')).toHaveText(check)
@@ -381,7 +382,7 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   if (testDenials) {
     // A request can arrive while the host is still viewing the invitation.
     // Cancelling it must dismiss just the approval prompt on that device.
-    await apply(number, password)
+    await applyNumber(g, number, password)
     await expect(h.getByTestId('number-check')).toBeVisible()
     await button(g, '取消加入').click()
     await expect(h.getByTestId('number-check')).toHaveCount(0)
@@ -409,12 +410,59 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   if (testDenials) {
     await button(g, '离开房间').click()
     await button(g, '确认离开').click()
-    await apply(number.replaceAll(' ', ''), password)
+    await applyNumber(g, number.replaceAll(' ', ''), password)
     await expect(g.getByRole('alert')).toContainText('失效')
     assert.equal(guest.connections.at(-1), numbers)
     await expect(h.getByTestId('number-check')).toHaveCount(0)
   }
   return code
+}
+
+async function transferNumber() {
+  const first = await client('离开的房主', undefined, false)
+  const next = await client('接任的队友', undefined, true)
+  const a = first.p,
+    b = next.p
+  const initial = await publicRoom(first, next, official, false)
+  const before = await settings(b)
+  await button(a, '邀请队友').click()
+  const old = await numberField(a).inputValue()
+  const oldLink = await a.getByLabel('邀请链接', { exact: true }).inputValue()
+  await button(a, '关闭弹窗').click()
+  await button(a, '离开房间').click()
+  await button(a, '确认离开').click()
+  await expect(button(a, '创建房间')).toBeVisible()
+
+  await expect(b.locator('.roster .person')).toHaveCount(1)
+  await button(b, '邀请队友').click()
+  await expect(numberField(b)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
+  const current = await numberField(b).inputValue()
+  const newLink = await b.getByLabel('邀请链接', { exact: true }).inputValue()
+  assert.ok(current !== old && newLink !== oldLink)
+  assert.deepEqual(next.connections.slice(-2), [next.transport + '/ws', next.numbers])
+  await button(b, '关闭弹窗').click()
+
+  // Rejoining as an ordinary guest requires a fresh approval even for the
+  // previous host. Its retired number cannot reach the new owner.
+  await applyNumber(a, old, password)
+  await expect(a.getByRole('alert')).toContainText('失效')
+  await expect(b.getByTestId('number-check')).toHaveCount(0)
+  await button(a, '取消加入').click()
+  await applyNumber(a, current, password)
+  await expect(a.getByTestId('number-check')).toHaveText(/^\d{3}\s?\d{3}$/)
+  await expect(b.getByTestId('number-check')).toHaveText(await a.getByTestId('number-check').innerText())
+  const confirm = button(a, '已核对，连接房间')
+  await expect(confirm).toBeDisabled()
+  await button(b, '同意加入').click()
+  await confirm.click()
+  for (const p of [a, b]) await expect(p.locator('.roster .person')).toHaveCount(2, { timeout: 20000 })
+  await expect(button(a, '邀请队友')).toHaveCount(0)
+  await expect(button(b, '邀请队友')).toBeVisible()
+  assert.equal(await b.evaluate(() => window.microphones), 0)
+  assert.deepEqual(await settings(b), before)
+  await a.close()
+  await b.close()
+  return [initial, new URL(oldLink).hash.slice(1), new URL(newLink).hash.slice(1)]
 }
 
 async function joinDirect(host, signal) {
@@ -596,7 +644,11 @@ try {
   await expect(d.p.getByPlaceholder('房主发来的邀请')).toHaveValue('')
   const recovered = serve()
   await button(a.p, '邀请队友').click()
-  await button(a.p, '自动邀请').click()
+  // Generating the manual offer resizes the dialog while the service
+  // reconnects. Use the keyboard so the tab cannot move under the pointer.
+  const automatic = button(a.p, '自动邀请')
+  await automatic.press('Enter')
+  await expect(automatic).toHaveAttribute('aria-pressed', 'true')
   const link = a.p.getByLabel('邀请链接', { exact: true })
   await expect(link).toHaveValue(invitation, { timeout: 15000 })
   await button(a.p, '撤销全部邀请').click()
@@ -617,6 +669,8 @@ try {
   await fresh.p.close()
   await friend.p.close()
   console.log('PASS first-run HTTPS directory, WSS signaling, approval, denial, password and revoked number')
+  const transferred = await transferNumber()
+  console.log('PASS WSS host transfer, number replacement, stale number rejection and former host reapproval')
   const ipHost = await client('IP 房主', '', false, undefined, 'auto', alias)
   const ipGuest = await client('IP 队友', '', true, undefined, 'auto', alias)
   const ipCode = await publicRoom(ipHost, ipGuest, alias, false)
@@ -655,6 +709,7 @@ try {
     'incorrect-passphrase',
     fragment.slice(1),
     officialCode,
+    ...transferred,
     ipCode,
     nodeCode,
     directWS,

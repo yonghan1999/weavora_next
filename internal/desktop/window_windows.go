@@ -29,6 +29,8 @@ const (
 	wmTray          = 0x8002
 	wmFailed        = 0x8003
 	wmInvite        = 0x8004
+	wmFinishClose   = 0x8005
+	closeTimer      = 2 // timer 1 polls the push-to-talk key
 )
 
 var (
@@ -79,6 +81,7 @@ type window struct {
 	browser              browser
 	icon, trayRestart    uintptr
 	ready, tray, hasIcon bool
+	closing              bool
 	ptt                  uintptr
 	speaking, shortcuts  bool
 }
@@ -224,6 +227,18 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), 0x14)
 		return 0
 	case wmClose:
+		// Alt+F4 and the tray both land here. Keep the message loop alive so
+		// the page can hand off the room and acknowledge via /desktop/close.
+		if w.ready && !w.closing {
+			w.closing = true
+			if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, closeTimer, 3000, 0); ok == 0 {
+				destroyWindow.Call(hwnd)
+				return 0
+			}
+			w.browser.Eval("window.dispatchEvent(new Event('weavora-close'))")
+		}
+		return 0
+	case wmFinishClose:
 		if w.ready {
 			destroyWindow.Call(hwnd)
 		}
@@ -282,7 +297,10 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 		case wmTimer:
-			if wp == 1 && w.ptt != 0 {
+			if wp == closeTimer && w.closing {
+				// The page may still be loading or its renderer may have hung.
+				destroyWindow.Call(hwnd)
+			} else if wp == 1 && w.ptt != 0 {
 				w.pollPTT()
 			}
 			return 0
@@ -334,7 +352,10 @@ func (w *window) act(hwnd uintptr, cmd command) error {
 			showWindow.Call(hwnd, 9)
 		}
 	case "close":
-		postMessage.Call(hwnd, wmClose, 0, 0)
+		// The title bar and the native close acknowledgement have already
+		// completed the room exit. Do not ask the page to leave a second time.
+		w.closing = true
+		postMessage.Call(hwnd, wmFinishClose, 0, 0)
 	case "drag", "resize":
 		// A click may already have been released while the HTTP request
 		// was in flight. Only enter the modal drag loop while held.
