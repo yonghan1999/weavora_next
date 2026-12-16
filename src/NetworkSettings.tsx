@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Globe, LoaderCircle } from 'lucide-react'
 import { CopyButton, err, type Settings, type Patch, type Notice } from './shared'
+import { loadNodes, OFFICIAL } from './directory'
 import {
   diagnose,
   defaultStun,
@@ -41,6 +42,95 @@ interface Props {
   notice: Notice
   inRoom: boolean
   ip?: string
+}
+
+function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 'inRoom'>) {
+  const [nodes, setNodes] = useState<string[]>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  async function refresh() {
+    const controller = (request.current = new AbortController())
+    setBusy(true)
+    setError('')
+    try {
+      const entries = await loadNodes(controller.signal)
+      if (!controller.signal.aborted) setNodes(entries)
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setNodes(undefined)
+        setError(err(e))
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+  const { signalMode, server } = draft
+  function select(value: string) {
+    if (value === 'auto' || value === 'custom' || value === 'off') pref({ signalMode: value, server: '' })
+    else pref({ signalMode: 'node', server: value })
+  }
+  const available = nodes ?? [OFFICIAL]
+  const saved = signalMode === 'node' && !available.includes(server)
+  return (
+    <>
+      <label className="field">
+        建房信令节点
+        <select
+          disabled={inRoom}
+          value={signalMode === 'node' ? server : signalMode}
+          onChange={(e) => select(e.target.value)}
+        >
+          <option value="auto">自动选择 · 官方与已审核节点</option>
+          <optgroup label="指定公共节点">
+            {saved && (
+              <option value={server} disabled>
+                {nodes ? '已不在目录' : '上次选择'} · {server}
+              </option>
+            )}
+            {available.map((url) => (
+              <option key={url} value={url}>
+                {url === OFFICIAL ? '官方' : '已审核'} · {new URL(url).host}
+              </option>
+            ))}
+          </optgroup>
+          <option value="custom">自定义 WSS 地址</option>
+          <option value="off">关闭建房信令 · 手动交换</option>
+        </select>
+      </label>
+      {!inRoom && (
+        <div className="row">
+          <button className="link" onClick={refresh} disabled={busy}>
+            {busy ? '获取中…' : '刷新公共节点'}
+          </button>
+          <small aria-live="polite">
+            {error || (nodes ? '目录内共 ' + nodes.length + ' 个节点' : '刷新后可指定其他审核通过的节点')}
+          </small>
+        </div>
+      )}
+      {(signalMode === 'auto' || signalMode === 'custom') && (
+        <label className="field">
+          可选信令服务器
+          <input
+            disabled={inRoom}
+            placeholder="wss://example.org/ws"
+            value={server}
+            onChange={(e) => pref({ signalMode: 'custom', server: e.target.value })}
+          />
+        </label>
+      )}
+      <p>
+        {signalMode === 'auto'
+          ? '建房时从公共目录选取节点，目录不可用时尝试官方节点。填写 WSS 地址可切换到自定义服务。'
+          : signalMode === 'node'
+            ? '建房时仅使用指定的公共节点。节点不可用时，请重新选择或切回自动。'
+            : signalMode === 'custom'
+              ? '填写双方可访问的 WSS 地址。请仅使用你信任的服务。'
+              : '建房时不连接信令服务，手动交换邀请和应答。'}
+      </p>
+    </>
+  )
 }
 
 export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
@@ -194,19 +284,7 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
                 onChange={(e) => edit(e.target.value)}
               />
             </label>
-            <label className="field">
-              可选信令服务器
-              <input
-                disabled={inRoom || draft.lanMode}
-                placeholder="wss://example.org/ws"
-                value={draft.server}
-                onChange={(e) => pref({ server: e.target.value })}
-              />
-            </label>
-            <p>
-              填入双方可访问的 WSS 地址。织界 Rust
-              服务支持一键邀请链接，队友无需配置。语音、消息和游戏数据由成员直连传输。
-            </p>
+            {!draft.lanMode && <SignalSettings draft={draft} pref={pref} inRoom={inRoom} />}
             {!inRoom &&
               (draft.lanMode ? (
                 <button className="link" onClick={() => edit(defaultStun)}>
@@ -217,7 +295,11 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
                   className="link"
                   onClick={() => {
                     edit('')
-                    pref({ server: '', lanMode: true })
+                    pref({
+                      server: '',
+                      signalMode: draft.signalMode === 'off' ? 'off' : 'auto',
+                      lanMode: true,
+                    })
                   }}
                 >
                   仅本地直连

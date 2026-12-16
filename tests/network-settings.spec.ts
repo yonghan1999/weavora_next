@@ -99,6 +99,9 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
 test('legacy empty profiles use all default nodes and can change them in the room', async ({ page }) => {
   // Record the actual offer configuration, but keep the browser on local ICE.
   // Independent loopback UDP tests cover real public and private mappings.
+  // Exercise an upgraded empty profile without contacting the public service.
+  await page.route('https://101.42.1.164/v1/nodes', (route) => route.abort())
+  await page.routeWebSocket('wss://101.42.1.164/ws', () => {})
   const offers: string[][] = []
   await page.exposeFunction('recordServers', (urls: string[]) => offers.push(urls))
   await page.addInitScript(() => {
@@ -118,8 +121,9 @@ test('legacy empty profiles use all default nodes and can change them in the roo
   await expect(page.getByText(/默认使用小米/)).toBeVisible()
   await click('创建并进入')
   await click('邀请队友')
-  await expect(page.getByText('跨网邀请 · 手动交换')).toBeVisible()
-  await expect(page.getByText(/局域网直连|一键直连|自动邀请/)).toHaveCount(0)
+  await expect(page.getByText('自动邀请')).toBeVisible()
+  await expect(page.getByText(/局域网直连|一键直连/)).toHaveCount(0)
+  await click('手动交换')
   const invite = page.getByLabel('邀请', { exact: true })
   const original = await invite.inputValue()
   expect(original).toMatch(/^WV1\./)
@@ -282,33 +286,41 @@ test('internet mode refuses private listener invites and fails promptly without 
     const { Room }: typeof import('../src/rtc') = await import(path)
     const audio = new AudioContext()
     const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
-    const room = (name: string) =>
+    const room = (name: string, allowLocal = false) =>
       new Room(
         { name, avatar: '' },
-        { stun: [], server: '', lan: 'ws://127.0.0.1:1111/ws', track },
+        { allowLocal, stun: [], server: '', lan: 'ws://127.0.0.1:1111/ws', track },
         () => {},
         () => {},
         () => {},
       )
     const host = room('Host'),
       guest = room('Guest'),
-      legacy = room('Legacy')
+      legacy = room('Legacy'),
+      insecure = room('Plain WS'),
+      lanOnly = room('Local', true)
     try {
       host.create('test', 2)
+      await lanOnly.join('wss://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
+      await insecure.join('ws://signal.example.org/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await legacy.join('ws://192.168.2.1:1234/ws#abcdefghijklmnopqrstuv').catch(() => {})
       await guest.join(await host.offer()).catch(() => {})
       return {
         privateError: legacy.state.error,
+        plainError: insecure.state.error,
+        localError: lanOnly.state.error,
         phase: guest.state.phase,
         answer: guest.state.answer,
         error: guest.state.error,
         lanCode: host.state.lanCode,
       }
     } finally {
-      for (const peer of [host, guest, legacy]) peer.leave()
+      for (const peer of [host, guest, legacy, insecure, lanOnly]) peer.leave()
       await audio.close()
     }
   })
+  expect(result.localError).toContain('切回跨网联机')
+  expect(result.plainError).toContain('WSS')
   expect(result.privateError).toContain('此地址无法用于跨网联机')
   expect(result.phase).toEqual('closed')
   expect(result.error).toContain('双方都没有可用的公网候选地址')
@@ -368,7 +380,7 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   for (const client of [page, guest]) {
     await client.clock.install()
     await client.addInitScript(() => {
-      localStorage.setItem('weavora', JSON.stringify({ name: '测试', stunDisabled: true }))
+      localStorage.setItem('weavora', JSON.stringify({ name: '测试', stunDisabled: true, signalMode: 'off' }))
       window.RTCPeerConnection = class extends RTCPeerConnection {
         get localDescription() {
           const desc = super.localDescription

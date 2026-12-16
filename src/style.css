@@ -1179,3 +1179,40 @@ header .network {
   color: var(--tint);
   margin: 16px 0 8px;
 }
+.room-number {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid #afa6ff26;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--tint);
+  font-size: 13px;
+}
+.room-number label {
+  flex: 1;
+  min-width: 0;
+}
+.room-number input,
+.room-number strong {
+  display: block;
+  width: 100%;
+  font:
+    600 22px/1.4 ui-monospace,
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  border: none;
+  padding: 0;
+  margin: 4px 0;
+  color: white;
+  background: transparent;
+}
+.room-number strong {
+  font-size: 30px;
+  letter-spacing: 0.18em;
+  user-select: text;
+}
+.room-number small {
+  display: block;
+  line-height: 1.6;
+}

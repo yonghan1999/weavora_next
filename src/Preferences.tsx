@@ -5,6 +5,7 @@ import { deviceId } from './rtc'
 import { internetEndpoint, validateServers } from './stun'
 import { NetworkSettings } from './NetworkSettings'
 import { endpoint } from './rtcSignal'
+import { publicNode } from './directory'
 import { native } from './platform'
 import { version } from '../package.json'
 import { type Settings, type Patch, type Notice, Toggle, Range, ProfileField, Modal, err } from './shared'
@@ -78,10 +79,17 @@ export function Preferences({
       const name = draft.name.trim()
       if (!name || /[\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('请填写有效昵称')
       const urls = validateServers(draft.stun)
-      const server = draft.server.trim() ? endpoint(draft.server.trim()) : ''
-      if (!draft.lanMode && server && !internetEndpoint(server))
-        throw Error('请填写双方可达的公网信令地址，或留空使用手动交换')
-      patch({ name, avatar: draft.avatar, server, stun: urls.join('\n'), lanMode: draft.lanMode })
+      const { signalMode, lanMode } = draft
+      let server = ''
+      if (!lanMode && signalMode === 'node') {
+        if (!publicNode(draft.server)) throw Error('请重新选择公共信令节点')
+        server = draft.server
+      } else if (!lanMode && signalMode === 'custom') {
+        if (!draft.server.trim()) throw Error('请填入自定义 WSS 地址，或选择自动节点或关闭信令')
+        server = endpoint(draft.server.trim())
+        if (!internetEndpoint(server)) throw Error('请填写双方可达的公网信令地址')
+      }
+      patch({ name, avatar: draft.avatar, server, signalMode, stun: urls.join('\n'), lanMode })
       close()
     } catch (e) {
       notice(err(e))

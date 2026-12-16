@@ -7,10 +7,12 @@ import { diagnose, servers } from './stun'
 export function InternetPanel({
   stun,
   server,
+  publicSignals,
   settings,
 }: {
   stun: string
   server: string
+  publicSignals: boolean
   settings: () => void
 }) {
   const [result, setResult] = useState('')
@@ -65,11 +67,15 @@ export function InternetPanel({
       </div>
       <div className="internet-guide row">
         <div className="grow">
-          <strong>{server ? '已配置信令服务' : '通过邀请和应答连接'}</strong>
+          <strong>
+            {publicSignals ? '九位房间号 · 公共信令' : server ? '已配置信令服务' : '通过邀请和应答连接'}
+          </strong>
           <p>
-            {server
-              ? '房主可分享邀请链接或完整邀请，队友确认后自动直连。'
-              : '房主发邀请，队友发回应答。房主配置织界信令服务后也能直接分享链接。'}
+            {publicSignals
+              ? '在上方输入房间号，和房主核对校验码后加入。也可粘贴邀请链接。'
+              : server
+                ? '房主可分享邀请链接或完整邀请，队友确认后自动直连。'
+                : '房主发邀请，队友发回应答。房主配置织界信令服务后也能直接分享链接。'}
           </p>
         </div>
         {nodes.length > 0 && (

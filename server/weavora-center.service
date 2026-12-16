@@ -1,0 +1,24 @@
+[Unit]
+Description=Weavora signaling and public node registry
+After=network.target
+
+[Service]
+User=weavora
+Group=weavora
+StateDirectory=weavora
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 -registry /var/lib/weavora -public wss://101.42.1.164/ws
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=4096
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,7 @@ import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
 import { defaultStun } from './stun'
+import type { SignalMode } from './directory'
 
 export const defaults = {
   ...audioDefaults,
@@ -12,6 +13,7 @@ export const defaults = {
   avatar: '',
   stun: defaultStun,
   stunDisabled: false,
+  signalMode: 'auto' as SignalMode,
   server: '',
   tray: false,
   startup: false,
@@ -25,7 +27,13 @@ export type Patch = (v: Partial<Settings>) => void
 export type Notice = (v: string) => void
 export function readSettings(): Settings {
   try {
-    const settings = { ...defaults, ...JSON.parse(localStorage.getItem('weavora') || '{}') }
+    const saved = JSON.parse(localStorage.getItem('weavora') || '{}')
+    const settings = { ...defaults, ...saved }
+    // 1.1.0 stored only a WSS address. Preserve existing operators and respect
+    // explicit opt-out even though both auto and off use an empty server field.
+    if (!['auto', 'node', 'custom', 'off'].includes(saved?.signalMode))
+      settings.signalMode = settings.server ? 'custom' : 'auto'
+    if (settings.signalMode === 'auto' || settings.signalMode === 'off') settings.server = ''
     // Before 1.0.3 an empty list was the default; there was no opt-out marker.
     if (settings.stunDisabled) settings.stun = ''
     else if (!settings.stun?.trim()) settings.stun = defaultStun

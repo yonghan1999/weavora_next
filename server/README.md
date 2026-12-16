@@ -1,18 +1,87 @@
-# 织界 1.1.0 信令服务
+# 织界 1.2.0 信令服务
 
-房主在客户端填写 `wss://join.example.org/ws` 后，可以分享一条 HTTPS 邀请链接。朋友打开链接，确认服务域名并按提示加入。把示例中的 `join.example.org` 换成你自己的域名。域名应指向双方都能访问的服务器，有 IPv4 单栈玩家时必须能通过 IPv4 访问。
+同一个 Rust 程序可以充当独立信令节点，也能同时运行公共节点目录和九位房间号服务。
+
+| 目标 | 部署方式 |
+| --- | --- |
+| 在指定的固定公网 IP 上运行官方入口 | [无 Docker 部署中心](#固定-ip-部署中心) |
+| 自建信令，分享 HTTPS 邀请链接 | [Linux 二进制](#使用-linux-二进制包)或 [Docker Compose](#使用-docker-compose)，两者默认只运行普通信令 |
+| 将普通节点接入公共目录，或审核、撤销节点 | [注册和审核指南](REGISTRY.md) |
+
+1.2.0 客户端默认连接的中心为 `101.42.1.164`。这个地址必须实际部署并持有匹配的受信任证书，才能提供自动选点和房间号。自行架设其他地址的中心不会改变客户端默认入口。自建普通节点可使用自有域名或公网 IP，邀请链接的页面和 WSS 由同一节点提供。仅连接自己信任的运营者。
 
 客户端使用信令服务交换加密的 WebRTC 协商消息。语音、聊天和游戏包继续点对点传输。已有连接可在信令离线后继续通信，新加入或重连可能需要等待服务恢复。没有 TURN 中继，网络阻断 UDP 时仍可能无法直连。
 
 ## 估算内存
 
-Linux x86-64 本机 6 轮压力测试中，128 个房主和 384 个访客同时在线并完成一轮信令交换时，Rust 静态发布版的常驻内存中位数为 9.87 MiB，Caddy 2.11.9 另占 101.26 MiB。实际资源需求还与连接数、TLS、操作系统和网络缓冲区有关。房间建立后，成功入房的队友会退出信令连接。完整测量方法见 [资源测试](https://github.com/yonghan1999/weavora_next/blob/main/server/bench/README.md)。
+1.1.0 在 Linux x86-64 本机的 6 轮压力测试中，128 个房主和 384 个访客同时在线并完成一轮信令交换时，Rust 静态发布版的常驻内存中位数为 9.87 MiB，Caddy 2.11.9 另占 101.26 MiB。该基线不包含新增的中心服务。实际资源需求还与连接数、TLS、操作系统和网络缓冲区有关。成功入房的队友会退出信令连接，不能据此统计房间人数。完整测量方法见 [资源测试](https://github.com/yonghan1999/weavora_next/blob/main/server/bench/README.md)。
+
+## 固定 IP 部署中心
+
+以下步骤供拥有目标 IP 的管理员在专用 Linux 主机上执行。无需域名或 Docker。先验证下载包的 SHA-256、解压并进入目录。示例使用 systemd、Caddy 2.11 官方软件包（服务与运行用户均为 `caddy`）和 Certbot 5.4 或更新版本。请校准时间，允许公网入站 TCP 80 和 443，确保端口没有其他站点占用。不要对公网开放 8765。
+
+### 1. 安装中心
+
+首次安装时创建独立系统账号。随包的 [systemd 单元](weavora-center.service) 自动创建权限为 0700 的 `/var/lib/weavora`，以 `-registry /var/lib/weavora -public wss://101.42.1.164/ws` 启动注册中心和信令。审核命令仅通过此目录下的本机 Unix 套接字执行。
+
+若仅需使用 IP 自建普通信令，安装前请从单元的 `ExecStart` 中去掉 `-registry` 与 `-public` 及其值，略过 `list` 和目录检查，将后续命令和 `Caddyfile-IP` 中的两处 IP 换成自己控制的公网地址。
+
+```sh
+sudo useradd --system --user-group --no-create-home --home-dir /var/lib/weavora --shell /usr/sbin/nologin weavora
+sudo install -m 0755 weavora-signald /usr/local/bin/weavora-signald
+sudo install -m 0644 weavora-center.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now weavora-center
+sudo -u weavora /usr/local/bin/weavora-signald -registry /var/lib/weavora list
+curl -fsSi http://127.0.0.1:8765/healthz
+```
+
+健康检查应返回 204。中心无需其他节点注册即可独立建房。
+
+### 2. 申请 IP 证书并配置 Caddy
+
+以下命令只用于一台新装的专用主机，执行前请备份已有 Caddy 配置。共用主机需要另行合并站点、配置 HTTP-01 验证和默认证书。IP 连接通常不发送 SNI，证书的 SAN 必须包含目标 IP。普通域名证书和 Caddy 的本地 CA 无法满足此要求。
+
+```sh
+certbot --version
+sudo systemctl stop caddy
+sudo certbot certonly --standalone --preferred-profile shortlived \
+  --ip-address 101.42.1.164 --cert-name weavora-ip
+```
+
+按 Certbot 的提示完成账户注册和验证。若失败，先检查 80 端口、公网地址、系统时间和 CA 返回的错误。确认 Certbot 显示的证书目录确为 `/etc/letsencrypt/live/weavora-ip` 后再安装代理配置和钩子。
+
+```sh
+sudo install -o root -g root -m 0644 Caddyfile-IP /etc/caddy/Caddyfile
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo install -o root -g root -m 0755 deploy-ip-cert.sh /etc/letsencrypt/renewal-hooks/deploy/weavora-caddy
+sudo env RENEWED_LINEAGE=/etc/letsencrypt/live/weavora-ip /etc/letsencrypt/renewal-hooks/deploy/weavora-caddy
+sudo systemctl enable --now caddy
+```
+
+[IP 代理配置](Caddyfile-IP) 只使用 TCP 443，保留 80 给 Certbot 续期。Caddy 管理套接字仅本机服务账号可用。[续期钩子](deploy-ip-cert.sh) 只处理指定证书，将证书链与私钥复制为 `root:caddy`、0640 权限，验证配置后强制重新加载。保留 `/etc/letsencrypt` 的原有权限，勿将私钥放进发布包或注册目录。
+
+### 3. 启用续期并验证
+
+Let's Encrypt 的 `shortlived` 证书有效期约六天。确认 Certbot 的自动续期任务**每天至少运行两次**，并监控 443 实际提供的证书与任务失败日志。使用发行版的 `certbot.timer` 时执行第一条命令。使用 snap 时检查 `snap services certbot` 中的 `certbot.renew` 是否已启用，无需重复配置计时器。
+
+```sh
+sudo systemctl enable --now certbot.timer
+systemctl list-timers --all | grep certbot
+sudo certbot renew --cert-name weavora-ip --dry-run --run-deploy-hooks
+curl -fsSi https://101.42.1.164/healthz
+curl -fsS https://101.42.1.164/v1/nodes
+openssl s_client -connect 101.42.1.164:443 -noservername -verify_ip 101.42.1.164 \
+  -verify_return_error </dev/null | openssl x509 -noout -dates -ext subjectAltName
+```
+
+从外网检查 204、证书和目录中官方节点的地址。用两个客户端实测自动建房和九位号审批，逐项确认 `/ws` 与 `/numbers` 都能升级 WebSocket。访问日志和错误报告不要包含注册令牌、邀请凭据或完整信令。续期或重载失败时，检查 `journalctl -u caddy -u weavora-center` 和 Certbot 日志。修复后重跑上面的 `sudo env RENEWED_LINEAGE=…` 命令并复查在线证书。证书失效期间使用可信的备用信令或 WV1 手动交换，不要绕过证书校验或改用公网明文 WS。
 
 ## 使用 Docker Compose
 
-适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
+适用于 Linux 上的 Docker Engine、BuildKit 和 Compose v2。此处与下方普通节点示例均使用域名，将 `join.example.org` 换成自己控制的域名。有 IPv4 单栈玩家时必须能通过 IPv4 访问。请先设置 DNS，允许服务器接收 TCP 80、443 请求，并确保端口没有被其他服务占用。错误的 AAAA 记录可能影响证书申请或双栈访问。
 
-内存较小的服务器建议下载对应架构的 `Weavora-signald-1.1.0-Linux-amd64.tar.gz` 或 `Weavora-signald-1.1.0-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
+内存较小的服务器建议下载对应架构的 `Weavora-signald-1.2.0-Linux-amd64.tar.gz` 或 `Weavora-signald-1.2.0-Linux-arm64.tar.gz`，校验 SHA-256 后进入解压目录。包内的 Dockerfile 直接使用预编译程序。也可以进入源码的 `server/` 目录，此时首次构建需要下载 Rust 镜像和依赖。两种目录都可以执行以下命令。
 
 ```sh
 export WEAVORA_DOMAIN=join.example.org
@@ -48,7 +117,7 @@ caddy run --config Caddyfile
 ## 验收与排错
 
 1. 访问 `https://join.example.org/`。没有邀请码时页面会提示链接不完整，这表示根路径已正确转发。
-2. 房主使用跨网联机，进入「网络设置 → 高级网络设置」并填写 `wss://join.example.org/ws`，随后建房。Rust 服务在创建房间的回复中声明支持邀请链接。旧服务或自定义 WebSocket 路径仍可使用原有邀请方式。
+2. 房主使用跨网联机，在网络设置的「自定义 WSS 地址」填写 `wss://join.example.org/ws`，随后建房。Rust 服务在创建房间的回复中声明支持邀请链接。旧服务或自定义 WebSocket 路径仍可使用原有邀请方式。
 3. 分享客户端生成的完整 HTTPS 邀请。队友确认域名后可通过安装版打开，浏览器拒绝唤起或使用便携版时，复制整个链接到大厅。旧客户端可用同一服务的短码或完整 WSS 邀请。
 4. 若健康检查成功但建房失败，确认代理保留了 WebSocket Upgrade，访问路径确为 `/ws`，且空闲超时至少 60 秒。HTTP 400 可能是转发来源格式错误，429 表示触发限流或已达连接上限。502 时检查 Rust 进程、监听端口与代理网络。
 5. 若提示信令在线但打洞超时，检查双方「检测跨网条件」及 UDP 连通性。信令服务机的地址不能代替玩家自己的公网候选。
@@ -56,13 +125,16 @@ caddy run --config Caddyfile
 ## 信任边界与资源限制
 
 - 默认忽略 `X-Forwarded-For`。启用 `-trusted-proxy` 后，仅当直连对端为指定地址才接受该字段，且必须恰好是一个 IP。示例中 Caddy 直接接收公网请求，默认覆盖外部传入的该字段。请勿让不受信任的程序共用该回环地址，也不要直接信任外部请求头。前置 CDN、额外代理或改写来源的 Docker 端口转发可能让所有用户共用同一配额，部署时须确认 Caddy 看得到真实来源。
-- 连接来源、派生房间索引、临时连接 ID、房主恢复凭据及消息大小对服务端可见。状态保存在内存中。邀请凭据位于 URL 的 `#` 后，浏览器正常加载页面时不会将其发给 HTTP 服务。不要在日志中写入完整邀请、凭据或信令内容，也不要给邀请页加第三方脚本。只向可信队友分享链接，泄露时请撤销。
-- 最多 128 个房间，512 条 WebSocket，单房间最多 16 条访客信令连接。单个 IPv4 或 IPv6 /64 每分钟最多 60 次升级请求。每连接每 10 秒最多 100 条信令、512 KiB 有效载荷，单帧最多 128 KiB。发送队列满时移除慢客户端。建议为进程预留至少 1024 个文件描述符。
+- 连接来源、派生房间索引、临时连接 ID、房主恢复凭据及消息大小对服务端可见。信令房间保存在内存中。邀请凭据位于 URL 的 `#` 后，浏览器正常加载页面时不会将其发给 HTTP 服务，但页面脚本可以读取。不要在日志中写入完整邀请、凭据或信令内容，也不要给邀请页加第三方脚本。只向可信队友分享链接，泄露时请撤销。
+- `/ws` 最多 128 个房间，512 条 WebSocket，单房间最多 16 条访客信令连接。单个 IPv4 或 IPv6 /64 每分钟最多 60 次升级请求，与 `/numbers` 共用。每条 `/ws` 连接每 10 秒最多 100 条信令、512 KiB 有效载荷，单帧最多 128 KiB。发送队列满时移除慢客户端。建议中心进程预留 4096 个文件描述符。
+- `/numbers` 另有 512 条连接和 256 个活跃号码的上限。号码最多保留 6 小时，访客等待审批最长 60 秒。中心可见号码、目标节点、临时公钥、请求标识和加密的审批回复。房主应通过已有的可信沟通渠道核对双方显示的校验码再同意。节点注册数据会持久化，房间号与待审批的入房请求不持久化。
 - 首帧等待 10 秒，每 15 秒发送心跳，45 秒未收到心跳应答则断开。访客单次协商最多 90 秒。房主断线后暂留 2 分钟供凭据恢复，房间最长保留 24 小时。重启会清空预约和连接，复测时请使用新的邀请。
 
 ## 更新与回退
 
 更新前记录源码版本或保留上一个二进制包。Docker 部署切换到目标版本的源码后在相同目录执行 `docker compose up -d --build`，回退时用先前版本重复该步骤。保留 Caddy 的持久卷和域名设置。使用独立程序时先停旧进程再替换二进制，确认健康检查和新建房间都成功。
+
+中心更新前一并备份服务单元和 `/var/lib/weavora/nodes.json`（如已生成）。该文件含节点审核状态与心跳凭据的 SHA-256 摘要，请保护备份。停止 `weavora-center` 后替换程序，再启动并检查健康、节点目录、发号与入房。回退时恢复兼容的程序和单元，保留最新审核与撤销状态，第三方节点需等下一次心跳才恢复在线。若退回 1.1.0，先去掉中心参数，仅支持普通信令。重启后请房主重新核对并分享新号码。
 
 也可停用 Rust 服务并按源码的 [Go 服务指南](https://github.com/yonghan1999/weavora_next/blob/main/cmd/signald/README.md) 在相同地址运行兼容服务。Go 版仅支持原有 WSS 邀请和短码，代理后使用共享的 IP 限额，旧 HTTPS 邀请页将不可用。房主重新分享邀请即可。两种服务都不可用时，可改用 WV1 手动邀请。
 
@@ -77,6 +149,8 @@ cargo test --locked --manifest-path server/Cargo.toml
 cargo build --release --locked --manifest-path server/Cargo.toml
 bin=server/target/release/weavora-signald
 node server/check/check.mjs "$bin"
+node server/check/registry.mjs "$bin"
+node server/check/numbers.mjs "$bin"
 go build -o server/target/go-signald ./cmd/signald
 node server/check/check.mjs server/target/go-signald
 ```

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:https'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -22,6 +23,8 @@ const env = {
 }
 // The ephemeral test authority resolves to loopback in this process only.
 const domain = 'join.weavora.test'
+const official = 'wss://101.42.1.164/ws'
+const center = '127.0.0.1:' + (await port())
 env.NO_PROXY = env.no_proxy = [domain, 'localhost', '127.0.0.1'].join(',')
 const processes = []
 const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: home, env, stdio: 'pipe' })
@@ -90,7 +93,9 @@ function provisionTLS() {
   )
   writeFileSync(
     join(home, 'ext'),
-    'subjectAltName=DNS:' + domain + '\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n',
+    'subjectAltName=DNS:' +
+      domain +
+      ',IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n',
   )
   run(
     'openssl',
@@ -118,8 +123,32 @@ function provisionTLS() {
   }
 }
 
-function simulatedClient({ name, server, dual }) {
-  localStorage.setItem('weavora', JSON.stringify({ name, server, muted: false, stunDisabled: true }))
+function simulatedClient({ name, server, dual, signalMode, official, center, domain }) {
+  // Exercise the production endpoint selection and URL checks unchanged. Only
+  // the HTTP/WS transports remap the official address to a loopback IP SAN.
+  function local(value) {
+    const url = new URL(value, location.href)
+    if (url.host === new URL(official).host && ['https:', 'wss:'].includes(url.protocol)) url.host = center
+    if (
+      ['ws:', 'wss:', 'https:', 'http:'].includes(url.protocol) &&
+      !['127.0.0.1', domain].includes(url.hostname)
+    )
+      throw Error('Non-test destination')
+    return url.href
+  }
+  const originalFetch = window.fetch.bind(window)
+  window.fetch = (input, init) =>
+    originalFetch(input instanceof Request ? new Request(local(input.url), input) : local(input), init)
+  window.WebSocket = class extends WebSocket {
+    constructor(url, ...args) {
+      super(local(url), ...args)
+    }
+  }
+  if (server !== undefined)
+    localStorage.setItem(
+      'weavora',
+      JSON.stringify({ name, server, signalMode, muted: false, stunDisabled: true }),
+    )
   const pcs = []
   window.microphones = 0
   const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
@@ -131,8 +160,9 @@ function simulatedClient({ name, server, dual }) {
   // reach the native ICE stack; public-looking aliases exist in signed SDP only.
   window.RTCPeerConnection = class extends RTCPeerConnection {
     constructor(config) {
-      if (config.iceServers.length) throw Error('Unexpected external STUN')
-      super(config)
+      if (server !== undefined && config.iceServers.length) throw Error('Unexpected external STUN')
+      // A brand-new profile has STUN enabled. Never send a packet to its real servers.
+      super({ ...config, iceServers: [] })
       pcs.push(this)
     }
     get localDescription() {
@@ -180,12 +210,16 @@ const candidates = new Map()
 const frames = []
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 let browser, app
-async function client(name, server, dual, invite) {
+async function client(name, server, dual, invite, signalMode) {
   const p = await browser.newPage()
+  const connections = []
   p.setDefaultTimeout(10000)
   p.on('pageerror', (error) => console.error(error.message))
   p.on('websocket', (ws) => {
-    if (ws.url().startsWith('wss:')) ws.on('framesent', (event) => frames.push(event.payload))
+    if (!ws.url().startsWith('wss:')) return
+    connections.push(ws.url())
+    ws.on('framesent', (event) => frames.push(event.payload))
+    ws.on('framereceived', (event) => frames.push(event.payload))
   })
   await p.exposeFunction('remember', (alias, line) => {
     candidates.set(alias, line)
@@ -196,7 +230,7 @@ async function client(name, server, dual, invite) {
       return candidates.get(line)
     }),
   )
-  await p.addInitScript(simulatedClient, { name, server, dual })
+  await p.addInitScript(simulatedClient, { name, server, dual, signalMode, official, center, domain })
   await p.route('**/desktop/*', async (route) => {
     if (invite && route.request().url().endsWith('/desktop/invite')) {
       const json = invite
@@ -212,7 +246,152 @@ async function client(name, server, dual, invite) {
     ws.send('ready')
   })
   await p.goto(app.resolvedUrls.local[0] + '#native=' + 'c'.repeat(64))
-  return { p, game }
+  if (server === undefined) {
+    await p.getByPlaceholder('输入你的昵称').fill(name)
+    await button(p, '进入大厅').click()
+    assert.deepEqual(connections, [])
+  }
+  return { p, game, connections }
+}
+
+// Use the reverse proxy and a verified HTTPS connection for both operator
+// requests. Approval itself must work only through the registry's local CLI.
+async function registerNode(node) {
+  function post(path, expected, body, token) {
+    return new Promise((resolve, reject) => {
+      const req = request(
+        'https://' + center + '/v1/' + path,
+        {
+          method: 'POST',
+          ca: readFileSync(join(home, 'ca.crt')),
+          headers: token ? { authorization: 'Bearer ' + token } : { 'content-type': 'text/plain' },
+        },
+        (res) => {
+          let text = ''
+          res.setEncoding('utf8').on('data', (chunk) => {
+            text += chunk
+          })
+          res.on('error', reject)
+          res.on('end', () => {
+            if (res.statusCode !== expected) reject(Error(path + ' returned ' + res.statusCode))
+            else resolve(text)
+          })
+        },
+      )
+      req.on('error', reject)
+      req.setTimeout(5000, () => req.destroy(Error(path + ' timeout')))
+      req.end(body)
+    })
+  }
+  const { id, token } = JSON.parse(await post('register', 201, node))
+  await post('heartbeat', 202, '', token)
+  run(resolve(rust), '-registry', 'registry', 'approve', id)
+  await post('heartbeat', 204, '', token)
+  return token
+}
+
+const settings = (p) =>
+  p.evaluate(() => {
+    const { server, signalMode } = JSON.parse(localStorage.getItem('weavora'))
+    return { server, signalMode }
+  })
+const password = 'example-join-password'
+const numberField = (p) => p.getByLabel('九位房间号', { exact: true })
+async function publicRoom(host, guest, expectedNode, testDenials) {
+  const h = host.p,
+    g = guest.p
+  const initial = await Promise.all([settings(h), settings(g)])
+  const signal = expectedNode === official ? 'wss://' + center + '/ws' : expectedNode
+  const numbers = 'wss://' + center + '/numbers'
+  await button(h, '创建房间').click()
+  await h.getByPlaceholder('留空则无需密码').fill(password)
+  await button(h, '创建并进入').click()
+  await button(h, '邀请队友').click()
+  await expect(numberField(h)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
+  const number = await numberField(h).inputValue()
+  const code = await h.getByLabel('短码', { exact: true }).inputValue()
+  assert.match(code, /^[\w-]{22}$/)
+  assert.deepEqual(host.connections, [signal, numbers])
+  if (expectedNode === official) {
+    await expect(h.getByLabel('邀请链接', { exact: true })).toHaveValue(
+      'https://' + new URL(official).host + '/#' + code,
+    )
+  } else {
+    await expect(h.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
+    await expect(h.getByLabel('邀请', { exact: true })).toHaveValue(expectedNode + '#' + code)
+  }
+  async function apply(value, secret) {
+    await g.locator('.paste input').fill(value)
+    await button(g, '加入').click()
+    await g.getByPlaceholder('有密码时填写').fill(secret)
+    await button(g, '确认加入').click()
+  }
+  async function decide(allow, secret) {
+    const before = guest.connections.length
+    await apply(number, secret)
+    await expect(g.getByTestId('number-check')).toHaveText(/^\d{3}\s?\d{3}$/)
+    const check = await g.getByTestId('number-check').innerText()
+    await expect(h.getByTestId('number-check')).toHaveText(check)
+    await expect(g.locator('.invite-origin b')).toHaveText(new URL(expectedNode).host)
+    const confirm = button(g, '已核对，连接房间')
+    await expect(confirm).toBeDisabled()
+    await button(h, allow ? '同意加入' : '拒绝加入').click()
+    if (!allow) {
+      await expect(g.getByRole('alert')).toContainText('拒绝')
+      assert.deepEqual(guest.connections.slice(before), [numbers])
+      await button(g, '取消加入').click()
+      return
+    }
+    // Even an approved request does not contact the node until the guest
+    // confirms the verification digits, avoiding disclosure to a mistyped room.
+    await expect(confirm).toBeEnabled()
+    await expect(g.getByTestId('number-check')).toHaveText(check)
+    assert.deepEqual(guest.connections.slice(before), [numbers])
+    await confirm.click()
+    if (secret !== password) {
+      await expect(g.getByRole('status')).toContainText('房间密码错误', { timeout: 20000 })
+    } else {
+      await expect(button(g, '离开房间')).toBeVisible({ timeout: 20000 })
+    }
+    assert.deepEqual(guest.connections.slice(before), [numbers, signal])
+  }
+  if (testDenials) {
+    // A request can arrive while the host is still viewing the invitation.
+    // Cancelling it must dismiss just the approval prompt on that device.
+    await apply(number, password)
+    await expect(h.getByTestId('number-check')).toBeVisible()
+    await button(g, '取消加入').click()
+    await expect(h.getByTestId('number-check')).toHaveCount(0)
+    await expect(numberField(h)).toHaveValue(number)
+    assert.deepEqual(guest.connections, [numbers])
+  }
+  await button(h, '关闭弹窗').click()
+  if (testDenials) {
+    await decide(false, password)
+    await decide(true, 'incorrect-passphrase')
+    await expect(h.locator('.roster .person')).toHaveCount(1)
+  }
+  await decide(true, password)
+  for (const p of [h, g]) await expect(p.locator('.roster .person')).toHaveCount(2)
+  await expect(g.getByTitle('打开麦克风')).toBeVisible()
+  assert.equal(await g.evaluate(() => window.microphones), 0)
+  assert.ok(!guest.game.socket)
+  assert.deepEqual(await Promise.all([settings(h), settings(g)]), initial)
+  await button(h, '邀请队友').click()
+  await button(h, '撤销全部邀请').click()
+  await expect(numberField(h)).not.toHaveValue(number)
+  await expect(numberField(h)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
+  await button(h, '关闭弹窗').click()
+  await expect(g.locator('.roster .person')).toHaveCount(2)
+  if (testDenials) {
+    await button(g, '离开房间').click()
+    await button(g, '确认离开').click()
+    await apply(number.replaceAll(' ', ''), password)
+    await expect(g.getByRole('alert')).toContainText('失效')
+    assert.equal(guest.connections.at(-1), numbers)
+    await expect(h.getByTestId('number-check')).toHaveCount(0)
+  }
+  return code
 }
 
 try {
@@ -223,6 +402,18 @@ try {
   const tls = await port()
   const authority = domain + ':' + tls
   const origin = 'https://' + authority
+  const registry = await port()
+  const central = start(
+    rust,
+    '-listen',
+    '127.0.0.1:' + registry,
+    '-trusted-proxy',
+    '127.0.0.1',
+    '-registry',
+    'registry',
+    '-public',
+    official,
+  )
   writeFileSync(
     join(home, 'Caddyfile'),
     [
@@ -237,6 +428,14 @@ try {
       '  output file access.log',
       ' }',
       ' reverse_proxy 127.0.0.1:' + backend,
+      '}',
+      'https://' + center + ' {',
+      ' bind 127.0.0.1',
+      ' tls server.crt server.key',
+      ' log {',
+      '  output file center.log',
+      ' }',
+      ' reverse_proxy 127.0.0.1:' + registry,
       '}',
     ].join('\n') + '\n',
   )
@@ -258,7 +457,6 @@ try {
   await expect(web.locator('#open')).toBeHidden()
   const a = await client('甲', 'wss://' + authority + '/ws', true)
   await button(a.p, '创建房间').click()
-  const password = 'example-join-password'
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
   await button(a.p, '创建并进入').click()
   await button(a.p, '邀请队友').click()
@@ -349,11 +547,58 @@ try {
   console.log(
     'PASS manual fallback while offline, republication after restart, revocation and stale-link rejection',
   )
+  for (const peer of [...peers, d]) await peer.p.close()
+  const fresh = await client('首装房主', undefined, false)
+  const friend = await client('首装队友', undefined, true)
+  const officialCode = await publicRoom(fresh, friend, official, true)
+  await fresh.p.close()
+  await friend.p.close()
+  console.log('PASS single IP SAN service, first run, approval checks, denial, password and revoked number')
+  const node = 'wss://' + authority + '/ws'
+  const token = await registerNode(node)
+  const selected = await client('手选房主', node, true, undefined, 'node')
+  const other = await client('跨节点访客', official, false, undefined, 'node')
+  const nodeCode = await publicRoom(selected, other, node, false)
+  await stop(central)
+  const message = other.p.getByPlaceholder('发消息给队友…')
+  await message.fill('registry-offline')
+  await message.press('Enter')
+  await expect(selected.p.locator('.messages')).toContainText('registry-offline')
+  // New guests can still paste a complete invitation for a running community
+  // node while the center is down, even if their saved microphone was on.
+  await button(selected.p, '邀请队友').click()
+  const direct = await selected.p.getByLabel('邀请', { exact: true }).inputValue()
+  const extra = await client('离线中心访客', official, false, undefined, 'node')
+  await extra.p.locator('.paste input').fill(direct)
+  await button(extra.p, '加入').click()
+  await extra.p.getByPlaceholder('有密码时填写').fill(password)
+  await button(extra.p, '确认加入').click()
+  await expect(button(extra.p, '离开房间')).toBeVisible({ timeout: 20000 })
+  await expect(extra.p.getByTitle('打开麦克风')).toBeVisible()
+  assert.equal(await extra.p.evaluate(() => window.microphones), 0)
+  assert.deepEqual(extra.connections, [node])
+  await extra.p.close()
+  console.log('PASS complete WSS invitation with registry offline and microphone kept off')
+  await selected.p.close()
+  await other.p.close()
+  console.log('PASS approved community node, per-room routing, saved settings and chat after registry outage')
   await stop(recovered)
   await stop(proxy)
-  const logs = readFileSync(join(home, 'access.log'), 'utf8')
-  assert.ok(logs.includes('/ws') && frames.length >= 5)
-  for (const secret of [password, fragment.slice(1), 'WV1.', 'a=candidate:']) {
+  const logs = ['access.log', 'center.log'].map((name) => readFileSync(join(home, name), 'utf8')).join('')
+  assert.ok(
+    logs.includes('/ws') && logs.includes('/numbers') && logs.includes('/v1/nodes') && frames.length >= 5,
+  )
+  for (const secret of [
+    password,
+    'incorrect-passphrase',
+    fragment.slice(1),
+    officialCode,
+    nodeCode,
+    direct.split('#')[1],
+    token,
+    'WV1.',
+    'a=candidate:',
+  ]) {
     assert.ok(!logs.includes(secret))
     assert.ok(!frames.join('').includes(secret))
   }

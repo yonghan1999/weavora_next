@@ -8,3 +8,10 @@ test-results/
 playwright-report/
 *.log
 .DS_Store
+
+# Local signal directory and private operator state
+registry/
+registration/
+nodes.json
+nodes.tmp
+admin.sock

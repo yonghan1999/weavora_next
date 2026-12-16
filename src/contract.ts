@@ -39,6 +39,11 @@ export interface RoomState {
   members: Member[]
   messages: Message[]
   code: string // host WSS code, only once published
+  signalError?: string // keep directory failures visible across manual offers
+  signalUrl?: string // selected for this room only
+  number?: string
+  numberError?: string
+  requests?: { id: string; check: string }[]
   link?: boolean // WSS server also serves the HTTPS invitation page
   lanCode: string // host LAN code to advertise
   invite: string // host manual offer
@@ -59,6 +64,7 @@ export interface Network {
   allowLocal?: boolean // explicit local mode, never inferred from STUN failures
   stun: string[]
   server: string // optional wss://…/ws
+  directory?: 'auto' | 'node' // public room service, only for hosts
   lan: string // optional ws://127.0.0.1:port/ws on hosts
   track: MediaStreamTrack
 }

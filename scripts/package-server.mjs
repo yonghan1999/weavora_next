@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -61,8 +62,19 @@ for (const [arch, target] of Object.entries(targets)) {
     mkdirSync(dir)
     copyFileSync(join(meta.target_directory, target, 'release', pkg.name), join(dir, pkg.name))
     copyFileSync('LICENSE', join(dir, 'LICENSE'))
-    for (const file of ['README.md', 'Caddyfile', 'compose.yaml'])
+    for (const file of [
+      'README.md',
+      'REGISTRY.md',
+      'register-node.sh',
+      'weavora-center.service',
+      'Caddyfile-IP',
+      'deploy-ip-cert.sh',
+      'Caddyfile',
+      'compose.yaml',
+    ]) {
       copyFileSync(join('server', file), join(dir, file))
+      if (file.endsWith('.sh')) chmodSync(join(dir, file), 0o755)
+    }
     copyFileSync('build/signald.Dockerfile', join(dir, 'Dockerfile'))
     writeFileSync(
       join(dir, '.dockerignore'),

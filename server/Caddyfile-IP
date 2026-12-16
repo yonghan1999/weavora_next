@@ -1,0 +1,18 @@
+{
+	# Dedicated host. Certbot standalone needs port 80 for HTTP-01.
+	admin unix//var/lib/caddy/weavora-admin.sock|0600
+	auto_https off
+	# Browsers usually omit SNI when connecting to an IP literal.
+	default_sni 101.42.1.164
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://101.42.1.164 {
+	tls /etc/caddy/weavora/fullchain.pem /etc/caddy/weavora/privkey.pem
+	reverse_proxy 127.0.0.1:8765 {
+		# Let existing rooms finish when a certificate is rotated.
+		stream_close_delay 24h
+	}
+}

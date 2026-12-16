@@ -1,0 +1,2 @@
+# Keep Linux deployment scripts executable from Windows-built source archives.
+*.sh text eol=lf

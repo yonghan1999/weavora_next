@@ -5,6 +5,8 @@ import { Link } from './rtcLink'
 import { explainFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
+import { chooseNode, NUMBER_CENTER, OFFICIAL } from './directory'
+import { publishNumber } from './roomNumber'
 export { deviceId } from './rtcIdentity'
 
 type Route = 'code' | 'lanCode'
@@ -74,7 +76,8 @@ function direct(input: string, server: string, allowLocal?: boolean): Invitation
   if (parts.length > 1 || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw Error('请粘贴完整邀请或区分大小写的短码')
   const address = parts[0] || server
   if (!address) throw Error('请先在网络设置中填写与房主相同的信令地址')
-  return { url: endpoint(address.includes('://') ? address : 'ws://' + address, true), code }
+  const scheme = allowLocal ? 'ws://' : 'wss://'
+  return { url: endpoint(address.includes('://') ? address : scheme + address, true), code }
 }
 function reason(error: unknown) {
   return error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : failed
@@ -91,6 +94,9 @@ export class Room implements RoomEngine {
   private keys = new Map<string, string>()
   private banned = new Set<string>()
   private signals = new Map<Route, Signal>()
+  private published?: ReturnType<typeof publishNumber>
+  private numberRetry?: number
+  private node?: string
   private source = new WeakMap<Link, Route>()
   private route?: Invitation
   private guest?: Signal
@@ -301,8 +307,12 @@ export class Room implements RoomEngine {
       } else {
         if (guestFirst) throw Error('请使用房主生成的 WV1. 跨网手动邀请')
         this.route = direct(invite, this.options.server, this.options.allowLocal)
+        if (this.options.allowLocal && internetEndpoint(this.route.url))
+          throw Error('请先在大厅切回跨网联机，再使用公网邀请')
         if (!this.options.allowLocal && !internetEndpoint(this.route.url))
           throw Error('此地址无法用于跨网联机，请房主发送 WV1. 邀请或公网信令邀请')
+        if (!this.options.allowLocal && !this.route.url.startsWith('wss://'))
+          throw Error('跨网邀请需要加密的 WSS 地址，请房主重新发送邀请')
         this.connect()
       }
     } catch (e) {
@@ -822,11 +832,48 @@ export class Room implements RoomEngine {
     for (const link of this.pending) this.discard(link)
     for (const signal of this.signals.values()) signal.stop()
     this.signals.clear()
-    this.update({ code: '', lanCode: '', link: false, progress: '' })
-    if (this.options.server) void this.publish('code', this.options.server)
+    this.stopNumber()
+    this.update({ code: '', lanCode: '', link: false, progress: '', error: '', signalError: '' })
+    if (this.options.directory && !this.options.allowLocal) void this.publishPublic()
+    else if (this.options.server) void this.publish('code', this.options.server)
     if (this.options.allowLocal && this.options.lan) void this.publish('lanCode', this.options.lan)
     clearTimeout(this.renewTimer)
     this.renewTimer = window.setTimeout(() => this.revoke(), 6 * 60 * 60_000)
+  }
+
+  private async publishPublic() {
+    const generation = this.generation
+    try {
+      // Once a signal node has accepted this room, keep its address even
+      // across revocation and reconnection. Guests follow that same node.
+      const url =
+        this.node ?? (await chooseNode(this.options.directory === 'node' ? this.options.server : undefined))
+      if (this.done || generation !== this.generation) return
+      await this.publish('code', url)
+    } catch (e) {
+      if (generation === this.generation) this.update({ error: reason(e), signalError: reason(e) })
+    }
+  }
+
+  private stopNumber() {
+    clearTimeout(this.numberRetry)
+    this.published?.stop()
+    this.published = undefined
+    this.update({ number: '', requests: [], numberError: '' })
+  }
+
+  private offerNumber(url: string, code: string) {
+    this.stopNumber()
+    const channel = publishNumber(NUMBER_CENTER, url, code, (number, requests, error) => {
+      if (this.done || this.published !== channel || code !== this.state.code) return
+      this.update({ number, requests, numberError: error })
+      if (error) this.numberRetry = window.setTimeout(() => this.offerNumber(url, code), 30_000)
+    })
+    this.published = channel
+  }
+
+  decide(id: string, allow: boolean) {
+    this.published?.reply(id, allow && this.state.members.length < this.state.max)
   }
   // Only the guest advances the chain. Keep its last authenticated step
   // even if a local transport fails while installing or gathering an SDP.
@@ -919,7 +966,18 @@ export class Room implements RoomEngine {
       }
       const signal = new Signal(endpoint(url), code, true, {
         ready: (link) => {
-          this.update({ [route]: code, ...(route === 'code' && { link }), error: '' })
+          // A community server can change its landing page and read URL
+          // fragments. For those nodes use a client-only invitation instead.
+          if (route === 'code' && this.options.directory) this.node = url
+          this.update({
+            [route]: code,
+            ...(route === 'code' && {
+              signalUrl: url,
+              link: link && (!this.options.directory || url === OFFICIAL),
+            }),
+            error: '',
+          })
+          if (route === 'code' && this.options.directory) this.offerNumber(url, code)
           // Rotate reconnect credentials only over already admitted DTLS links
           // on the matching route. A LAN user never learns the WAN code.
           for (const link of this.links.values())
@@ -956,6 +1014,14 @@ export class Room implements RoomEngine {
         drop,
         error: (text) => {
           for (const id of attempts.keys()) drop(id)
+          if (route === 'code') {
+            this.stopNumber()
+            if (!this.node && this.options.directory === 'auto' && url !== OFFICIAL) {
+              signal.stop()
+              void this.publish('code', OFFICIAL)
+              return
+            }
+          }
           this.update({
             [route]: '',
             ...(route === 'code' && { link: false }),
@@ -1231,6 +1297,7 @@ export class Room implements RoomEngine {
   }
   private close(error: string, issue?: ConnectionIssue) {
     if (this.done) return
+    this.stopNumber()
     this.guest?.stop()
     this.route = undefined
     this.guest = undefined

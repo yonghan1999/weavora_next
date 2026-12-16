@@ -45,6 +45,8 @@ jobs:
           go build -o "$RUNNER_TEMP/go-signald" ./cmd/signald
           node server/check/check.mjs "$RUNNER_TEMP/go-signald"
           node server/check/check.mjs "$RUNNER_TEMP/signal/weavora-signald"
+          node server/check/registry.mjs "$RUNNER_TEMP/signal/weavora-signald"
+          node server/check/numbers.mjs "$RUNNER_TEMP/signal/weavora-signald"
       - name: Exercise 512 concurrent loopback connections
         run: |
           go -C server/bench run . -rounds 1 -settle 100ms "$RUNNER_TEMP/go-signald" "$RUNNER_TEMP/signal/weavora-signald" > "$RUNNER_TEMP/bench.csv"

@@ -2,11 +2,10 @@
 
 ## 本次交接 · 2026-12-16
 
-- **代码基线**为 1.1.0 测试版，功能提交 `f3d5cdd`，验收补充 `f9db35d`。已完成 Windows 客户端和 Linux 信令服务构建。没有正式 Release 或官方公网服务上线的验收记录。
-- **停在方案讨论**。拟议的 1.2.0 尚未开工。客户端可手填符合校验的公网 WSS 地址，但默认信令地址仍为空。尚未内置官方 IP、公共节点目录或九位房间号。
-- **本次仅更新文档**。核对了历史提交和仓库内链接，未重新运行客户端或服务端测试。下方测试结果来自 1.1.0 验收报告。
-- **下次继续讨论时**，先看[已确认的方向](DECISIONS.md)和[路线图](ROADMAP.md)。优先厘清固定 IP 如何安全提供 HTTPS/WSS，以及九位号码如何定位房间并完成授权。两项都影响客户端与服务端协议。
-- **仍需外部条件**。两台不同网络的 Windows 电脑、真实声卡、Wintun 和实际游戏尚待联合验收。没有这些条件时保留待验收状态。
+- **当前版本**为 1.2.0 测试版。基于 1.1.0 的 `f3d5cdd` 和交接记录 `043dd47`，已实现公共信令目录、节点注册审核和九位房间号。当前提交与 CI 状态请按分支核实，见[构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml)。
+- **验证边界**。已在隔离环境完成自动选路、双端校验、节点撤销和 TLS 联调，详见[本版验收](verification-1.2.0.md)。内置 IP 不代表服务已上线。没有在公网服务器部署、申请正式证书或发布正式 Release。
+- **下一步**。由服务器管理者按[固定 IP 部署指南](../server/README.md#固定-ip-部署中心)准备服务、可信 IP 证书和续期验证。再按[路线图](ROADMAP.md)做不同网络的 Windows 双机验收。缺少目标主机或授权时，只做隔离测试。
+- **已知限制**。中心离线时不能发号或通过号码加入。手动邀请仍可用，信令服务不承担流量中继。审批发放的邀请可重复使用，房主可撤销。第三方运营者申请需管理员核实控制权后批准。
 
 ## 最重要的回归场景
 
@@ -21,6 +20,7 @@
 | 版本变化与当时的设计理由 | [版本记录](../CHANGELOG.md) · [决策记录](DECISIONS.md) · [1.1.0 原计划](plan-1.1.0.md) |
 | 构建、测试与交付 | [开发说明](../README.md#开发与验证) · [工作流](../.github/workflows/windows.yml) · [服务资源实测](../server/bench/README.md) |
 | 默认配置、STUN 和邀请 | [默认值](../src/shared.tsx) · [候选过滤](../src/stun.ts) · [链接校验](../src/inviteLink.ts) · [Windows 转交](../internal/desktop/invite.go) |
+| 节点目录与入房审批 | [客户端选路](../src/directory.ts) · [加密审批](../src/roomNumber.ts) · [目录服务](../server/src/registry.rs) · [房间号服务](../server/src/numbers.rs) · [节点管理](../server/REGISTRY.md) |
 | 建房、换向与双栈回退 | [房间逻辑](../src/rtc.ts) · [连接选路](../src/rtcLink.ts) · [跨网测试](../tests/wan.spec.ts) |
 | 信令与部署 | [Rust 服务指南](../server/README.md) · [监听入口](../server/src/main.rs) · [房间状态](../server/src/hub.rs) · [Go 兼容服务](../cmd/signald/README.md) |
 | 语音与游戏 | [音频处理](../src/audio.ts) · [游戏自测](../src/GameProbe.tsx) · [驱动验收](../internal/game/README.md) |

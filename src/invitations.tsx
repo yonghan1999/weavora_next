@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
 import { joinLink } from './inviteLink'
+import { NumberCard } from './NumberInvite'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
 import { Modal, type Notice, CopyButton, err } from './shared'
@@ -307,6 +308,8 @@ export function Waiting({
 }
 export function AddressHint({ value, allowLocal }: { value: string; allowLocal: boolean }) {
   const scope = endpointScope(value)
+  if (allowLocal && internetEndpoint(value))
+    return <p className="diagnostic-error">当前仅限本地，请先切回跨网联机再使用公网邀请。</p>
   if (scope === 'local')
     return <p className="diagnostic-error">这是本机回环地址，其他电脑无法使用。请改用手动交换。</p>
   if (scope === 'private')
@@ -317,6 +320,8 @@ export function AddressHint({ value, allowLocal }: { value: string; allowLocal: 
           : '这是内网地址，跨网无法使用。请房主发送以 WV1. 开头的邀请或公网信令邀请。'}
       </p>
     )
+  if (!allowLocal && /^ws:\/\//i.test(value.trim()))
+    return <p className="diagnostic-error">跨网邀请需要加密的 WSS 地址，请房主重新发送邀请。</p>
   if (scope === 'public')
     return <p>该地址使用公网 IP，队友仍需能访问此 TCP 端口。若连接失败，请改用手动交换。</p>
   if (scope === 'domain') return <p>队友需要能访问信令服务。语音、消息和游戏数据仍由成员直连传输。</p>
@@ -343,6 +348,8 @@ export function Invite({
   room,
   lan,
   server,
+  publicSignals,
+  manual,
   allowLocal,
   broadcast,
   enableStun,
@@ -353,6 +360,8 @@ export function Invite({
   room: RoomEngine
   lan: LAN
   server: string
+  publicSignals: boolean
+  manual: boolean
   allowLocal: boolean
   broadcast: boolean
   enableStun: () => void
@@ -364,7 +373,9 @@ export function Invite({
   const [busy, setBusy] = useState(false)
   const autoAvailable = allowLocal ? !!lan.local : internetEndpoint(server)
   const preferred = autoAvailable && (allowLocal ? broadcast : !s.error)
-  const [tab, setTab] = useState(!s.invite && s.hostResponse === undefined && preferred ? 'auto' : 'manual')
+  const [tab, setTab] = useState(
+    !manual && !s.invite && s.hostResponse === undefined && preferred ? 'auto' : 'manual',
+  )
   const [target, setTarget] = useState('')
   const reverse = !allowLocal && s.invite && s.inviteStatus !== 'public'
   const awaitingGuest = useRef(false)
@@ -490,6 +501,8 @@ export function Invite({
         </>
       ) : autoAvailable && address && credential ? (
         <>
+          {publicSignals && <NumberCard number={s.number} error={s.numberError} notice={notice} />}
+          {!allowLocal && <small>本次信令节点　{new URL(address).host}</small>}
           {allowLocal && (
             <label className="field">
               连接地址
@@ -506,19 +519,26 @@ export function Invite({
             <>
               <h4>发送一条链接，好友确认后自动直连</h4>
               <Code text={link} label="邀请链接" notice={notice} />
-              <small>安装版可从浏览器打开。便携版可在大厅粘贴链接。请单独发送房间密码。</small>
+              <small>网页可读取链接凭据，请只用可信服务。便携版可直接粘贴。密码请单独发送。</small>
               <details className="legacy-invite">
                 <summary>使用旧版客户端的好友</summary>
                 <Code text={address + '#' + credential} label="完整邀请" notice={notice} />
+                {publicSignals && (
+                  <>
+                    <small>已配置同一信令服务时可用短码</small>
+                    <Code text={s.code} label="短码" notice={notice} />
+                  </>
+                )}
               </details>
             </>
           ) : (
             <>
+              {publicSignals && <p>此节点使用完整邀请。让队友直接粘贴到大厅，无需打开第三方网页。</p>}
               <AddressHint value={address} allowLocal={allowLocal} />
               <Code text={address + '#' + credential} label="邀请" notice={notice} />
             </>
           )}
-          {!allowLocal && (
+          {!allowLocal && !(publicSignals && link) && (
             <>
               <h4>已配置相同信令服务的好友也可用短码</h4>
               <Code text={s.code} label="短码" notice={notice} />
@@ -527,7 +547,8 @@ export function Invite({
         </>
       ) : (
         <p>
-          {s.error ||
+          {s.signalError ||
+            s.error ||
             (allowLocal
               ? '暂未获得局域网地址，可切换到「手动交换」。'
               : '正在连接信令服务… 也可切换到「手动交换」。')}

@@ -53,7 +53,8 @@ test('manual internet invitation supports a guest offer and reopening the confir
     [guest, '星野'],
   ] as const) {
     await page.addInitScript(
-      (name) => localStorage.setItem('weavora', JSON.stringify({ name, stunDisabled: true })),
+      (name) =>
+        localStorage.setItem('weavora', JSON.stringify({ name, stunDisabled: true, signalMode: 'off' })),
       name,
     )
     await page.goto('/')

@@ -1,5 +1,7 @@
 //! In-memory signaling over loopback HTTP. A trusted reverse proxy terminates TLS.
 mod hub;
+mod numbers;
+mod registry;
 
 use axum::{
     extract::{
@@ -32,6 +34,9 @@ const READ: Duration = Duration::from_secs(45);
 struct Server {
     hub: Mutex<Hub>,
     sockets: Arc<Semaphore>,
+    registry: Option<Arc<registry::Registry>>,
+    numbers: numbers::Numbers,
+    number_sockets: Arc<Semaphore>,
     trusted_proxy: Option<IpAddr>,
 }
 
@@ -176,19 +181,33 @@ async fn request(
     ip: IpAddr,
     req: Request<hyper::body::Incoming>,
 ) -> Result<Response, Infallible> {
+    if let Some(registry) = &server.registry
+        && req.uri().path().starts_with("/v1/")
+    {
+        let Some(ip) = client_ip(ip, server.trusted_proxy, req.headers()) else {
+            return Ok(StatusCode::BAD_REQUEST.into_response());
+        };
+        return Ok(registry.request(ip, req).await);
+    }
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    match req.uri().path() {
+    let numbers = match req.uri().path() {
         "/" => return Ok(landing()),
         "/healthz" => return Ok(StatusCode::NO_CONTENT.into_response()),
-        "/ws" if req.method() == Method::GET => {}
+        "/ws" if req.method() == Method::GET => false,
+        "/numbers" if req.method() == Method::GET && server.registry.is_some() => true,
         _ => return Ok(StatusCode::NOT_FOUND.into_response()),
-    }
+    };
     let Some(ip) = client_ip(ip, server.trusted_proxy, req.headers()) else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
-    let Ok(permit) = Arc::clone(&server.sockets).try_acquire_owned() else {
+    let (sockets, frame_limit) = if numbers {
+        (&server.number_sockets, 4096)
+    } else {
+        (&server.sockets, MAX_FRAME)
+    };
+    let Ok(permit) = Arc::clone(sockets).try_acquire_owned() else {
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     };
     if !server.hub.lock().unwrap().admit(ip, Instant::now()) {
@@ -202,12 +221,16 @@ async fn request(
     Ok(upgrade
         .read_buffer_size(1024)
         .write_buffer_size(0)
-        .max_write_buffer_size(2 * MAX_FRAME)
-        .max_message_size(MAX_FRAME)
-        .max_frame_size(MAX_FRAME)
+        .max_write_buffer_size(2 * frame_limit)
+        .max_message_size(frame_limit)
+        .max_frame_size(frame_limit)
         .on_upgrade(move |ws| async move {
             let _permit = permit;
-            client(ws, server).await;
+            if numbers {
+                numbers::client(ws, server, ip).await;
+            } else {
+                client(ws, server).await;
+            }
         }))
 }
 
@@ -216,21 +239,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut addr: SocketAddr = "127.0.0.1:8765".parse()?;
     let mut trusted_proxy: Option<IpAddr> = None;
     let mut args = std::env::args().skip(1);
+    let mut registry_dir = None;
+    let mut public = None;
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("-listen", Some(value)) => addr = value.parse()?,
             ("-trusted-proxy", Some(value)) => trusted_proxy = Some(value.parse()?),
-            _ => {
-                return Err(
-                    "usage: weavora-signald [-listen 127.0.0.1:8765] [-trusted-proxy 127.0.0.1]"
-                        .into(),
-                );
+            ("-registry", Some(value)) => registry_dir = Some(std::path::PathBuf::from(value)),
+            ("-public", Some(value)) => public = Some(value),
+            ("list" | "approve" | "reject" | "revoke", id) => {
+                if args.next().is_some() || public.is_some() {
+                    return Err(registry::USAGE.into());
+                }
+                registry::admin(&registry_dir.ok_or(registry::USAGE)?, &arg, id.as_deref())?;
+                return Ok(());
             }
+            _ => return Err(registry::USAGE.into()),
         }
     }
     if !addr.ip().is_loopback() || trusted_proxy.is_some_and(|ip| !ip.is_loopback()) {
         return Err("only loopback listeners and proxies are supported".into());
     }
+    let registry = match (registry_dir, public) {
+        (Some(dir), Some(url)) => Some(registry::Registry::start(dir, url)?),
+        (None, None) => None,
+        _ => return Err(registry::USAGE.into()),
+    };
     let listener = TcpListener::bind(addr).await?;
     eprintln!(
         "weavora-signald {} / /ws /healthz (loopback)",
@@ -239,6 +273,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = Arc::new(Server {
         hub: Mutex::new(Hub::default()),
         sockets: Arc::new(Semaphore::new(512)),
+        registry,
+        numbers: numbers::Numbers::default(),
+        number_sockets: Arc::new(Semaphore::new(512)),
         trusted_proxy,
     });
     let handshakes = Arc::new(Semaphore::new(256));
