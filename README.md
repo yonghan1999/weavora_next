@@ -90,6 +90,8 @@
 
 ## 开发与验证
 
+接手开发时先看源码仓库中的[当前进度](docs/STATUS.md)，再查[开发历史与决策](docs/DECISIONS.md)和[路线图](docs/ROADMAP.md)。[协作入口](AGENTS.md)说明如何恢复上下文和更新交接记录。
+
 客户端使用 Go 1.26、Node.js 24、npm。前端为 React、TypeScript 和 Vite。使用现有检出目录，先构建前端供 Go 嵌入。
 
 ```sh
