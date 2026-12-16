@@ -64,8 +64,9 @@ async function microphone(page: Page, prefs: Partial<AudioPrefs> = {}, deferDevi
         level,
         leveling: () => gate.parameters.get('leveling')?.value,
         failModel: () => gate.port.dispatchEvent(new MessageEvent('message', { data: 'fallback' })),
-        // Chromium delivers an "error" event to onprocessorerror.
-        failProcessor: () => gate.dispatchEvent(new ErrorEvent('error')),
+        // Chromium 158 routes "error" here, while 160 uses "processorerror".
+        // Exercise the installed callback independently of the browser's event routing.
+        failProcessor: () => gate.onprocessorerror!(new ErrorEvent('processorerror')),
         requests,
         profiles: () =>
           requests.map(({ noiseSuppression, echoCancellation, autoGainControl }) => [
