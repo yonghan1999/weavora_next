@@ -44,12 +44,12 @@ export function validateCenter(value: string) {
 export function validateSignalServer({ lanMode, signalMode, server, center }: Settings) {
   if (lanMode || signalMode === 'auto' || signalMode === 'off') return ''
   if (signalMode === 'node') {
-    if (!permittedNode(center, server)) throw Error('请重新选择公共信令节点')
+    if (!permittedNode(center, server)) throw Error('请重新选择公共节点')
     return server
   }
-  if (!server.trim()) throw Error('请填入自定义 WS 或 WSS 地址，或选择自动节点或关闭信令')
+  if (!server.trim()) throw Error('请填写自定义邀请地址，或改为自动选择')
   const url = endpoint(server.trim())
-  if (!internetEndpoint(url)) throw Error('请填写双方可达的公网信令地址')
+  if (!internetEndpoint(url)) throw Error('请填写双方可达的公网邀请地址')
   return url
 }
 

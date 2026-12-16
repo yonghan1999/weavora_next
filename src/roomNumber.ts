@@ -6,8 +6,8 @@ const curve = { name: 'ECDH', namedCurve: 'P-256' }
 const encoder = new TextEncoder()
 const roomPattern = /^[1-9]\d{8}$/
 const codePattern = /^[\w-]{22}$/
-const unavailable = '房间号服务暂不可用，请稍后重试或使用邀请链接'
-const invalid = '无法验证房间号请求，请重新申请'
+const unavailable = '暂时用不了房间号，请稍后重试或改用邀请'
+const invalid = '无法验证这次申请，请重新输入房间号'
 const expired = '房间号已失效或房主离线'
 const timeout = '等待房主确认超时，请重新申请'
 const approvalMs = 60_000
@@ -122,13 +122,13 @@ function connect(
         if (msg.type === 'error') {
           switch (msg.reason) {
             case 'busy':
-              return fail('房间号请求过多，请稍后重试')
+              return fail('申请太频繁，请稍后再试')
             case 'expired':
               return fail(expired)
             case 'timeout':
               return fail(first.type === 'request' ? timeout : unavailable)
             case 'offline':
-              return fail('信令节点已离线或未获批准')
+              return fail('邀请服务暂时无法使用房间号')
             default:
               return fail(invalid)
           }
@@ -280,8 +280,7 @@ export function requestNumber(
       if (!requestId(msg.id)) throw Error()
       if (!approval) {
         if (msg.type !== 'waiting' || typeof msg.key !== 'string' || !publicNode(msg.url)) throw Error()
-        if (!permittedNode(center, msg.url))
-          return fail('房主使用明文 WS，当前中心只接受 WSS。请房主改用 WSS 节点重新建房。')
+        if (!permittedNode(center, msg.url)) return fail('房主的邀请服务未加密，请房主换用加密服务重新建房。')
         id = msg.id
         url = msg.url
         channel.deadline(approvalMs, timeout)

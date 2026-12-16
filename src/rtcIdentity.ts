@@ -168,7 +168,7 @@ export async function mailbox(code: string) {
       return encode(bytes)
     },
     async open(message: string) {
-      if (typeof message !== 'string' || message.length > 100000) throw Error('信令过长')
+      if (typeof message !== 'string' || message.length > 100000) throw Error('邀请信息过长')
       const data = decode(message)
       return decoder.decode(
         await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.subarray(0, 12) }, key, data.subarray(12)),

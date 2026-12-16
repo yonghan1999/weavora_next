@@ -16,7 +16,7 @@ function retryProof({ from, key, call, round, expires }: Verified) {
 }
 type HostAttempt = { link?: Link; proof?: ReturnType<typeof retryProof>; deadline: number }
 const defaultFlags = { muted: true, deaf: false, game: false }
-const failed = 'WebRTC 协商失败，请双方使用最新版本，重新交换邀请和应答。'
+const failed = '没能和队友连上。请双方使用同一版本，再重新邀请。'
 const manualWaitMs = 90_000
 // Start the overall budget once the host's first signed offer arrives.
 // Candidate gathering and WebSocket reconnects share the same budget.
@@ -24,7 +24,7 @@ const signalWaitMs = 35_000
 const punchBudgetMs = 60_000
 const admissionMs = 15_000
 const iceAttemptMs = 12_000
-const noRoute = '双方都没有可用的公网候选地址。请双方检测 STUN 节点或换用支持 IPv6 的网络，再重新交换邀请。'
+const noRoute = '没能找到可用的连接方式。请双方在大厅点击「检测连接」，或换个网络再试。'
 function profile(input: Profile): Profile {
   const name = typeof input?.name === 'string' && input.name.trim()
   if (!name || name.length > 32 || /[\r\n\u202a-\u202e\u2066-\u2069]/.test(name)) throw Error('昵称无效')
@@ -167,7 +167,7 @@ export class Room implements RoomEngine {
     )
       throw Error('请检查房间名、人数和密码')
     if (!this.options.allowLocal && this.options.server && !internetEndpoint(this.options.server))
-      throw Error('跨网联机需要双方可达的公网信令地址，请修改或清空信令服务设置')
+      throw Error('邀请服务地址无法用于在线联机，请在网络设置中重新选择')
     this.password = password
     const self: Member = { ...this.me, id: this.state.me, ip: randomPrefix() + '1', status: 'connected' }
     this.update({
@@ -228,7 +228,7 @@ export class Room implements RoomEngine {
         inviteStatus: undefined,
         inviteFamilies: undefined,
         expires: 0,
-        progress: '正在与好友直连…',
+        progress: '正在连接队友…',
       })
     } else if (link === this.request) {
       this.request = undefined
@@ -236,7 +236,7 @@ export class Room implements RoomEngine {
         guestRequest: undefined,
         answerDeadline: undefined,
         phase: 'joining',
-        progress: '正在与房主直连…',
+        progress: '正在连接房主…',
       })
     }
   }
@@ -290,7 +290,7 @@ export class Room implements RoomEngine {
               : { answer: reply, progress: '等待房主确认…' }),
           })
       } else {
-        if (guestFirst) throw Error('请使用房主生成的 WV1. 跨网手动邀请')
+        if (guestFirst) throw Error('请粘贴房主发来的完整手动邀请')
         const route = parseSignalInvite(invite, this.options.allowLocal)
         if (typeof route === 'string') throw Error(route)
         this.route = route
@@ -359,14 +359,14 @@ export class Room implements RoomEngine {
     const route = this.route
     if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
       throw Error('请使用房主生成的邀请')
-    if (guestFirst && offer.local) throw Error('由队友发起连接仅适用于跨网手动邀请')
+    if (guestFirst && offer.local) throw Error('请让房主在在线联机模式下发送手动邀请')
     const host = this.state.host
     if (host && (host !== offer.from || this.room !== offer.room || this.keys.get(host) !== offer.key))
       throw Error('房主身份已变更，请重新加入')
     if (this.done) throw Error('已取消加入')
     this.room = offer.room
     this.keys.set(offer.from, offer.key)
-    this.update({ host: offer.from, progress: '正在协商加密直连…' })
+    this.update({ host: offer.from, progress: '正在安全连接房主…' })
     const link = this.link(offer.from)
     link.call = offer.call
     link.round = offer.round
@@ -437,7 +437,7 @@ export class Room implements RoomEngine {
       await link.accept(sdp, answer.ipv6)
       if (!link.channelOpened && !link.round) link.timeout(25_000, () => this.failed(link))
     } catch {
-      const error = '应答协商失败，请重新邀请'
+      const error = '没能确认这次应答，请重新邀请'
       if (link === this.request) this.close(error)
       else this.discard(link)
       throw Error(error)
@@ -1037,7 +1037,7 @@ export class Room implements RoomEngine {
       const issue =
         current?.inviteStatus && !this.options.allowLocal ? explainFailure(current, false, false) : undefined
       const timeout = deadline
-        ? '建立直连超时，请检查信令服务和双方网络后重试。'
+        ? '连接超时。请双方检查网络后重新邀请。'
         : '未收到房主的邀请，请确认邀请有效且房主在线。'
       this.close(issue?.title ?? (this.state.error || timeout), issue)
     }
@@ -1059,9 +1059,7 @@ export class Room implements RoomEngine {
       attempts++
       this.update({
         progress:
-          next.round === 2
-            ? `直连未通，正在改由你发起连接（${attempts}/3）…`
-            : '正在刷新公网候选并重试（3/3）…',
+          next.round === 2 ? `暂时没连上，正在换个方式尝试（${attempts}/3）…` : '正在重新连接房主（3/3）…',
       })
       const offer = await this.description('signal', next)
       if (next.closed) return
@@ -1094,7 +1092,7 @@ export class Room implements RoomEngine {
           if (text === 'denied:' + link.call) return this.close('你已被房主移出房间')
           if (text === 'retry:' + link.call && !link.answerAccepted) {
             if (link.retry) return link.retry()
-            return this.close('房主未能完成连接协商，请双方检查网络后重新邀请')
+            return this.close('没能连上房主，请双方检查网络后重新邀请')
           }
           if (link.round === 1 || link.answerAccepted) return
           void this.packet('signal', text)
@@ -1104,7 +1102,7 @@ export class Room implements RoomEngine {
               arm(id, link)
             })
             .catch(() => {
-              if (link === current && link.closed) this.close('应答协商失败，请重新邀请')
+              if (link === current && link.closed) this.close('没能确认这次应答，请重新邀请')
             })
           return
         }
@@ -1125,7 +1123,7 @@ export class Room implements RoomEngine {
             if (token !== epoch || this.guest !== signal || link.closed) return
             current = link
             if (link.round) {
-              this.update({ progress: `正在与房主建立加密直连（${attempts}/3）…` })
+              this.update({ progress: `正在连接房主（${attempts}/3）…` })
               arm(id, link)
             }
             await signal.send(id, packet)
@@ -1141,7 +1139,7 @@ export class Room implements RoomEngine {
         started = false
         current = undefined
         for (const link of this.pending) if (link.peer === this.state.host) this.discard(link)
-        this.update({ error, progress: '信令中断，正在重试…' })
+        this.update({ error, progress: '正在重新连接邀请服务…' })
       },
     }))
   }
@@ -1168,7 +1166,7 @@ export class Room implements RoomEngine {
         this.suspendMesh()
         this.connect()
       } else
-        this.close(link.active ? '与房主的直连已中断，请向房主索取新邀请' : (issue?.title ?? failed), issue)
+        this.close(link.active ? '和房主断开了连接，请向房主索取新邀请' : (issue?.title ?? failed), issue)
     } else if (this.hosting) {
       if (link.active && !this.source.has(link)) this.remove(id)
       else if (link.active) {

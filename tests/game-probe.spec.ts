@@ -51,13 +51,13 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     for (const page of [guest, host]) {
       await click(page, '游戏联机')
       await click(page, '授权并开启联机')
-      await expect(page.getByTitle('复制虚拟 IP')).toBeVisible()
+      await expect(page.getByTitle('复制游戏地址')).toBeVisible()
     }
     await peer.click()
     await expect(host.getByText('测试联机')).toBeVisible()
     expect(requests).toEqual([])
     await click(host, '测试联机')
-    await expect(host.locator('.game-probe')).toContainText('双向可达 · 9/10 次回复')
+    await expect(host.locator('.game-probe')).toContainText('测试通过 · 9/10 次回复')
     await expect(host.locator('.game-probe')).toContainText('27.4 ms')
     await expect(host.locator('.game-probe')).toContainText('丢包　10%')
     expect(requests).toEqual([
@@ -65,13 +65,13 @@ test('only enabled peers can test game UDP; show measured loss and clear results
         'POST',
         'Bearer ' + token,
         {
-          local: await host.getByTitle('复制虚拟 IP').innerText(),
-          peer: await guest.getByTitle('复制虚拟 IP').innerText(),
+          local: await host.getByTitle('复制游戏地址').innerText(),
+          peer: await guest.getByTitle('复制游戏地址').innerText(),
         },
       ],
     ])
     await click(host, '重新测试')
-    await expect(host.locator('.game-probe')).toContainText('未收到回包')
+    await expect(host.locator('.game-probe')).toContainText('没收到队友的回复')
     await expect(host.locator('.game-probe')).toContainText('丢包　100%')
     await click(guest, '关闭联机')
     await expect(host.locator('.game-probe')).toHaveCount(0)

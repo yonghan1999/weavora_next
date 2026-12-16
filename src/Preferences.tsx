@@ -20,7 +20,7 @@ import {
   validateCenter,
 } from './shared'
 
-const sections = ['个人资料', '语音与音频', '网络连接', '通用设置']
+const sections = ['个人资料', '语音与音频', '网络设置', '通用设置']
 const icons = [UserRound, Headphones, Globe, SlidersHorizontal]
 export function Preferences({
   settings: p,
@@ -63,7 +63,7 @@ export function Preferences({
       audio
         .devices()
         .then(list)
-        .catch(() => notice('无法枚举音频设备'))
+        .catch(() => notice('没找到音频设备，请检查耳机和麦克风'))
     }
     refresh()
     navigator.mediaDevices?.addEventListener('devicechange', refresh)
@@ -116,9 +116,12 @@ export function Preferences({
           {tab === 0 && (
             <>
               <ProfileField value={draft} patch={pref} notice={notice} />
-              <h4>设备身份</h4>
-              <code>{id || '正在生成本地密钥…'}</code>
-              <p>私钥保存在这台设备上。进入房间后才向队友分享头像和昵称。</p>
+              <p>加入房间后，队友才能看到你的头像和昵称。</p>
+              <details className="device-info">
+                <summary>查看设备编号</summary>
+                <code>{id || '正在准备设备编号…'}</code>
+                <p>此编号用于识别这台设备。用于验证身份的密钥只保存在本机。</p>
+              </details>
             </>
           )}
           {tab === 1 && (
@@ -189,7 +192,7 @@ export function Preferences({
                 </label>
               )}
               <Toggle label="回声消除" value={p.echo} onChange={(echo) => sound({ echo })} />
-              <Toggle label="自动增益" value={p.agc} onChange={(agc) => sound({ agc })} />
+              <Toggle label="自动调节麦克风音量" value={p.agc} onChange={(agc) => sound({ agc })} />
             </>
           )}
           {tab === 2 && (

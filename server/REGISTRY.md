@@ -1,6 +1,6 @@
 # 织界 1.2.2 公共信令节点管理
 
-每台服务器都能独立提供信令。HTTPS 入口还可提供邀请页。只有运营公共目录和九位房间号的中心需要加上 `-registry`、`-public`。Alpha 客户端默认使用 `ws://101.42.1.164/ws`。在高级网络设置中可改为其他中心。使用 TLS 时需要可信证书。
+每台服务器都能独立提供信令。HTTPS 入口还可提供邀请页。只有运营公共目录和九位房间号的中心需要加上 `-registry`、`-public`。Alpha 客户端默认使用 `wss://api.weavora.nullptr.work/ws`。在高级网络设置中可改为其他中心。使用 TLS 时需要可信证书。
 
 ## 启动一个中心
 
@@ -8,8 +8,8 @@
 
 ```sh
 weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 \
-  -registry /var/lib/weavora -public ws://101.42.1.164/ws \
-  -alias wss://join.example.org/ws
+  -registry /var/lib/weavora -public wss://api.weavora.nullptr.work/ws \
+  -alias ws://101.42.1.164:18080/ws
 ```
 
 示例中两条地址都必须由管理员控制，代理到同一服务。只使用一个入口时去掉 `-alias`。检查 `/v1/nodes`，主入口排第一，副入口排第二，均标为 `official: true`。客户端只选用户配置的那个中心入口，另一个不参与随机选点。通过 WSS 中心申请加入时，客户端拒绝连接明文房主节点。请使用同一协议测试。
@@ -18,7 +18,7 @@ weavora-signald -listen 127.0.0.1:8765 -trusted-proxy 127.0.0.1 \
 
 ## 第三方运营者申请
 
-使用[一键部署](INSTALL.md)时选 `2` 直接安装普通节点，或用 `9 → 2` 或 `10 → 2` 通过 Docker 安装普通节点，从外网验证通过后运行 `sudo weavora register --center https://join.example.org`，换成中心真实的 HTTPS 地址。省略 `--center` 默认连接 `https://101.42.1.164`，需有效 IP 证书。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。直接安装的凭据保存在 `/var/lib/weavora/registration`，Docker 安装保存在项目的 `_state` 命名卷中，请勿重复手工申请。
+使用[一键部署](INSTALL.md)时选 `2` 直接安装普通节点，或用 `9 → 2` 或 `10 → 2` 通过 Docker 安装普通节点，从外网验证通过后运行 `sudo weavora register --center https://join.example.org`，换成中心真实的 HTTPS 地址。省略 `--center` 默认连接 `https://api.weavora.nullptr.work`，需有效域名证书。该命令完成下方前两步并托管心跳，请继续按第 3 步提交 ID。直接安装的凭据保存在 `/var/lib/weavora/registration`，Docker 安装保存在项目的 `_state` 命名卷中，请勿重复手工申请。
 
 1. 在自己的服务器按[部署指南](README.md)运行普通的 Rust 服务及 TLS 代理。无需开启注册中心。WS 使用 HTTP 健康检查，WSS 使用 HTTPS 健康检查。以 WSS 为例，确认 `https://node.example.org/healthz` 返回 HTTP 204，可信证书有效，`wss://node.example.org/ws` 可从公网使用。
 2. 使用 Linux、POSIX shell、GNU stat、sed 和 curl 7.55 或以上版本执行下列命令。替换示例域名，准备仅运营者可写的父目录，最后一级目录须尚不存在。脚本会创建私有目录，保存节点地址和心跳凭据。不要提交此目录、复制凭据到命令行或把它放入网站根目录。

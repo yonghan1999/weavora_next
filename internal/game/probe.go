@@ -180,7 +180,7 @@ func (p *probe) measure(ctx context.Context, peer address, interval, grace time.
 func ProbeConnection(w http.ResponseWriter, r *http.Request) {
 	p := activeProbe.Load()
 	if p == nil {
-		http.Error(w, "请先开启游戏联机。若已开启，请检查 UDP 45320 是否被占用并重新开启联机", http.StatusConflict)
+		http.Error(w, "请先开启游戏联机。若已开启，请关闭后再试。仍无法测试时，请检查 UDP 45320 端口是否被占用", http.StatusConflict)
 		return
 	}
 	var req struct{ Local, Peer string }

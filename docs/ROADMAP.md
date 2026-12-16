@@ -4,8 +4,7 @@
 
 ## 下一步 · 公网部署与双机验收
 
-- [ ] 在授权主机按[宿主 Nginx 部署指南](../server/INSTALL.md)接入当前 Alpha 的固定 IP。外网验证 HTTP 目录、WS 建房、九位号审批和完整邀请，确认原有站点和容器重启后仍可用。
-- [ ] 正式版发布前将官方默认中心切换至域名和 HTTPS / WSS。配置 DNS、证书与自动续期，更新客户端、安装器、注册管理地址、文档和回归测试。验证全新客户端默认只连接加密服务，保留显式设置公网 IP 或域名以及 WS 或 WSS 的能力。
+- [ ] 在授权主机部署 `api.weavora.nullptr.work`。配置 DNS、证书与自动续期，按[宿主 Nginx 部署指南](../server/INSTALL.md)核对 HTTPS 目录的官方入口。外网验证 WSS 建房、九位号审批、HTTPS 邀请，确认原有站点和容器重启后仍可用。
 - [ ] 两地 Windows 电脑用 IPv4 单栈和双栈轮流建房。检查浏览器冷启动、已启动时转交、自动换向和实际连接协议。
 - [ ] 两端启用 Wintun，记录 10 次 UDP 探测的回包和丢包，进入同一局游戏，退出后检查网卡与路由清理。
 - [ ] 实测声卡、耳麦和按键说话。比较键盘、鼠标和网吧背景声下的降噪效果与轻声可懂度。
@@ -14,6 +13,8 @@
 
 ## 1.2.2 · 已在隔离环境完成
 
+- [x] 玩家视角的大厅、入房与故障提示。覆盖最小窗口、麦克风状态、手动邀请和房间号切换、未加密风险、展开诊断与游戏联机测试。见[大厅](../tests/client.spec.ts)、[邀请](../tests/directory.spec.ts)、[网络设置](../tests/network-settings.spec.ts)与[游戏自测](../tests/game-probe.spec.ts)。
+- [x] 官方中心的客户端、安装器和注册默认值统一为 `api.weavora.nullptr.work`。验证初始 HTTPS / WSS、用户手动选择 IP、重启保留与恢复默认。见[本地联调](../server/check/https.mjs)、[偏好测试](../tests/directory.spec.ts)和[部署测试](../server/check/test_install.py)。
 - [x] 公网 IP、域名和 WS、WSS 四种组合。内嵌客户端可读取对应目录，WSS 拒绝自动降级。见[桌面回归](../scripts/test-embedded.mjs)和[目录测试](../tests/directory.spec.ts)。
 - [x] 同一进程的两个官方入口共享目录与号码。WS 完整邀请、WSS 邀请页、号码核对和跨入口入房见[本地联调](../server/check/https.mjs)。只使用回环服务和临时 CA。
 - [x] Docker 与宿主 Nginx 配合，原站首页保留，管理接口仅在 HTTPS 片段代理。见[真实代理和容器测试](../server/check/nginx_install.py)与[安装事务测试](../server/check/test_install.py)。

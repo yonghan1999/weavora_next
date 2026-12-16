@@ -9,19 +9,21 @@
 
 适用于 Debian 宿主机的 Nginx 已经占用 80 和 443，Docker 运行信令的场景。先解压同一构建的 Linux 附件，在目录内执行 `sha256sum -c SHA256SUMS.txt`。使用本版附带的 `install.sh`。菜单 10 的预览应显示「安装时无需访问 Docker Hub」。
 
-**只启用当前 Alpha 的固定 IP 明文入口**时，菜单选 `10 → 1 → 2`，副入口留空，公网 IP 保留默认值。也可以直接执行以下命令。只有控制该公网 IP 的管理员可以使用示例地址。
+**官方中心默认使用 `wss://api.weavora.nullptr.work/ws`。** 只有该域名的管理员应使用默认值。自建中心请将 `--host` 改为自己控制的域名或公网 IP。先将域名解析到服务器，在宿主机配置匹配的可信证书。菜单选 `10 → 1 → 1`，副入口留空。也可以运行以下命令。
 
 ```sh
-bash install.sh install-center --nginx --insecure --host 101.42.1.164 --dry-run
-sudo bash install.sh install-center --nginx --insecure --host 101.42.1.164
+bash install.sh install-center --nginx --dry-run
+sudo bash install.sh install-center --nginx
 ```
 
-**同时启用固定 IP 的 WS 和独立域名的 WSS**时，改用下列安装命令。两种安装方案选一种执行。把 `join.example.org` 换成自己控制、已有证书的域名。一个中心配置两个入口，目录和九位号共用同一份数据。仅使用加密入口时去掉 `--insecure` 和 `--alias`，将 `--host` 设为证书匹配的 IP 或域名。普通节点用 `install-node`，不填 `--alias`。
+若需要同时测试明文 IP 入口，可在首次安装时改用以下命令。示例中域名走 HTTPS / WSS，IP 走 HTTP / WS。两个入口共用目录与九位号。仅部署明文 IP 时，使用 `install-center --nginx --insecure --host 101.42.1.164` 并在宿主机配置端口 80。普通节点用 `install-node`，不填 `--alias`。
 
 ```sh
-sudo bash install.sh install-center --nginx --insecure --host 101.42.1.164 \
-  --alias wss://join.example.org/ws
+sudo bash install.sh install-center --nginx --host api.weavora.nullptr.work \
+  --alias ws://101.42.1.164:18080/ws
 ```
+
+安装器的主入口按协议使用 443 或 80，副入口可带自定义端口。已有安装保留原配置。**仅修改 Nginx 的监听端口不会更新中心目录。** 使用九位号时，`/v1/nodes` 中的官方入口必须与客户端选择的协议、地址和端口一致。
 
 `--nginx` 已包含 Docker Compose。只检查并绑定 `127.0.0.1:8765`，安装器不会接管 80、443，不启用 Caddy 代理，不修改 Nginx 站点，也不签发证书。有本地附件和所需依赖时，安装中心、普通节点均无需拉取镜像。安装器用 `docker image import` 在本机创建最小镜像，以非特权用户运行只读挂载的静态信令程序，保留中心的 `_state` 数据卷。安装成功仅代表回环后端可用。
 
@@ -38,21 +40,23 @@ sudo bash install-offline.sh install-center --nginx --insecure --host 101.42.1.1
 
 ### 配置站点
 
-使用现有配置时请先备份。按需将生成的 `include` 放在对应的 `server` 块中，每个块只放一种。已有同名站点应合并，避免重复的 `server_name` 和 `location`。只用明文 IP 时可以只加以下站点，保留原有域名站点的 HTTPS 跳转。该 IP 站点不应在 `server` 级别把所有请求重定向到 HTTPS。
+使用现有配置时请先备份。将生成的 `include` 放在对应的 `server` 块中，每个块只放一种。已有同名站点应合并，避免重复的 `server_name` 和 `location`。
+
+**域名入口**。在宝塔或宿主 Nginx 的独立域名站点中，保留原有的 `listen 443 ssl` 和证书配置，加入以下一行。加密入口会接管精确根路径 `/` 提供邀请页。IP 加密入口需有包含对应 IP 的有效证书，并保证无 SNI 时也能返回正确证书。
+
+```nginx
+include /etc/weavora/nginx-wss.conf;
+```
+
+**可选的明文入口**。以下示例对应 `ws://101.42.1.164:18080/ws` 副入口，请放通对应 TCP 端口。若明文 IP 使用主入口，改为 `listen 80;`。保留原有域名站点的 HTTPS 跳转，明文 IP 站点不要强制跳转。
 
 ```nginx
 server {
-    listen 80;
+    listen 18080;
     server_name 101.42.1.164;
     include /etc/weavora/nginx-ws.conf;
     location / { return 404; }
 }
-```
-
-使用已有域名和证书时，在该域名已有的 `listen 443 ssl` 站点内保留原证书指令，加入以下一行。使用独立域名或子域名，因为加密入口会接管精确根路径 `/` 提供邀请页。IP 加密入口需有包含对应 IP 的有效证书，并保证无 SNI 时也能返回正确证书。
-
-```nginx
-include /etc/weavora/nginx-wss.conf;
 ```
 
 两份片段都代理 `/healthz`、`/ws`，中心还代理 `/numbers`、`/v1/nodes`。明文片段保留原首页，禁止另外用宽泛的反代规则把管理接口或邀请页暴露到 HTTP。仅 HTTPS 中心片段代理注册与心跳。Nginx 需能从宿主机访问回环后端，请勿开放公网 8765。
@@ -60,15 +64,15 @@ include /etc/weavora/nginx-wss.conf;
 ```sh
 sudo nginx -t && sudo systemctl reload nginx
 sudo weavora status
-curl -fsSi http://101.42.1.164/healthz
-curl -fsS http://101.42.1.164/v1/nodes
-# 开启域名入口时再测试
-curl -fsS https://join.example.org/v1/nodes
+curl -fsSi https://api.weavora.nullptr.work/healthz
+curl -fsS https://api.weavora.nullptr.work/v1/nodes
+# 仅在启用示例中的明文副入口时测试
+curl -fsS http://101.42.1.164:18080/v1/nodes
 ```
 
-`status` 检查本机回环后端和主入口。请从另一网络检查每个入口，健康接口应返回 204，目录应列出已声明的中心地址。客户端「网络设置 → 高级网络设置 → 中心服务器」填写对应的 `ws://101.42.1.164/ws` 或 `wss://join.example.org/ws`，双方按同一配置测试建房、发号与加入。WSS 中心不会将访客自动转至 WS 房间。
+`status` 检查本机回环后端和主入口。请从另一网络检查每个入口，健康接口应返回 204，目录应列出已声明的中心地址。客户端「网络设置 → 高级网络设置 → 中心服务器」填写对应的 `wss://api.weavora.nullptr.work/ws` 或 `ws://101.42.1.164:18080/ws`，双方按同一配置测试建房、发号与加入。WSS 中心不会将访客自动转至 WS 房间。
 
-**明文风险**包括目录、房间号、连接元数据和恢复凭据可能被截获或篡改。用可信渠道独立核对六位校验码。WS 只发完整邀请或二维码，直接在客户端使用。需要 HTTPS 网页邀请或第三方注册时请启用可信 TLS 入口。只有域名具备证书时，普通节点用 `sudo weavora register --center https://join.example.org` 登记。中心地址只接受 HTTPS 站点地址，不带结尾斜杠或路径，重复登记使用原地址。
+**明文风险**包括目录、房间号、连接元数据和恢复凭据可能被截获或篡改。用可信渠道独立核对六位校验码。WS 只发完整邀请或二维码，直接在客户端使用。需要 HTTPS 网页邀请或第三方注册时请启用可信 TLS 入口。普通节点用 `sudo weavora register` 向 `https://api.weavora.nullptr.work` 登记，或用 `--center https://join.example.org` 指定其他中心。中心地址只接受 HTTPS 站点地址，不带结尾斜杠或路径，重复登记使用原地址。
 
 卸载会保留数据和两份 Nginx 片段。请在停用前从站点移除对应 `include`，检查配置并重载 Nginx。勿把未使用的代理规则留给其他回环服务。更新只更换程序和心跳脚本。需要增减副入口时，先备份配置与数据，在维护窗口按原角色、主机和安装方式卸载并重装，复用原数据卷。
 
@@ -85,12 +89,12 @@ bash install.sh install-center --dry-run
 sudo bash install.sh
 ```
 
-3. **Docker 安装先选 `9`，再选角色**。直接安装可直接选角色。**默认中心**选 `1`，在公网地址处回车使用 `101.42.1.164`。只有该服务器的管理员适合使用这个默认值。**自建信令节点**选 `2`，填写自己的公网 IP 或域名，不带协议、路径和端口。输入证书联系邮箱，核对信息和 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/) 后确认。安装完成会打印 WSS 地址。
+3. **Docker 安装先选 `9`，再选角色**。直接安装可直接选角色。**默认中心**选 `1`，在公网地址处回车使用 `api.weavora.nullptr.work`。只有该域名的管理员适合使用这个默认值。**自建信令节点**选 `2`，填写自己的公网 IP 或域名，不带协议、路径和端口。输入证书联系邮箱，核对信息和 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/) 后确认。安装完成会打印 WSS 地址。
 4. 运行 `sudo weavora status`。从另一网络验证 HTTPS 健康检查、WSS 建房和加入。中心还需检查目录与九位号审批。示例命令仅适用于已部署的默认中心。
 
 ```sh
-curl -fsSi https://101.42.1.164/healthz
-curl -fsS https://101.42.1.164/v1/nodes
+curl -fsSi https://api.weavora.nullptr.work/healthz
+curl -fsS https://api.weavora.nullptr.work/v1/nodes
 ```
 
 健康接口应返回 HTTP 204，目录首项应为官方节点。中心本身也能独立提供信令。其他地址的中心不会自动改写客户端内置入口。信令只协助协商，不能保证任意网络间都能打洞。

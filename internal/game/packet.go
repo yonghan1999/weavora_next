@@ -13,7 +13,7 @@ const mtu = 1500
 var (
 	ErrPacket   = errors.New("已丢弃非房间游戏数据")
 	errIP       = errors.New("房间未分配有效的游戏地址")
-	errConflict = errors.New("游戏网段与现有网络冲突，请重建房间以重新分配网段")
+	errConflict = errors.New("游戏地址与现有网络冲突，请房主重建房间以更换地址")
 )
 
 type address [4]byte

@@ -291,7 +291,7 @@ test('manual session reports peer loss rather than reconnecting without signalin
   })
   expect(state.phase).toBe('closed')
   expect(state.members).toHaveLength(0)
-  expect(state.error).toContain('直连')
+  expect(state.error).toContain('和房主断开了连接')
 })
 
 test('authoritative control frames survive a chat burst and reject stale IP reassignment', async ({

@@ -48,14 +48,14 @@ func (n *localNetwork) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if n.lan == nil {
 			l, err := signal.StartLAN()
 			if err != nil {
-				http.Error(w, "无法启动局域网", 503)
+				http.Error(w, "无法搜索附近的房间", 503)
 				return
 			}
 			n.lan = l
 		}
 		warning := ""
 		if n.lan.DiscoveryError() != nil {
-			warning = "局域网发现不可用，可使用邀请直接加入"
+			warning = "找不到附近的房间，请粘贴邀请加入"
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"local": n.lan.Local(), "addresses": n.lan.Addresses(), "rooms": n.lan.Rooms(), "warning": warning})

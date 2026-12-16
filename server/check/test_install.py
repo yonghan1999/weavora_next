@@ -77,9 +77,9 @@ class InstallTest(unittest.TestCase):
         cfg = self.install()
         self.assertEqual(cfg["status"], "installed")
         self.assertNotIn("GH_TOKEN", os.environ)
-        self.cert.assert_called_once_with("101.42.1.164", "ops@example.org")
+        self.cert.assert_called_once_with("api.weavora.nullptr.work", "ops@example.org")
         self.assertIn("-registry", (m.UNITS / m.SIGNAL).read_text())
-        self.assertIn("-public wss://101.42.1.164/ws", (m.UNITS / m.SIGNAL).read_text())
+        self.assertIn("-public wss://api.weavora.nullptr.work/ws", (m.UNITS / m.SIGNAL).read_text())
         self.assertFalse((m.UNITS / m.HEART).exists())
         self.system.assert_called_with("enable", "--now", m.SIGNAL, m.PROXY, m.RENEW)
         for path in [m.APP, m.COMMAND, m.APP / "releases", m.APP / "current",
@@ -106,7 +106,7 @@ class InstallTest(unittest.TestCase):
         m.register(cfg)
         directory = m.STATE / "registration"
         self.run.assert_called_once_with("runuser", "-u", "weavora", "--",
-            m.APP / "current/register-node.sh", "apply", "https://" + m.OFFICIAL,
+            m.APP / "current/register-node.sh", "apply", "https://api.weavora.nullptr.work",
             "wss://node.example.org/ws", directory)
         self.system.assert_called_with("enable", "--now", m.HEART)
         directory.mkdir(parents=True)
@@ -154,8 +154,9 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(services["signal"]["network_mode"], "service:caddy")
         self.assertIn(m.endpoint(m.OFFICIAL), services["signal"]["command"])
         caddy = (m.APP / "Caddyfile").read_text()
-        self.assertIn("default_sni " + m.OFFICIAL, caddy)
-        self.assertIn("profile shortlived", caddy)
+        self.assertIn("https://api.weavora.nullptr.work {", caddy)
+        self.assertNotIn("default_sni", caddy)
+        self.assertNotIn("profile shortlived", caddy)
         self.assertIn("issuer acme https://acme-v02.api.letsencrypt.org/directory", caddy)
         self.assertIn("https://[2606:4700:4700::1111]", m.containers.caddyfile(
             "2606:4700:4700::1111", "ops@example.org"))
@@ -170,6 +171,14 @@ class InstallTest(unittest.TestCase):
             argv = invocation.args[0]
             self.assertIn(cfg["project"], argv)
             self.assertNotIn("--volumes", argv)
+
+    def test_docker_explicit_ip_uses_short_lived_certificate(self):
+        m.install("101.42.1.164", "center", "ops@example.org", "amd64", self.src, docker=True)
+        spec = json.loads((m.APP / "compose.yaml").read_text())
+        self.assertIn("wss://101.42.1.164/ws", spec["services"]["signal"]["command"])
+        caddy = (m.APP / "Caddyfile").read_text()
+        self.assertIn("default_sni 101.42.1.164", caddy)
+        self.assertIn("profile shortlived", caddy)
 
     def test_docker_opt_in_registration_and_updates(self):
         cfg = self.install("node", docker=True)
@@ -212,12 +221,13 @@ class InstallTest(unittest.TestCase):
 
     def test_nginx_menu_and_cli_preview(self):
         for args, choices, expected in [
-            ([], ["10", "1", "", ""], ["wss://101.42.1.164/ws"]),
+            ([], ["10", "1", "", ""], ["wss://api.weavora.nullptr.work/ws"]),
             ([], ["10", "1", "2", "wss://join.example.org/ws"],
-             ["ws://101.42.1.164/ws", "wss://join.example.org/ws", "窃听"]),
+             ["ws://api.weavora.nullptr.work/ws", "wss://join.example.org/ws", "窃听"]),
             (["install-node", "--host", "node.example.org", "--nginx"], [],
              ["wss://node.example.org/ws"]),
-            (["install-center", "--nginx", "--insecure", "--alias", "wss://join.example.org/ws"],
+            (["install-center", "--nginx", "--insecure", "--host", "101.42.1.164",
+              "--alias", "wss://join.example.org/ws"],
              [], ["ws://101.42.1.164/ws", "wss://join.example.org/ws"]),
         ]:
             out = io.StringIO()
@@ -254,7 +264,7 @@ class InstallTest(unittest.TestCase):
     def test_nginx_center_retains_includes_and_never_runs_a_proxy(self):
         alias = "wss://join.example.org/ws"
         def install():
-            m.install(m.OFFICIAL, "center", None, "amd64", self.src,
+            m.install("101.42.1.164", "center", None, "amd64", self.src,
                       nginx=True, insecure=True, alias=alias)
             return m.config()
 
@@ -385,6 +395,9 @@ class InstallTest(unittest.TestCase):
                        "https://join.example.org/.well-known"):
             with self.subTest(center=center), self.assertRaises(ValueError):
                 m.center_origin(center)
+        with patch.object(sys, "argv", ["install.sh", "register", "--dry-run"]):
+            m.main()
+        self.assertIn("https://api.weavora.nullptr.work", self.output.getvalue())
         with patch.object(sys, "argv", ["install.sh", "register", "--dry-run",
                                         "--center", "https://join.example.org"]):
             m.main()

@@ -11,6 +11,7 @@ import {
   LockKeyhole,
   LogOut,
   MessageSquare,
+  Ticket,
   Mic,
   MicOff,
   Send,
@@ -61,7 +62,7 @@ function Person({
               : self
                 ? '已加入'
                 : m.ping === undefined
-                  ? '直连'
+                  ? '已加入'
                   : m.ping + ' ms'
             : m.status === 'connecting'
               ? '连接中…'
@@ -74,7 +75,15 @@ function Person({
   )
 }
 const faces = Array.from('😀😅😂🥳😘😎🤔🫠🙃😭😡🤯😴💀👀👏👍👎🙏🤝💪❤️✨🎉🎮🎯🔥🚀🍗🏆'.replace('️', ''))
-function Chat({ room, notice, invite }: { room: RoomEngine; notice: Notice; invite: () => void }) {
+function Chat({
+  room,
+  notice,
+  invite,
+}: {
+  room: RoomEngine
+  notice: Notice
+  invite: (mode?: 'number') => void
+}) {
   const s = room.state
   const [text, set] = useState(''),
     [emoji, pick] = useState(false),
@@ -115,7 +124,7 @@ function Chat({ room, notice, invite }: { room: RoomEngine; notice: Notice; invi
         <div className="grow" />
         <small className="row">
           <ShieldCheck size={15} />
-          端到端加密
+          聊天已加密
         </small>
       </div>
       <div
@@ -131,11 +140,27 @@ function Chat({ room, notice, invite }: { room: RoomEngine; notice: Notice; invi
         <div className="welcome">
           <MessageSquare />
           <h2>欢迎来到 {s.name}</h2>
-          <p>消息仅保留在当前会话，离开房间后清除。</p>
+          <p>
+            {s.members.length > 1
+              ? '点击队友头像可调节音量，双方开启游戏联机后还能测试连接。'
+              : s.number
+                ? '把房间号发给队友，收到申请后一起核对六位数字。'
+                : '可以先开麦聊天，游戏联机按需开启。'}
+          </p>
+          <small>离开房间后，聊天记录会自动清除。</small>
           {s.host === s.me && s.members.length === 1 && (
-            <button className="link" onClick={invite}>
-              <UserPlus />
-              邀请第一位队友
+            <button className="link" onClick={() => invite(s.number ? 'number' : undefined)}>
+              {s.number ? (
+                <>
+                  <Ticket />
+                  查看房间号
+                </>
+              ) : (
+                <>
+                  <UserPlus />
+                  邀请第一位队友
+                </>
+              )}
             </button>
           )}
         </div>
@@ -223,7 +248,7 @@ interface Props {
   p: Settings
   patch: Patch
   notice: Notice
-  invite: () => void
+  invite: (mode?: 'number') => void
   settings: (tab: number) => void
   game: () => void
   loading: boolean
@@ -251,14 +276,14 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
               {s.phase === 'reconnecting'
                 ? '正在重连'
                 : connected
-                  ? connected + ' 位队友直连'
+                  ? connected + ' 位队友在线'
                   : s.members.length > 1
                     ? '正在建立连接'
                     : '等待队友加入'}
             </small>
           </div>
           {host && (
-            <button className="btn primary" onClick={invite}>
+            <button className="btn primary" onClick={() => invite()}>
               <UserPlus />
               邀请队友
             </button>
@@ -297,7 +322,7 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
                   ? '麦克风未就绪'
                   : p.ptt
                     ? '按住 ' + p.hotkey.replace('Key', '') + ' 说话'
-                    : '语音激活'}
+                    : '自由说话'}
             </small>
           </div>
         </button>
@@ -328,7 +353,7 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
         </button>
         <div className="grow" />
         {me?.game && (
-          <button className="link" title="复制虚拟 IP" onClick={() => copy(me.ip, notice)}>
+          <button className="link" title="复制游戏地址" onClick={() => copy(me.ip, notice)}>
             {me.ip}
             <Copy size={14} />
           </button>
@@ -348,23 +373,26 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
             <Avatar user={m} />
             {m.name}
           </h3>
-          {m.id !== s.me && m.status === 'connected' && m.path && (
-            <p>连接方式　{m.path === 'nat' ? 'P2P 直连（NAT 穿透）' : 'P2P 直连'}</p>
+          {m.id !== s.me && m.status === 'connected' && (
+            <details className="game-details">
+              <summary>连接详情{m.ping !== undefined && ' · ' + m.ping + ' ms'}</summary>
+              {m.path && <p>连接方式　{m.path === 'nat' ? 'P2P 直连（NAT 穿透）' : 'P2P 直连'}</p>}
+              {m.family && <p>网络协议　{m.family}</p>}
+              <p>
+                网络延迟　{m.ping !== undefined ? m.ping + ' ms' : '—'}　　丢包　
+                {m.loss !== undefined ? m.loss + '%' : '—'}
+              </p>
+            </details>
           )}
-          {m.id !== s.me && m.status === 'connected' && m.family && <p>网络协议　{m.family}</p>}
-          <p>
-            网络延迟　{m.ping !== undefined ? m.ping + ' ms' : '—'}　　丢包　
-            {m.loss !== undefined ? m.loss + '%' : '—'}
-          </p>
           {m.game ? (
             <p>
-              游戏虚拟 IP　
+              游戏地址　
               <button className="link" onClick={() => copy(m.ip, notice)}>
                 {m.ip}
                 <Copy size={14} />
               </button>
               <br />
-              <small>仅用于进入房间后的游戏连接。邀请队友请分享房间邀请。</small>
+              <small>在游戏中输入开服队友的地址。请用房间邀请带队友进织界。</small>
             </p>
           ) : (
             <p>游戏联机　未开启</p>
@@ -375,7 +403,7 @@ export function RoomView({ room, voice, p, patch, notice, invite, settings, game
             (me?.game && s.phase === 'connected' ? (
               <GameProbe key={m.id + m.ip + me.ip} local={me.ip} peer={m.ip} />
             ) : (
-              <small>双方连接并开启游戏联机后，可在这里测试虚拟网卡。</small>
+              <small>双方都开启游戏联机后，就能在这里测试连接。</small>
             ))}
           {m.id !== s.me && (
             <Range

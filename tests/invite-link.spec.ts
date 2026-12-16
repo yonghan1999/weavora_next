@@ -126,7 +126,7 @@ test('a pasted WS invitation warns before connecting and never opens an HTTP pag
   await expect(confirm).toBeDisabled()
   await field.fill(server + '#' + code)
   await expect(confirm).toBeEnabled()
-  await expect(page.locator('.invite-origin')).toContainText('明文 WS')
+  await expect(page.locator('.invite-origin')).toContainText('未加密')
   expect(attempts).toEqual([])
   await confirm.click()
   await expect.poll(() => frames.length).toBe(1)
@@ -241,7 +241,7 @@ test('an unavailable signaling service offers manual entry and stops retrying af
   })
   await desktop(page, invitation, '离线测试')
   await button(page, '确认加入').click()
-  await expect(page.getByText('信令连接中断')).toBeVisible()
+  await expect(page.getByText('邀请服务已断开')).toBeVisible()
   await button(page, '改用手动邀请').click()
   const count = attempts
   await expect(page.getByPlaceholder('房主发来的邀请')).toHaveValue('')
@@ -256,7 +256,7 @@ test('service capacity and an expired invitation produce distinct, sanitized err
     socket.onMessage(() => socket.send(JSON.stringify({ type: 'error', message: replies.shift() })))
   })
   const activate = await desktop(page, undefined, '队友')
-  for (const text of ['信令接入已满', '邀请可能已失效']) {
+  for (const text of ['邀请服务正忙', '邀请可能已失效']) {
     await activate(invitation)
     await button(page, '确认加入').click()
     await expect(page.getByRole('status')).toContainText(text)

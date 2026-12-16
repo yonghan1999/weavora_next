@@ -26,7 +26,7 @@ async function connect(name, expectLaunch = false) {
   await p.goto(url)
   await p.getByPlaceholder('输入你的昵称').fill(name)
   await p.getByRole('button', { name: '进入大厅' }).click()
-  await p.getByRole('heading', { name: '跨网联机', exact: true }).waitFor()
+  await p.getByRole('heading', { name: '在线联机', exact: true }).waitFor()
   // The first WebView receives the queued protocol launch through the real
   // authenticated Go bridge, after the fresh profile has chosen a nickname.
   if (expectLaunch) {
@@ -34,13 +34,13 @@ async function connect(name, expectLaunch = false) {
     assert.equal(await p.getByRole('button', { name: '确认加入' }).isEnabled(), true)
     await p.getByTitle('关闭弹窗').click()
   }
-  const lanHeading = p.getByRole('heading', { name: '局域网房间', exact: true })
+  const lanHeading = p.getByRole('heading', { name: '附近的房间', exact: true })
   assert.equal(await lanHeading.count(), 0)
-  await p.getByTitle('网络诊断与公网 IP').click()
+  await p.getByTitle('网络设置').click()
   await p.getByText('高级网络设置', { exact: true }).click()
   if (expectLaunch) {
     // Exercise the production connect-src rules. Intercept all directory
-    // requests before they leave the browser, including the IP default.
+    // requests before they leave the browser, including the default center.
     const calls = []
     await p.route('**/v1/nodes', (route) => {
       const endpoint = new URL(route.request().url())
@@ -51,9 +51,10 @@ async function connect(name, expectLaunch = false) {
       })
     })
     const center = p.getByLabel('中心服务器')
-    assert.equal(await center.inputValue(), 'ws://101.42.1.164/ws')
+    assert.equal(await center.inputValue(), 'wss://api.weavora.nullptr.work/ws')
     for (const origin of [
-      'http://101.42.1.164',
+      'https://api.weavora.nullptr.work',
+      'http://101.42.1.164:18080',
       'https://101.42.1.164',
       'http://center.example.org:8080',
       'https://center.example.org:8443',
@@ -64,8 +65,9 @@ async function connect(name, expectLaunch = false) {
       assert.equal(calls.at(-1), origin + '/v1/nodes')
     }
     await p.getByRole('button', { name: '恢复默认中心' }).click()
+    assert.equal(await center.inputValue(), 'wss://api.weavora.nullptr.work/ws')
   }
-  await p.getByRole('button', { name: '仅本地直连', exact: true }).click()
+  await p.getByRole('button', { name: '同一网络', exact: true }).click()
   assert.deepEqual(lanRequests, [])
   // Keep the real LAN listener and ICE stack, without public STUN queries.
   const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
@@ -90,7 +92,7 @@ try {
   const manual = await host.getByLabel('邀请', { exact: true }).inputValue()
   assert.ok(manual.startsWith('WV1.'))
   // Never contact a non-loopback address during the test.
-  const direct = host.getByRole('button', { name: '局域网直连' })
+  const direct = host.getByRole('button', { name: '附近邀请' })
   if (await direct.count()) {
     await direct.click()
     const invite = await host.getByLabel('邀请', { exact: true }).inputValue()

@@ -7,9 +7,10 @@ import {
   ChevronRight,
   Compass,
   Gamepad2,
-  KeyRound,
-  Link2,
+  ShieldAlert,
+  Ticket,
   LogIn,
+  Mic,
   Plus,
   Radar,
   RefreshCw,
@@ -23,7 +24,7 @@ import { Voice } from './audio'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
 import { parseJoinLink, parseSignalInvite } from './inviteLink'
-import { NumberApproval, NumberJoin, roomNumber } from './NumberInvite'
+import { NumberApproval, NumberJoin, numberDigits, roomNumber } from './NumberInvite'
 import { InternetPanel } from './InternetPanel'
 import { defaultStun, servers, diagnose } from './stun'
 import type { ConnectionIssue } from './contract'
@@ -39,6 +40,7 @@ type Panel =
   | 'number'
   | 'invite'
   | 'manualInvite'
+  | 'numberInvite'
   | 'scan'
   | 'settings'
   | 'inviteNetwork'
@@ -64,7 +66,9 @@ function App() {
   const effective = joinMuted ? { ...p, muted: true } : p
   const manual = joinText.trim().startsWith('WV1.')
   const manualWAN = !p.lanMode && manual
+  const muteOnJoin = !p.lanMode && !manual
   const number = roomNumber(joinText)
+  const partialNumber = panel === 'join' && !p.lanMode && /^[1-9]\d{0,7}$/.test(numberDigits(joinText))
   const target =
     panel === 'join' && joinText.trim() && !manual && !number
       ? parseSignalInvite(joinText, p.lanMode)
@@ -82,7 +86,7 @@ function App() {
   const session = current.current,
     s = session?.room.state,
     me = s?.members.find((m) => m.id === s.me)
-  const inviting = panel === 'invite' || panel === 'manualInvite'
+  const inviting = panel === 'invite' || panel === 'manualInvite' || panel === 'numberInvite'
   const inside = session && (s?.phase === 'connected' || s?.phase === 'reconnecting')
   const setting = (i: number) => {
     tab(i)
@@ -135,7 +139,7 @@ function App() {
       // Cross-network automatic invitations never inherit an open microphone.
       if (!host && invalidInvite) return
       if (approved && p.lanMode) return
-      const mute = !host && !p.lanMode && !manualWAN
+      const mute = !host && muteOnJoin
       voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
         const active = current.current
         if (active?.voice === voice) active?.room.flags({ muted })
@@ -235,7 +239,7 @@ function App() {
   function refresh() {
     return post<LAN>('lan/state')
       .then(setLan)
-      .catch(() => setLan({ ...emptyLAN, warning: '无法启动局域网发现，请检查网络权限' }))
+      .catch(() => setLan({ ...emptyLAN, warning: '无法搜索附近的房间，请检查网络权限' }))
   }
   useEffect(() => {
     if (discovery)
@@ -353,9 +357,13 @@ function App() {
           <>
             {!inside && (
               <>
-                <button className="network row" title="网络诊断与公网 IP" onClick={() => setting(2)}>
+                <button
+                  className={online ? 'network row' : 'network row offline'}
+                  title="网络设置"
+                  onClick={() => setting(2)}
+                >
                   {online ? <Wifi size={16} /> : <WifiOff size={16} />}
-                  {online ? '网络在线' : '网络离线'}
+                  {online ? '已联网' : '已离线'}
                 </button>
                 <i className="divider" />
                 <button className="user" onClick={() => setting(0)}>
@@ -411,7 +419,7 @@ function App() {
           p={effective}
           patch={patch}
           notice={notice}
-          invite={() => open('invite')}
+          invite={(mode) => open(mode === 'number' ? 'numberInvite' : 'invite')}
           settings={setting}
           leave={() => open('leave')}
           game={toggleGame}
@@ -423,7 +431,7 @@ function App() {
             <span className="eyebrow row">
               <Compass size={16} /> 房间大厅
             </span>
-            <h1>和队友一起出发</h1>
+            <h1>和队友一起开黑</h1>
             <div className="row">
               <button className="btn primary large" onClick={create}>
                 <Plus />
@@ -442,15 +450,23 @@ function App() {
               join(joinText)
             }}
           >
-            <Link2 />
+            <Ticket size={20} />
             <input
+              aria-label={p.lanMode ? '完整邀请' : '房间号或邀请'}
               value={joinText}
               onChange={(e) => setJoin(e.target.value)}
               placeholder={p.lanMode ? '粘贴完整邀请' : '输入九位房间号或粘贴完整邀请'}
               maxLength={64000}
             />
-            <button type="button" className="icon" title="扫描邀请" onClick={() => open('scan')}>
-              <ScanLine size={20} />
+            <button
+              type="button"
+              className="link scan"
+              title="扫描邀请"
+              aria-label="扫描邀请"
+              onClick={() => open('scan')}
+            >
+              <ScanLine size={18} />
+              <span>扫码</span>
             </button>
             <i className="divider" />
             <button className="link">
@@ -458,20 +474,15 @@ function App() {
             </button>
           </form>
           {!p.lanMode ? (
-            <InternetPanel
-              stun={p.stun}
-              server={server}
-              publicSignals={publicSignals}
-              settings={() => setting(2)}
-            />
+            <InternetPanel stun={p.stun} sound={() => setting(1)} settings={() => setting(2)} />
           ) : (
             <section className="lan">
               <div className="row">
                 <Cable />
-                <h3>局域网房间</h3>
+                <h3>附近的房间</h3>
                 <div className="grow" />
                 <button className="link" onClick={() => patch({ lanMode: false, stun: defaultStun })}>
-                  切回跨网联机
+                  切回在线联机
                 </button>
                 {discovery ? (
                   <button
@@ -479,7 +490,7 @@ function App() {
                     title="刷新"
                     onClick={async () => {
                       await refresh()
-                      notice('已刷新局域网房间')
+                      notice('已刷新附近的房间')
                     }}
                   >
                     <RefreshCw size={16} />
@@ -512,9 +523,9 @@ function App() {
                     <strong>
                       {lan.warning ||
                         (!native
-                          ? '局域网发现需要 Windows 客户端'
+                          ? '请使用 Windows 客户端查找附近的房间'
                           : !discovery
-                            ? '局域网发现已关闭'
+                            ? '已关闭附近房间搜索'
                             : '暂未发现附近的房间')}
                     </strong>
                     <p>{discovery ? '同一网络内公开的房间会显示在这里' : '你可以粘贴邀请信息直接加入房间'}</p>
@@ -540,6 +551,7 @@ function App() {
       {(panel === 'create' || panel === 'join') && (
         <Modal title={panel === 'create' ? '创建房间' : '加入房间'} close={close}>
           <form
+            className={panel === 'join' ? 'join-form' : 'create-form'}
             onSubmit={(e) => {
               e.preventDefault()
               begin(panel === 'create')
@@ -547,85 +559,97 @@ function App() {
           >
             {panel === 'create' ? (
               <>
-                <label className="field">
-                  房间名称
-                  <input
-                    autoFocus
-                    required
-                    value={name}
-                    maxLength={48}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  人数上限
-                  <select value={max} onChange={(e) => setMax(+e.target.value)}>
-                    {Array.from({ length: 11 }, (_, i) => (
-                      <option key={i} value={i + 2}>
-                        {i + 2} 人{i === 2 ? '（推荐）' : i > 2 ? ' · 实验性' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="create-fields">
+                  <label className="field">
+                    房间名称
+                    <input
+                      autoFocus
+                      required
+                      value={name}
+                      maxLength={48}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    人数上限
+                    <select value={max} onChange={(e) => setMax(+e.target.value)}>
+                      {Array.from({ length: 11 }, (_, i) => (
+                        <option key={i} value={i + 2}>
+                          {i + 2} 人{i === 2 ? '（推荐）' : i > 2 ? ' · 实验性' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
                 {discovery && lan.local && (
-                  <Toggle label="向局域网公开房间" value={broadcast} onChange={publish} />
+                  <Toggle label="让同一网络的玩家看到房间" value={broadcast} onChange={publish} />
                 )}
-                {broadcast && <small>会向私有网段广播房间名和邀请，可能包含 VPN。建议设置密码。</small>}
+                {broadcast && (
+                  <small>同一网络里的人都能看到房间名和邀请，可能包括 VPN 用户。建议设置密码。</small>
+                )}
               </>
             ) : (
               <>
-                <label className="field">
-                  邀请信息
-                  <textarea
-                    rows={3}
-                    autoFocus
-                    required
-                    placeholder={p.lanMode ? '粘贴房主发来的邀请' : '九位房间号或房主发来的邀请'}
-                    maxLength={64000}
-                    value={joinText}
-                    onChange={(e) => editInvite(e.target.value)}
-                  />
-                </label>
+                <div className="row join-title">
+                  <label htmlFor="join-info">{p.lanMode ? '邀请信息' : '房间号或邀请'}</label>
+                  <button type="button" className="link" onClick={() => open('scan')}>
+                    <ScanLine size={16} />
+                    扫描邀请
+                  </button>
+                </div>
+                <textarea
+                  id="join-info"
+                  rows={2}
+                  autoFocus
+                  required
+                  placeholder={p.lanMode ? '粘贴房主发来的邀请' : '九位房间号或房主发来的邀请'}
+                  maxLength={64000}
+                  value={joinText}
+                  onChange={(e) => editInvite(e.target.value)}
+                />
                 {number ? (
                   <div className="invite-origin">
-                    <span>九位房间号</span>
-                    <b>{number}</b>
-                    <small>
-                      {p.center ? '房间号中心 · ' + p.center : '请先在网络设置中检查中心服务器地址'}
-                    </small>
-                    <small>
-                      {p.center.startsWith('ws:') && '中心连接为明文 WS。'}请和房主核对六位校验码。
-                    </small>
+                    {p.lanMode ? (
+                      <small className="diagnostic-error">请在大厅切回在线联机，再用房间号加入。</small>
+                    ) : p.center ? (
+                      <>
+                        <div className="row join-source">
+                          邀请服务<b dir="ltr">{new URL(p.center).host}</b>
+                        </div>
+                        <small>申请后，请和房主核对六位校验码。</small>
+                        {p.center.startsWith('ws:') && (
+                          <small className="diagnostic-error">连接未加密，邀请信息可能被窃取或篡改。</small>
+                        )}
+                      </>
+                    ) : (
+                      <small className="diagnostic-error">请先在网络设置中检查中心服务器地址。</small>
+                    )}
                   </div>
+                ) : partialNumber ? (
+                  <small aria-live="polite">还差 {9 - numberDigits(joinText).length} 位数字</small>
                 ) : typeof target === 'string' ? (
                   <p className="diagnostic-error">{target}</p>
                 ) : (
                   target && (
                     <>
                       <div className="invite-origin">
-                        <span>本次信令服务</span>
-                        <b dir="ltr">{target.host}</b>
+                        <div className="row join-source">
+                          本次邀请来自<b dir="ltr">{target.host}</b>
+                        </div>
                         {!p.lanMode && target.url.startsWith('ws:') && (
-                          <small className="diagnostic-error">明文 WS，连接信息可能被截获或篡改。</small>
+                          <small className="diagnostic-error">连接未加密，邀请信息可能被窃取或篡改。</small>
                         )}
-                        {!p.lanMode && <small>确认后仅本次连接该服务。加入时麦克风和游戏联机均关闭。</small>}
+                        {!p.lanMode && <small>请核对地址，确认后仅本次使用该服务。</small>}
                       </div>
                       <AddressHint value={target.url} />
                     </>
                   )
                 )}
-                <button type="button" className="link" onClick={() => open('scan')}>
-                  <ScanLine />
-                  扫描邀请
-                </button>
+
                 {manualWAN && (
                   <>
                     <Toggle label="由我发起连接" value={guestFirst} onChange={setGuestFirst} />
-                    <small>
-                      自己建房能连、加入却失败时可尝试。房主不变。
-                      <br />
-                      房主需额外发回确认码。
-                    </small>
+                    <small>只有你建房时才能连上？试试这个选项。房主需要再发一次确认码。</small>
                   </>
                 )}
               </>
@@ -641,34 +665,69 @@ function App() {
                 maxLength={128}
               />
             </label>
-            <div className="row hint">
-              <KeyRound />
-              P2P 直连可能向其他成员暴露公网 IP。仅与信任的人组队。
-            </div>
-            {panel === 'create' && publicSignals && (
-              <small>建房会联系中心和选定节点，用于分配房间号及交换邀请。可在网络设置中关闭。</small>
+            {panel === 'create' && !p.lanMode && !server && (
+              <small>你已选择手动邀请。建房后需要和队友互发邀请码。</small>
             )}
             {panel === 'create' &&
               (server.startsWith('ws:') || (publicSignals && p.center.startsWith('ws:'))) && (
-                <small className="diagnostic-error">
-                  使用明文 WS，连接信息可能被截获或篡改。{publicSignals && '请核对校验码。'}
-                </small>
+                <p className="diagnostic-error">
+                  邀请服务连接未加密，邀请信息可能被窃取或篡改。{publicSignals && '请核对校验码。'}
+                </p>
               )}
             {p.lanMode ? (
-              <small>仅本地直连模式。要邀请异地队友，请在大厅切回跨网联机。</small>
-            ) : p.stun ? (
-              <small>
-                {p.stun === defaultStun ? '默认使用小米、芒果 TV 和哔哩哔哩 STUN' : '已启用自选 STUN 节点'}。
-                节点可见出口 IP，可在网络设置中关闭。
-              </small>
+              <small>仅限同一网络。要邀请异地队友，请在大厅切回在线联机。</small>
             ) : (
-              <small>
-                STUN 已关闭，跨网可能失败。{' '}
-                <button type="button" className="link" onClick={() => patch({ stun: defaultStun })}>
-                  启用默认国内节点
-                </button>
-              </small>
+              !p.stun && (
+                <p className="diagnostic-error">
+                  联机辅助已关闭，可能连不上异地队友。{' '}
+                  <button type="button" className="link" onClick={() => patch({ stun: defaultStun })}>
+                    开启联机辅助
+                  </button>
+                </p>
+              )
             )}
+            <div className="room-privacy">
+              {(panel === 'create' || (!!joinText.trim() && !invalidInvite)) &&
+                ((panel === 'join' && muteOnJoin) || p.muted ? (
+                  <div className="row hint">
+                    <ShieldCheck size={16} />
+                    进房时麦克风和游戏联机均关闭。
+                  </div>
+                ) : (
+                  <div className="row hint mic-notice">
+                    <Mic size={16} />
+                    {p.ptt ? '进房后按住快捷键即可说话。' : '进房后会自动开麦。'}
+                  </div>
+                ))}
+              <div className="row hint">
+                <ShieldAlert size={16} />
+                只和信任的人组队，队友可能看到你的 IP 地址。
+              </div>
+              {!p.lanMode && (p.stun || (panel === 'create' && server) || (panel === 'join' && !manual)) && (
+                <details>
+                  <summary>连接与隐私</summary>
+                  {panel === 'create' && publicSignals && (
+                    <p>
+                      织界会向中心服务器申请房间号，并通过邀请服务帮队友加入。可在网络设置中改为手动邀请。
+                    </p>
+                  )}
+                  {panel === 'create' && !publicSignals && server && (
+                    <p>本次使用自定义邀请服务　{new URL(server).host}</p>
+                  )}
+                  {panel === 'join' && !manual && (
+                    <p>使用房间号或链接时，织界会联系对应的邀请服务，帮助你找到房主。</p>
+                  )}
+                  {p.stun && (
+                    <p>
+                      {p.stun === defaultStun
+                        ? '默认使用小米、芒果 TV 和哔哩哔哩提供的联机辅助'
+                        : '已启用自选的联机辅助服务'}
+                      。服务方能看到你的 IP 地址，可在网络设置中关闭此功能。
+                    </p>
+                  )}
+                </details>
+              )}
+            </div>
             <button
               className="primary btn full large"
               disabled={panel === 'create' ? !name.trim() : !joinText.trim() || invalidInvite}
@@ -725,7 +784,7 @@ function App() {
         <Invite
           room={session.room}
           lan={lan}
-          manual={panel === 'manualInvite'}
+          initialTab={panel === 'manualInvite' ? 'manual' : panel === 'numberInvite' ? 'auto' : undefined}
           server={s?.signalUrl || server}
           publicSignals={publicSignals}
           allowLocal={p.lanMode}
@@ -761,20 +820,30 @@ function App() {
       )}
       {panel === 'game' && (
         <Modal title="游戏联机" close={close}>
-          <p>你的房间虚拟 IP　{me?.ip}</p>
+          <div className="invite-origin">
+            <span>我的游戏地址</span>
+            <b>{me?.ip}</b>
+            <small>双方开启后，在游戏里输入开服队友的游戏地址。只聊天或开麦无需开启。</small>
+          </div>
           <p>
-            开启后，已开启联机的队友可以通过虚拟网卡访问你电脑上的游戏端口。请确认信任房间成员，保留防火墙保护。
+            开启后，已开启联机的队友可能访问你电脑上开放的游戏和其他网络服务。请只和信任的人联机，并保持防火墙开启。
           </p>
           {native ? (
             <>
-              <p>需要管理员授权启动 Wintun，仅为本房间创建临时网卡。游戏内可直接输入虚拟 IP 和端口。</p>
-              <p>开启后，客户端仅在虚拟 IP 的 UDP 45320 端口响应队友的联机测试。</p>
+              <p>需要 Windows 管理员授权，离开房间后自动关闭联机。</p>
+              <details className="game-details">
+                <summary>查看技术细节</summary>
+                <p>
+                  织界使用 Wintun 为本房间创建临时虚拟网卡。游戏地址是你的虚拟
+                  IP，部分游戏还需要填写端口。联机测试只在虚拟 IP 的 UDP 45320 端口响应队友。
+                </p>
+              </details>
               <button className="btn primary full" onClick={toggleGame}>
                 授权并开启联机
               </button>
             </>
           ) : (
-            <p>需要 Windows x64 客户端与随附的 Wintun 驱动文件。</p>
+            <p>请在 Windows 电脑版中开启游戏联机。</p>
           )}
         </Modal>
       )}

@@ -34,18 +34,18 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
     <section className="game-probe">
       <div className="row">
         <div className="grow">
-          <b>虚拟网卡 UDP</b>
+          <b>游戏连接测试</b>
           <div role="status">
             {busy ? (
-              '正在等待队友回包…'
+              '等待队友回复…'
             ) : result ? (
               <span className={result.received ? 'green' : ''}>
-                {result.received ? '双向可达' : '未收到回包'} · {result.received}/{result.sent} 次回复
+                {result.received ? '测试通过' : '没收到队友的回复'} · {result.received}/{result.sent} 次回复
               </span>
             ) : error ? (
               '未完成测试'
             ) : (
-              '发送 10 个测试包，约需 4 秒'
+              '自动测试 10 次，约需 4 秒'
             )}
           </div>
         </div>
@@ -56,14 +56,12 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
       </div>
       {result && (
         <div className="row">
-          <span>平均往返　{result.received ? result.averageMs.toFixed(1) + ' ms' : '—'}</span>
+          <span>平均延迟　{result.received ? result.averageMs.toFixed(1) + ' ms' : '—'}</span>
           <span>丢包　{Math.round((1 - result.received / result.sent) * 100)}%</span>
         </div>
       )}
       {error && <small role="alert">{error}</small>}
-      {result?.received === 0 && (
-        <small>请确认双方使用同一构建的客户端，并检查防火墙是否允许织界收发 UDP 数据。</small>
-      )}
+      {result?.received === 0 && <small>请确认双方使用同一版本，并检查防火墙是否允许织界联网。</small>}
     </section>
   )
 }

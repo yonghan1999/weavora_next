@@ -126,9 +126,9 @@
         织界 <span>Lite</span>
       </header>
       <h1 id="title">房间邀请</h1>
-      <p id="intro">请从好友发来的完整 HTTPS 邀请链接打开此页，并允许浏览器运行脚本。</p>
+      <p id="intro">请打开好友发来的完整邀请链接，并允许浏览器运行脚本。</p>
       <section hidden>
-        <p>信令服务　<strong dir="ltr"></strong></p>
+        <p>邀请来自　<strong dir="ltr"></strong></p>
         <a class="button" id="open">打开织界并确认加入</a>
         <button type="button" class="button" id="copy">复制邀请链接</button>
         <p role="status" id="status">如果浏览器没有打开织界，请复制链接并粘贴到房间大厅。</p>
@@ -140,7 +140,7 @@
           <p>
             从<a rel="noreferrer" href="https://github.com/yonghan1999/weavora_next/actions" target="_blank"
               >项目构建页</a
-            >选择与房主相同的 Windows 构建，登录 GitHub 下载附件。
+            >下载与房主相同的 Windows 版本，下载前请先登录 GitHub。
             安装完成后重新打开邀请。使用便携版时请粘贴链接。
           </p>
         </details>
@@ -161,8 +161,7 @@
         /^[\w-]{22}$/.test(code)
       if (valid && self === top) {
         document.querySelector('#title').textContent = '好友邀请你加入房间'
-        intro.textContent =
-          '请在客户端核对服务地址。加入后，队友可能看到你的公网 IP，请只接受可信好友的邀请。'
+        intro.textContent = '请在织界里核对邀请地址。队友可能看到你的 IP 地址，只接受信任的好友发来的邀请。'
         document.querySelector('strong').textContent = location.host
         document.querySelector('section').hidden = false
         const openApp = document.querySelector('#open')

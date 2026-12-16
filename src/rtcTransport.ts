@@ -63,7 +63,7 @@ export class Transport {
         iceServers: urls.map((url) => ({ urls: url })),
       })
     } catch {
-      throw Error('无法初始化 WebRTC，请检查 STUN 设置或更新 WebView2')
+      throw Error('无法开始联机，请检查网络设置或更新 WebView2')
     }
 
     this.control = this.pc.createDataChannel('room', { negotiated: true, id: 0 })
@@ -84,7 +84,7 @@ export class Transport {
     this.audio = offer
       ? pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')!
       : pc.addTransceiver('audio', { direction: 'sendrecv' })
-    if (!this.audio || pc.getTransceivers().length !== 1) throw Error('语音协商参数无效')
+    if (!this.audio || pc.getTransceivers().length !== 1) throw Error('语音连接失败，请重新邀请')
     this.audio.direction = 'sendrecv'
     const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter(
       (c) => c.mimeType.toLowerCase() === 'audio/opus',

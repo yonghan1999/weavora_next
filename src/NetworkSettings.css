@@ -1,0 +1,139 @@
+.network-options {
+  container-type: inline-size;
+}
+.connection-check {
+  padding: 16px 18px 0;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--soft) 60%, var(--layer));
+}
+.connection-check h3.row {
+  gap: 7px;
+}
+.connection-check h3 svg:not(.green, .gold),
+.network-options summary > svg:first-child {
+  color: var(--tint);
+}
+.connection-check p {
+  margin: 6px 0;
+  line-height: 1.6;
+}
+.connection-check .btn {
+  min-width: 98px;
+}
+.network-options small {
+  line-height: 1.6;
+}
+.network-options details {
+  margin: 0;
+}
+.network-options summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 0;
+}
+.network-options summary::marker {
+  content: '';
+}
+.network-options details[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+.connection-check summary {
+  width: fit-content;
+  gap: 4px;
+}
+.connection-check details[open] {
+  padding-bottom: 12px;
+}
+.connection-check .web-check {
+  display: flex;
+}
+.network-options h4 {
+  font-weight: 600;
+  margin: 16px 0 10px;
+}
+.mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.mode-options button {
+  display: block;
+  padding: 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--layer);
+}
+.mode-options button:hover:not(:disabled) {
+  background: var(--soft);
+}
+.mode-options button[aria-pressed='true'] {
+  border-color: var(--high);
+  color: var(--tint);
+  background: color-mix(in srgb, var(--accent) 12%, var(--layer));
+  opacity: 1;
+}
+.mode-options .row {
+  gap: 7px;
+  font-weight: 600;
+}
+.mode-options small {
+  display: block;
+  margin-top: 6px;
+}
+.mode-options .row svg + svg {
+  margin-left: auto;
+}
+.network-options .network-advanced {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+}
+.network-advanced summary {
+  font-size: 14px;
+  font-weight: 500;
+  color: inherit;
+}
+.network-advanced summary small {
+  margin-left: auto;
+  font-weight: 400;
+}
+.network-advanced > .row,
+.network-helpers > .row {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.network-advanced .field {
+  margin: 12px 0 6px;
+}
+.network-advanced .field:first-of-type {
+  margin-top: 0;
+}
+.network-helpers {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+}
+.network-helpers .field textarea {
+  font: 13px/1.55 monospace;
+}
+.network-helpers .field:first-of-type {
+  margin-top: 12px;
+}
+.device-info code {
+  display: block;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 350px) {
+  .mode-options {
+    grid-template-columns: 1fr;
+  }
+  .connection-check > .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .network-advanced summary small {
+    display: none;
+  }
+}

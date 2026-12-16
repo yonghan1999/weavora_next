@@ -2,9 +2,11 @@ import { useEffect, useState, useRef } from 'react'
 import {
   ArrowRight,
   Camera,
+  CircleAlert,
   Clipboard,
   FileImage,
   LoaderCircle,
+  Link2,
   RefreshCw,
   ScanLine,
   ShieldCheck,
@@ -133,7 +135,13 @@ export function Code({ text, label, notice }: { text: string; label: string; not
       <div className="code row">
         <input aria-label={label} readOnly value={text} onFocus={(e) => e.target.select()} />
         {text.length <= 2950 && (
-          <button className="icon" type="button" title="显示二维码" onClick={() => set(!show)}>
+          <button
+            className="icon"
+            type="button"
+            title="显示二维码"
+            aria-expanded={show}
+            onClick={() => set(!show)}
+          >
             <ScanLine />
           </button>
         )}
@@ -152,7 +160,7 @@ function AnswerTime({ deadline, label = '应答' }: { deadline: number; label?: 
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
   return (
     <small>
-      {label}窗口剩余 {seconds} 秒。网络映射可能提前失效，请尽快发送。
+      {label}窗口剩余 {seconds} 秒。请尽快发送，保持窗口打开。
     </small>
   )
 }
@@ -174,14 +182,21 @@ export function ConnectionProblem({
 }) {
   return (
     <Modal title={issue.title} close={close}>
-      <h4>本次交换的公网候选</h4>
-      <p>{issue.candidates}</p>
-      <p>{issue.advice}</p>
-      <CopyButton
-        label="复制脱敏诊断"
-        notice={notice}
-        text={[issue.title, issue.candidates, issue.advice].join('\n')}
-      />
+      <p className="invite-failure row">
+        <CircleAlert />
+        {issue.advice}
+      </p>
+      <details className="invite-details">
+        <summary>连接详情</summary>
+        <p>本次连接使用的公网地址类型</p>
+        <p>{issue.candidates}</p>
+        <CopyButton
+          label="复制诊断信息"
+          notice={notice}
+          text={[issue.title, issue.candidates, issue.advice].join('\n')}
+        />
+        <small>不会复制 IP 地址、邀请码或密码。</small>
+      </details>
       <div className="row actions">
         <button className="link" onClick={settings}>
           网络设置
@@ -266,22 +281,19 @@ export function Waiting({
     <Modal title={title} close={close}>
       {s.guestRequest ? (
         <>
-          <h4>1　把连接请求发给房主</h4>
-          <p>请房主在「邀请队友」的应答框中粘贴请求，点击「确认连接」，再把确认码发回给你。</p>
+          <Step n={1}>把连接请求发给房主</Step>
+          <p>房主在「邀请队友」里粘贴请求，点「确认连接」后发回确认码。</p>
           <Code text={s.guestRequest} label="连接请求" notice={notice} />
           {s.answerDeadline && <AnswerTime label="确认" deadline={s.answerDeadline} />}
-          <h4>2　粘贴房主发回的确认码</h4>
+          <Step n={2}>粘贴房主发回的确认码</Step>
           <ConfirmConnection room={room} notice={notice} busy={busy} setBusy={setBusy} />
         </>
       ) : (
         s.answer && (
           <>
-            <p>把应答发给房主，让对方粘贴并点击「确认连接」。请保持此窗口打开。</p>
-            {!allowLocal && !s.hostHasPublicCandidate && (
-              <p>房主没有公网候选，将尝试通过你的公网候选建立连接。</p>
-            )}
-            {!allowLocal && s.answerStatus !== 'public' && (
-              <p>你没有公网候选，将尝试主动连接房主的公网地址。</p>
+            <p>复制下方应答发给房主，请对方粘贴后点「确认连接」。</p>
+            {!allowLocal && (!s.hostHasPublicCandidate || s.answerStatus !== 'public') && (
+              <p>一方的网络受限，织界会自动尝试从另一方连接。</p>
             )}
             <Code text={s.answer} label="应答" notice={notice} />
             {s.answerDeadline && <AnswerTime deadline={s.answerDeadline} />}
@@ -294,7 +306,7 @@ export function Waiting({
       </p>
       {!allowLocal && s.phase === 'joining' && s.error && (
         <>
-          <p>正在重新连接信令服务。也可以请房主切换到「手动交换」，发送以 WV1. 开头的邀请。</p>
+          <p>请房主在「邀请队友」里切换到「手动交换」，把新邀请发给你。</p>
           <button className="btn full" onClick={manual}>
             改用手动邀请
           </button>
@@ -309,29 +321,29 @@ export function Waiting({
 export function AddressHint({ value }: { value: string }) {
   const scope = endpointScope(value)
   if (scope === 'local')
-    return <p className="diagnostic-error">这是本机回环地址，其他电脑无法使用。请改用手动交换。</p>
+    return <p className="diagnostic-error">这份邀请只能在本机使用，请改用「手动交换」。</p>
   if (scope === 'private')
-    return <p className="diagnostic-error">这是内网地址，仅适用于同一局域网或互通的专网。</p>
-  if (scope === 'public')
-    return <p>该地址使用公网 IP，队友仍需能访问此 TCP 端口。若连接失败，请改用手动交换。</p>
-  if (scope === 'domain') return <p>队友需要能访问信令服务。语音、消息和游戏数据仍由成员直连传输。</p>
+    return <p className="diagnostic-error">这份邀请通常只有连着同一个路由器的队友能用。</p>
+  if (scope === 'public' || scope === 'domain')
+    return <small className="invite-note">邀请服务只帮你们进房，语音、聊天和游戏数据不经过它。</small>
   return null
 }
 
-const inviteHints: Record<InviteStatus, string> = {
-  public: '邀请已包含公网候选地址。双方交换后会尝试直连，严格 NAT 仍可能阻止连接。',
-  off: 'STUN 已关闭，邀请中没有公网地址。',
-  private: 'STUN 只返回了非公网地址。请尝试其他节点或网络。',
-  timeout: '等待公网地址超时。请检查 UDP 网络或更换节点。',
-  unreachable: 'STUN 请求出错，未获得公网地址。请检测节点或检查网络权限。',
-  'no-mapping': '本次未获得公网地址。请检测节点或尝试其他网络。',
+const inviteHints: Record<Exclude<InviteStatus, 'public'>, string> = {
+  off: '联机辅助已关闭，异地队友可能连不上。',
+  private: '目前只找到了本地网络，异地队友可能连不上。',
+  timeout: '检查网络超时，可以换个网络再试。',
+  unreachable: '联机辅助暂时不可用，请检查网络。',
+  'no-mapping': '当前网络可能限制联机，可以换个网络再试。',
 }
 
-function inviteHint(status: InviteStatus, families: RoomState['inviteFamilies']) {
-  if (status !== 'public' || !families?.length) return inviteHints[status]
-  if (families.includes('IPv4') && families.includes('IPv6'))
-    return '已准备 IPv4 和 IPv6 公网候选。双方都支持这两种协议时，优先尝试 IPv6，连不上会自动尝试 IPv4。队友只支持 IPv4 时，直接尝试 IPv4。'
-  return `这份邀请仅含 ${families[0]} 公网候选。交换后会尝试直连，能否连通取决于双方网络。`
+function Step({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <h4 className="invite-step row">
+      <span>{n}</span>
+      {children}
+    </h4>
+  )
 }
 
 export function Invite({
@@ -339,7 +351,7 @@ export function Invite({
   lan,
   server,
   publicSignals,
-  manual,
+  initialTab,
   allowLocal,
   broadcast,
   enableStun,
@@ -351,7 +363,7 @@ export function Invite({
   lan: LAN
   server: string
   publicSignals: boolean
-  manual: boolean
+  initialTab?: 'auto' | 'manual'
   allowLocal: boolean
   broadcast: boolean
   enableStun: () => void
@@ -365,10 +377,9 @@ export function Invite({
   const autoAvailable = allowLocal ? !!lan.local && addresses.length > 0 : internetEndpoint(server)
   const preferred = autoAvailable && (allowLocal ? broadcast : !s.error)
   const [tab, setTab] = useState(
-    !manual && !s.invite && s.hostResponse === undefined && preferred ? 'auto' : 'manual',
+    initialTab ?? (!s.invite && s.hostResponse === undefined && preferred ? 'auto' : 'manual'),
   )
   const [target, setTarget] = useState('')
-  const reverse = !allowLocal && s.invite && s.inviteStatus !== 'public'
   const awaitingGuest = useRef(false)
   useEffect(() => {
     if (s.hostResponse) awaitingGuest.current = true
@@ -399,18 +410,23 @@ export function Invite({
     <Modal title="邀请队友" close={close}>
       {autoAvailable ? (
         <div className="tabs">
-          <button className={tab === 'manual' ? 'on' : ''} onClick={() => setTab('manual')}>
-            手动交换
+          <button
+            aria-pressed={tab === 'auto'}
+            className={tab === 'auto' ? 'on' : ''}
+            onClick={() => setTab('auto')}
+          >
+            {allowLocal ? '附近邀请' : '自动邀请'}
           </button>
-          <button className={tab === 'auto' ? 'on' : ''} onClick={() => setTab('auto')}>
-            {allowLocal ? '局域网直连' : '自动邀请'}
+          <button
+            aria-pressed={tab === 'manual'}
+            className={tab === 'manual' ? 'on' : ''}
+            onClick={() => setTab('manual')}
+          >
+            手动交换
           </button>
         </div>
       ) : (
-        <>
-          <h3>{allowLocal ? '本地直连' : '跨网邀请'} · 手动交换</h3>
-          {!allowLocal && <small>下次建房前可在「高级网络设置」配置织界信令服务，直接发送邀请链接。</small>}
-        </>
+        <small>手动交换 · 每位队友需要一份单独的邀请</small>
       )}
       {tab === 'manual' && s.hostResponse === '' ? (
         <p className="row" aria-live="polite">
@@ -419,8 +435,8 @@ export function Invite({
         </p>
       ) : tab === 'manual' && s.hostResponse ? (
         <>
-          <h4>3　把确认码发回给这位队友</h4>
-          <p>请队友粘贴确认码并点击「确认连接」。等待期间可以关闭此窗口，点「邀请队友」可再次查看。</p>
+          <Step n={3}>把确认码发回给这位队友</Step>
+          <p>请队友粘贴后点「确认连接」。关闭窗口后，仍可从「邀请队友」查看。</p>
           <Code text={s.hostResponse} label="确认码" notice={notice} />
           {s.answerDeadline && <AnswerTime label="确认" deadline={s.answerDeadline} />}
           <p className="row">
@@ -434,12 +450,45 @@ export function Invite({
         </>
       ) : tab === 'manual' ? (
         <>
-          {!allowLocal && s.invite && s.inviteStatus && (
-            <div aria-live="polite">
-              <p className={s.inviteStatus === 'public' ? '' : 'diagnostic-error'}>
-                {inviteHint(s.inviteStatus, s.inviteFamilies)}
-              </p>
-              {s.inviteStatus !== 'public' && (
+          <Step n={1}>
+            把邀请发给一位队友
+            <button className="icon" disabled={busy} title="重新生成邀请" onClick={generate}>
+              <RefreshCw size={16} />
+            </button>
+          </Step>
+          {s.invite ? (
+            <Code text={s.invite} label="邀请" notice={notice} />
+          ) : (
+            <button className="btn full" disabled={busy} onClick={generate}>
+              {busy ? (
+                <>
+                  <LoaderCircle className="spin" />
+                  正在生成邀请…
+                </>
+              ) : (
+                '生成新邀请'
+              )}
+            </button>
+          )}
+          <small>10 分钟内有效。重新生成后，上一份未用的邀请会失效。</small>
+          <Step n={2}>粘贴队友发回的{allowLocal ? '应答' : '应答或连接请求'}</Step>
+          <ConfirmConnection
+            key={s.invite}
+            room={room}
+            notice={notice}
+            busy={busy}
+            setBusy={setBusy}
+            close={close}
+          />
+          {!allowLocal &&
+            s.invite &&
+            s.inviteStatus &&
+            (s.inviteStatus !== 'public' ? (
+              <div className="invite-trouble" aria-live="polite">
+                <span className="row">
+                  <CircleAlert size={16} />
+                  {inviteHints[s.inviteStatus]}
+                </span>
                 <div className="row">
                   <button
                     className="link"
@@ -449,56 +498,25 @@ export function Invite({
                       void generate()
                     }}
                   >
-                    {s.inviteStatus === 'off' ? '启用国内节点并重新生成' : '重新收集并生成邀请'}
+                    {s.inviteStatus === 'off' ? '开启辅助并重新生成' : '再试一次'}
                   </button>
                   <button className="link" disabled={busy} onClick={networkSettings}>
-                    检测或更换节点
+                    检查网络
                   </button>
                 </div>
-              )}
-            </div>
-          )}
-          <h4>
-            1　{reverse ? '尝试反向邀请' : '将邀请发给一位好友'}{' '}
-            <button className="icon" disabled={busy} title="重新生成邀请" onClick={generate}>
-              <RefreshCw />
-            </button>
-          </h4>
-          {reverse && <p>仅当队友有可达的公网候选时，房主才能通过这份邀请主动连接队友。</p>}
-          {s.invite ? (
-            <Code text={s.invite} label="邀请" notice={notice} />
-          ) : (
-            <button className="btn full" disabled={busy} onClick={generate}>
-              {busy ? (
-                <>
-                  <LoaderCircle className="spin" />
-                  正在收集连接地址…
-                </>
-              ) : (
-                '生成新邀请'
-              )}
-            </button>
-          )}
-          <small>每人一份，10 分钟有效。重新生成会撤销上一份未用邀请。</small>
-          <h4>2　粘贴队友发来的{allowLocal ? '应答' : '应答或连接请求'}并确认</h4>
-          <ConfirmConnection
-            key={s.invite}
-            room={room}
-            notice={notice}
-            busy={busy}
-            setBusy={setBusy}
-            close={close}
-          />
+              </div>
+            ) : (
+              <details className="invite-details">
+                <summary>连接详情</summary>
+                <p>可用的公网地址类型　{s.inviteFamilies?.join(' / ') || '已获取'}</p>
+                {s.inviteFamilies?.length === 2 && <p>双方都支持时先试 IPv6，连不上会自动尝试 IPv4。</p>}
+              </details>
+            ))}
         </>
       ) : autoAvailable && address && credential ? (
         <>
           {publicSignals && <NumberCard number={s.number} error={s.numberError} notice={notice} />}
-          {!allowLocal && (
-            <small>
-              本次信令节点　{address.startsWith('ws:') ? 'WS 明文' : 'WSS'} · {new URL(address).host}
-            </small>
-          )}
-          {allowLocal && (
+          {allowLocal ? (
             <label className="field">
               连接地址
               <select value={address} onChange={(e) => setTarget(e.target.value)}>
@@ -509,36 +527,53 @@ export function Invite({
                 ))}
               </select>
             </label>
+          ) : (
+            <h4 className="row invite-share">
+              <Link2 size={16} />
+              {s.number && '也可以'}
+              {link ? '分享链接' : '发送完整邀请'}
+            </h4>
           )}
-          {link ? (
-            <>
-              <h4>发送一条链接，好友确认后自动直连</h4>
-              <Code text={link} label="邀请链接" notice={notice} />
-              <small>网页可读取链接凭据，请只用可信服务。便携版可直接粘贴。密码请单独发送。</small>
-            </>
+          <Code
+            text={link || address + '#' + credential}
+            label={link ? '邀请链接' : '邀请'}
+            notice={notice}
+          />
+          {allowLocal ? (
+            <AddressHint value={address} />
           ) : (
             <>
-              {publicSignals && <p>此节点使用完整邀请。让队友直接粘贴到大厅，无需打开第三方网页。</p>}
-              <AddressHint value={address} />
-              <Code text={address + '#' + credential} label="邀请" notice={notice} />
+              <small className="invite-note">
+                {link
+                  ? '网页能读取邀请。只在可信页面打开，也可以粘贴到大厅。'
+                  : '让队友把整段邀请粘贴到大厅，或扫描二维码。'}
+              </small>
+              <small className="invite-endpoint">
+                邀请服务　<b dir="ltr">{new URL(address).host}</b>
+                {address.startsWith('ws:') && (
+                  <span className="diagnostic-error">未加密，连接信息可能被截获或篡改。</span>
+                )}
+              </small>
             </>
           )}
         </>
       ) : (
-        <p>
+        <p className="row invite-loading" aria-live="polite">
+          {s.signalError || s.error ? <CircleAlert /> : <LoaderCircle className="spin" />}
           {s.signalError ||
             s.error ||
             (allowLocal
-              ? '暂未获得局域网地址，可切换到「手动交换」。'
-              : '正在连接信令服务… 也可切换到「手动交换」。')}
+              ? '暂时找不到同一网络的队友，可以试试「手动交换」。'
+              : '正在准备邀请，也可以试试「手动交换」。')}
         </p>
       )}
-      <div className="row hint">
-        <ShieldCheck />
-        仅分享给信任的人。P2P 可能向对方暴露公网 IP。
+      <div className="invite-trust row">
+        <ShieldCheck size={16} />
+        <span>只邀请信任的队友，对方可能看到你的 IP 地址。{s.locked && '密码请单独发送。'}</span>
       </div>
       <button
-        className="link"
+        className="link invite-revoke"
+        title="已发出的邀请和房间号将失效，已进房的队友不受影响"
         disabled={busy}
         onClick={() => {
           awaitingGuest.current = false

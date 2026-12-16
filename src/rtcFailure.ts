@@ -9,46 +9,42 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
   const label = (families: string[]) => families.join(' / ') || '无公网候选'
   if (!hosting && link.round && link.round > 1 && !link.answerAccepted)
     return {
-      title: '未收到房主的换向应答',
+      title: '没收到房主的回复',
       candidates: '房主　等待应答　·　队友　' + label(guest.families),
-      advice: '请确认房主仍在线，双方都能访问信令服务，或请房主改用手动邀请。',
+      advice: '确认房主还在房间里。请房主再发一份邀请，或试试「手动交换」。',
     }
-  const candidates = '房主　' + label(host.families) + '　·　队友　' + label(guest.families)
+  let candidates = '房主　' + label(host.families) + '　·　队友　' + label(guest.families)
   if (link.channelOpened)
     return {
-      title: '直连已建立，未完成入房验证',
+      title: '还没通过入房验证',
       candidates,
-      advice: '请确认房间仍在开放，检查房间密码并重新邀请。',
+      advice: '确认房间还在开放，核对房间密码后再试一次。',
     }
   if (link.iceConnected || link.pc.sctp?.transport?.state === 'failed')
     return {
-      title: '网络已连通，加密通道未建立',
-      candidates,
-      advice: '请双方更新客户端和 WebView2，重新生成邀请。无需更换 STUN 节点。',
+      title: '没能建立安全连接',
+      candidates: candidates + '\n网络已连通，加密连接失败。请检查 WebView2 版本。',
+      advice: '请双方更新织界和系统组件，再用新的邀请加入。',
     }
   const manualGuest = manual && !hosting && !link.guestFirst
-  const title = manualGuest ? '等待房主直连超时' : '未建立双向 UDP 连接'
+  const title = manualGuest ? '等房主连接超时了' : '没能和队友连上'
   let advice: string
   if (!host.families.length || !guest.families.length) {
-    advice =
-      (host.families.length ? '队友' : '房主') +
-      '没有公网候选，单向尝试未成功。请这一侧检测 STUN 或更换网络，再重新邀请。'
+    const side = host.families.length ? '队友' : guest.families.length ? '房主' : '双方'
+    advice = '请' + side + '先检查网络，或切换到手机热点后再试。'
   } else if (!host.families.some((family) => guest.families.includes(family))) {
-    advice = '双方没有相同类型的公网候选。请尝试让两边都使用支持 IPv4 或都支持 IPv6 的网络，再重新邀请。'
+    candidates += '\n双方没有共同的网络协议。'
+    advice = '你们的网络类型不匹配。试着让一方切换到手机热点，再用新邀请加入。'
   } else if (host.multiplePorts || guest.multiplePorts) {
     const side = host.multiplePorts && guest.multiplePorts ? '双方' : host.multiplePorts ? '房主' : '队友'
-    advice =
-      side +
-      '本次同一公网 IPv4 出现多个映射端口，可能受 NAT 或多网卡影响。请尝试更换一侧网络，或双方使用 IPv6 后重新邀请。'
+    candidates += '\n' + side + '的同一个公网 IPv4 有多个映射端口，可能受 NAT 或多网卡影响。'
+    advice = '请' + (side === '双方' ? '其中一人' : side) + '换个网络，比如手机热点，再用新邀请加入。'
   } else {
-    advice =
-      '双方都有公网候选，但 NAT 或防火墙仍可能限制直连。' +
-      (manual ? '重新邀请后请尽快确认应答。' : '') +
-      '试着让一方换到手机热点，或双方使用 IPv6。'
+    advice = '试着让一方切换到手机热点，再用新的邀请加入。'
   }
   if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
-    advice += '如果换人建房就能连，请让队友粘贴新邀请后勾选「由我发起连接」，房主保持不变。'
-  if (hosting && link.guestFirst) advice = '请确认队友已粘贴本次确认码并点击「确认连接」。' + advice
-  if (manualGuest) advice = '请确认房主已粘贴本次应答并点击「确认连接」。' + advice
+    advice += '如果换人建房就能连，队友也可以在加入时选「由我发起连接」。'
+  if (hosting && link.guestFirst) advice = '先确认队友已粘贴确认码并点了「确认连接」。' + advice
+  if (manualGuest) advice = '先确认房主已粘贴应答并点了「确认连接」。' + advice
   return { title, candidates, advice }
 }

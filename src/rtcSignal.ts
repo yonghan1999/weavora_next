@@ -10,7 +10,7 @@ export function endpoint(input: string) {
     if (url.pathname === '/') url.pathname = '/ws'
     return url.href
   } catch {
-    throw Error('信令地址格式无效，请填写 ws:// 或 wss:// 开头的 IP 或域名地址')
+    throw Error('服务地址格式无效，请填写 ws:// 或 wss:// 开头的 IP 或域名地址')
   }
 }
 
@@ -55,16 +55,16 @@ export class Signal {
       if (this.stopped) return
       ws = this.socket = new WebSocket(this.url)
     } catch {
-      this.retry('无法建立信令连接，请检查地址与安全设置')
+      this.retry('连不上邀请服务，请检查服务地址和安全设置')
       return
     }
-    this.timer = window.setTimeout(() => this.retry('信令连接超时'), 10000)
+    this.timer = window.setTimeout(() => this.retry('连接邀请服务超时'), 10000)
     ws.onopen = () => {
       if (ws !== this.socket) return
       ws.send(JSON.stringify({ type: this.host ? 'create' : 'join', room: box.room, owner: this.owner }))
     }
     ws.onclose = () => {
-      if (ws === this.socket) this.retry('信令连接中断')
+      if (ws === this.socket) this.retry('邀请服务已断开')
     }
     ws.onmessage = async ({ data }) => {
       if (ws !== this.socket || typeof data !== 'string' || data.length > 131072) return
@@ -73,9 +73,9 @@ export class Signal {
         if (type === 'error') {
           const error =
             message === '房间已满，请稍后再试'
-              ? '信令接入已满，请稍后再试'
+              ? '邀请服务正忙，请稍后再试'
               : '找不到房间，邀请可能已失效或房主离线'
-          this.retry(this.host ? '信令服务暂不可用' : error, !this.host)
+          this.retry(this.host ? '邀请服务暂不可用' : error, !this.host)
         } else if (type === (this.host ? 'created' : 'joined') && room === box.room) {
           if (this.host && typeof owner === 'string') this.owner = owner
           clearTimeout(this.timer)

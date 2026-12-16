@@ -113,7 +113,7 @@ test('a WS center can relay an encrypted approval bound to a WS node', async ({ 
 test('a WSS center cannot publish a WS target or return one to a guest', async ({ page }) => {
   const { join, answer, state, frames } = await start(page)
   await join({ node: plainNode })
-  expect(await answer()).toContain('当前中心只接受 WSS')
+  expect(await answer()).toContain('房主的邀请服务未加密')
   expect((await state()).check).toBeUndefined()
   await page.evaluate(
     async ({ center, node, code }) => {

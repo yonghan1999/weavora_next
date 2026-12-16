@@ -2,7 +2,7 @@ import { endpointScope } from './stun'
 
 // Alpha default. The configured center determines the transport for both the
 // directory and room numbers. Never infer a fallback scheme from a failed dial.
-export const OFFICIAL = 'ws://101.42.1.164/ws'
+export const OFFICIAL = 'wss://api.weavora.nullptr.work/ws'
 
 export type SignalMode = 'auto' | 'node' | 'custom' | 'off'
 
@@ -82,6 +82,6 @@ export async function chooseNode(preferred?: string, center = OFFICIAL): Promise
     return center
   }
   if (preferred === undefined) return nodes[Math.floor(Math.random() * nodes.length)]
-  if (!nodes.includes(preferred)) throw Error('所选信令节点已离线或移出目录，请在网络设置中重新选择')
+  if (!nodes.includes(preferred)) throw Error('所选邀请服务已离线或移出目录，请在网络设置中重新选择')
   return preferred
 }

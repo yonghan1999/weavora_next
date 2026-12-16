@@ -26,7 +26,7 @@ import bundle
 import containers
 import tls
 
-OFFICIAL = "101.42.1.164"
+OFFICIAL = "api.weavora.nullptr.work"
 APP = Path("/opt/weavora")
 ETC = Path("/etc/weavora")
 STATE = Path("/var/lib/weavora")

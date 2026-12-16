@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { Globe, LoaderCircle } from 'lucide-react'
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  Globe,
+  LoaderCircle,
+  Router,
+  SlidersHorizontal,
+} from 'lucide-react'
 import { CopyButton, err, validateCenter, type Settings, type Patch, type Notice } from './shared'
 import { loadNodes, OFFICIAL } from './directory'
 import {
+  connectionSummary,
   diagnose,
   defaultStun,
   domestic,
@@ -13,6 +24,7 @@ import {
   webAddresses,
   type Probe,
 } from './stun'
+import './NetworkSettings.css'
 
 const statuses: Record<Probe['status'], string> = {
   ok: '有公网映射',
@@ -98,7 +110,7 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
         />
       </label>
       <div className="row">
-        <small>目录和九位号共用此地址。双方需使用同一中心。</small>
+        <small>使用房间号时，双方要选同一个中心。</small>
         {!inRoom && center !== OFFICIAL && (
           <button className="link" onClick={() => editCenter(OFFICIAL)}>
             恢复默认中心
@@ -106,18 +118,16 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
         )}
       </div>
       {active.startsWith('ws:') && (
-        <p className="diagnostic-error">
-          中心使用明文 HTTP / WS，目录和房间号可能被截获或篡改。请核对六位校验码。
-        </p>
+        <p className="diagnostic-error">中心连接未加密，房间号等信息可能被截获或篡改。请核对六位校验码。</p>
       )}
       <label className="field">
-        建房信令节点
+        建房邀请服务
         <select
           disabled={inRoom}
           value={signalMode === 'node' ? server : signalMode}
           onChange={(e) => select(e.target.value)}
         >
-          <option value="auto">自动选择 · 中心与公共节点</option>
+          <option value="auto">自动选择（推荐）</option>
           <optgroup label="指定公共节点">
             {saved && (
               <option value={server} disabled>
@@ -131,8 +141,8 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
               </option>
             ))}
           </optgroup>
-          <option value="custom">自定义 WS / WSS 地址</option>
-          <option value="off">关闭建房信令 · 手动交换</option>
+          <option value="custom">自定义邀请地址</option>
+          <option value="off">只用手动交换</option>
         </select>
       </label>
       {!inRoom && (
@@ -145,9 +155,9 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
           </small>
         </div>
       )}
-      {(signalMode === 'auto' || signalMode === 'custom') && (
+      {signalMode === 'custom' && (
         <label className="field">
-          可选信令服务器
+          自定义邀请地址
           <input
             disabled={inRoom}
             placeholder="wss://example.org/ws"
@@ -158,15 +168,15 @@ function SignalSettings({ draft, pref, inRoom }: Pick<Props, 'draft' | 'pref' | 
       )}
       <p>
         {signalMode === 'auto'
-          ? '从目录选取节点，目录不可用时尝试中心。可填写 WS 或 WSS 地址切换到自定义服务。'
+          ? '自动选择可用的邀请服务，获取列表失败时尝试连接中心。'
           : signalMode === 'node'
-            ? '建房时仅使用指定的公共节点。节点不可用时，请重新选择或切回自动。'
+            ? '建房时只用所选服务。连不上时，可切回自动选择。'
             : signalMode === 'custom'
-              ? '支持公网 IP 和域名，例如 ws://join.example.org/ws。使用 WSS 时证书需匹配地址。'
-              : '建房时不连接信令服务，手动交换邀请和应答。'}
+              ? '用自己的服务发送邀请，不会分配房间号。支持 WS 和 WSS。'
+              : '建房时不用邀请服务，需要和队友互发邀请和应答。'}
       </p>
-      {server.trim().toLowerCase().startsWith('ws:') && (
-        <p className="diagnostic-error">该节点使用明文 WS，连接信息可能被截获或篡改。</p>
+      {server.trim().toLowerCase().startsWith('ws:') && server !== active && (
+        <p className="diagnostic-error">该服务未加密，连接信息可能被截获或篡改。</p>
       )}
     </>
   )
@@ -182,15 +192,38 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
   const mapped = [...new Set(results.flatMap((r) => r.addresses))]
   const hosts = [...new Set(results.flatMap((r) => r.hosts))].filter((ip) => !mapped.includes(ip))
   const usingDefaults = draft.stun === defaultStun
-  const [advanced, expand] = useState(
-    (!!configured.length && !usingDefaults) || !!draft.server || draft.center !== OFFICIAL || draft.lanMode,
-  )
+  const { lanMode, signalMode, center, server } = draft
+  const unencrypted = !lanMode && (/^(?:ws|http):/i.test(center.trim()) || /^ws:/i.test(server.trim()))
+  const found = mapped.length + hosts.length > 0
+  const service = lanMode
+    ? '已停用在线邀请'
+    : signalMode === 'off'
+      ? '仅手动邀请'
+      : signalMode === 'custom'
+        ? '自定义邀请服务'
+        : center !== OFFICIAL
+          ? '自定义中心'
+          : signalMode === 'node'
+            ? '指定邀请服务'
+            : '自动选择邀请服务'
 
-  useEffect(() => () => request.current?.abort(), [])
-  function edit(stun: string) {
+  function clearResults() {
     request.current?.abort()
     check(undefined)
     report([])
+    reportWeb(undefined)
+  }
+  useEffect(() => {
+    window.addEventListener('online', clearResults)
+    window.addEventListener('offline', clearResults)
+    return () => {
+      request.current?.abort()
+      window.removeEventListener('online', clearResults)
+      window.removeEventListener('offline', clearResults)
+    }
+  }, [])
+  function edit(stun: string) {
+    clearResults()
     pref({ stun, ...(stun.trim() && { lanMode: false }) })
   }
   function add(preset: string[]) {
@@ -200,7 +233,6 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
       return
     }
     edit(combined.join('\n'))
-    expand(true)
   }
   async function run(mode: 'ice' | 'web') {
     request.current?.abort()
@@ -222,83 +254,170 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
       if (!probe.signal.aborted) check(undefined)
     }
   }
+  function switchMode(local: boolean) {
+    if (local === lanMode || inRoom) return
+    if (local) {
+      edit('')
+      pref({ server: '', signalMode: signalMode === 'off' ? 'off' : 'auto', lanMode: true })
+    } else edit(defaultStun)
+  }
+
+  const testing = busy === 'ice'
+  const result = testing
+    ? '正在检查这台电脑的联机条件…'
+    : !results.length
+      ? '进不了房间？先检查自己的网络。'
+      : connectionSummary(results)
+  const Status = testing ? LoaderCircle : !results.length ? Activity : found ? CircleCheck : CircleAlert
+
   return (
-    <>
-      <div className="row diagnostic-head">
-        <h3>公网 IP</h3>
-        <small>
-          {navigator.onLine ? '网络在线' : '网络离线'} ·{' '}
-          {typeof RTCPeerConnection === 'undefined' ? 'WebRTC 不可用' : '支持 WebRTC'}
-        </small>
-        <div className="grow" />
-        <button className="btn primary" disabled={!!busy} onClick={() => run('ice')}>
-          {busy === 'ice' ? <LoaderCircle className="spin" /> : <Globe />}
-          {busy === 'ice' ? '检测中…' : '检测公网 IP'}
+    <div className="network-options">
+      <div className="connection-check">
+        <div className="row">
+          <div className="grow">
+            <h3 className="row">
+              <Status
+                size={19}
+                className={testing ? 'spin' : !results.length ? '' : found ? 'green' : 'gold'}
+              />
+              连接检测
+            </h3>
+            <p aria-live="polite">{result}</p>
+          </div>
+          <button className="btn primary" disabled={!!busy} onClick={() => run('ice')}>
+            {testing ? '检测中…' : results.length ? '重新检测' : '检测连接'}
+          </button>
+        </div>
+        <small>{temporary && '仅本次使用默认联机辅助。'}检测服务会看到你的网络地址。</small>
+        <details>
+          <summary>
+            检测详情 <ChevronDown size={15} />
+          </summary>
+          <p>
+            {navigator.onLine ? '网络在线' : '网络离线'} ·{' '}
+            {typeof RTCPeerConnection === 'undefined' ? 'WebRTC 不可用' : '支持 WebRTC'}
+            <br />
+            {temporary
+              ? 'STUN 未启用。检测时临时使用小米、芒果 TV 和哔哩哔哩节点。'
+              : usingDefaults
+                ? '已启用默认 STUN 节点（小米、芒果 TV、哔哩哔哩）。'
+                : '检测时使用高级网络设置中的 STUN 节点。'}
+          </p>
+          <Addresses ips={mapped} source="STUN" notice={notice} />
+          <Addresses ips={hosts} source="本机" notice={notice} />
+          {!!results.length && (
+            <>
+              {!mapped.length && (
+                <p className="diagnostic-error">
+                  未获取公网映射。请尝试其他节点，或检查 UDP、VPN 和 WebRTC 权限。
+                </p>
+              )}
+              {mapped.length > 1 && <small>不同节点或网络接口可能返回不同的地址。</small>}
+              <div className="node-results">
+                {results.map((r) => (
+                  <div className="row" key={r.url}>
+                    <span className="grow">{r.url.slice(5)}</span>
+                    <small className={r.status === 'ok' ? 'green' : ''}>
+                      {r.status === 'ok' ? r.ms + ' ms' : statuses[r.status]}
+                    </small>
+                  </div>
+                ))}
+              </div>
+              {!!mapped.length && <small>耗时指获取映射的时间。检测到公网 IP 不代表允许入站连接。</small>}
+            </>
+          )}
+          {ip && <Addresses ips={[ip]} source="游戏联机" notice={notice} />}
+          <button className="link web-check" disabled={!!busy} onClick={() => run('web')}>
+            {busy === 'web' ? '查询中…' : '通过 ipify 查询网页出口 IP'}
+          </button>
+          {web && (
+            <div aria-live="polite">
+              <Addresses ips={web} source="网页出口" notice={notice} />
+              <p>
+                {web.length
+                  ? '代理或 VPN 可能改变网页出口。这个地址不会加入邀请。'
+                  : '未能查询网页出口，请检查网络或稍后重试。'}
+              </p>
+            </div>
+          )}
+        </details>
+      </div>
+      <h4>联机方式</h4>
+      <div className="mode-options" role="group" aria-label="联机方式">
+        <button
+          aria-label="在线联机"
+          aria-pressed={!lanMode}
+          disabled={inRoom}
+          onClick={() => switchMode(false)}
+        >
+          <span className="row">
+            <Globe size={16} /> 在线联机 {!lanMode && <Check size={16} />}
+          </span>
+          <small>和不同地方的队友一起玩</small>
+        </button>
+        <button
+          aria-label="同一网络"
+          aria-pressed={lanMode}
+          disabled={inRoom}
+          onClick={() => switchMode(true)}
+        >
+          <span className="row">
+            <Router size={16} /> 同一网络 {lanMode && <Check size={16} />}
+          </span>
+          <small>仅限连到同一路由器的队友</small>
         </button>
       </div>
-      <p>
-        {temporary
-          ? 'STUN 未启用。本次检测会临时使用小米、芒果 TV 和哔哩哔哩节点。'
-          : usingDefaults
-            ? '已启用默认 STUN 节点（小米、芒果 TV、哔哩哔哩）。'
-            : '使用下方配置的 STUN 节点检测。'}
-        节点可见你的出口 IP。
-      </p>
-      <div aria-live="polite">
-        <Addresses ips={mapped} source="STUN" notice={notice} />
-        <Addresses ips={hosts} source="本机" notice={notice} />
-        {!!results.length && (
-          <>
-            {!mapped.length && (
-              <p className="diagnostic-error">
-                未获取公网映射。请尝试其他节点，或检查 UDP、VPN 和 WebRTC 权限。
-              </p>
-            )}
-            {mapped.length > 1 && <small>不同节点或网络接口可能返回不同的地址。</small>}
-            <div className="node-results">
-              {results.map((r) => (
-                <div className="row" key={r.url}>
-                  <span className="grow">{r.url.slice(5)}</span>
-                  <small className={r.status === 'ok' ? 'green' : ''}>
-                    {r.status === 'ok' ? r.ms + ' ms' : statuses[r.status]}
-                  </small>
-                </div>
-              ))}
-            </div>
-            {!!mapped.length && <small>耗时指获取映射的时间。检测到公网 IP 不代表允许入站连接。</small>}
-          </>
-        )}
-        {web && (
-          <>
-            <Addresses ips={web} source="网页出口" notice={notice} />
-            <p>
-              {web.length
-                ? '代理或 VPN 可能改变网页出口。这个地址不会加入邀请。'
-                : '未能查询网页出口，请检查网络或稍后重试。'}
-            </p>
-          </>
-        )}
-      </div>
-      <button className="link web-check" disabled={!!busy} onClick={() => run('web')}>
-        {busy === 'web' ? '查询中…' : '通过 ipify 查询网页出口 IP'}
-      </button>
-      <div className="stun-presets">
-        <h4>
-          联机节点{' '}
+      {inRoom && <small>离开房间后可更换联机方式和邀请服务。游戏联机{ip ? '已开启' : '未开启'}。</small>}
+      {!inRoom && lanMode && <small>此模式会关闭在线邀请，清空联机辅助和自选的建房服务。</small>}
+      {!lanMode && temporary && (
+        <p className="diagnostic-error">
+          联机辅助已关闭，和异地队友连接时可能遇到困难。
+          <button className="link" onClick={() => edit(defaultStun)}>
+            开启辅助
+          </button>
+        </p>
+      )}
+      {unencrypted && (
+        <p className="diagnostic-error">邀请服务未加密，请只接受可信邀请。使用房间号时，请核对六位校验码。</p>
+      )}
+      <details
+        className="network-advanced"
+        onToggle={({ currentTarget }) => {
+          if (currentTarget.open) currentTarget.scrollIntoView({ block: 'start' })
+        }}
+      >
+        <summary>
+          <SlidersHorizontal size={16} />
+          <span>高级网络设置</span>
+          <small>{service}</small>
+          <ChevronDown size={16} />
+        </summary>
+        {!lanMode && <SignalSettings draft={draft} pref={pref} inRoom={inRoom} />}
+        <fieldset disabled={inRoom && lanMode} className="network-helpers">
+          <h4>
+            联机辅助{' '}
+            <small>
+              {configured.length} / {MAX_STUN}
+            </small>
+          </h4>
           <small>
-            {configured.length} / {MAX_STUN}
+            {lanMode
+              ? inRoom
+                ? '请先离开房间，再切回在线联机。'
+                : '添加辅助节点会切回在线联机。'
+              : inRoom
+                ? '修改后点「完成」，旧的手动邀请会失效，已加入的队友不受影响。'
+                : '辅助节点帮助不同网络的队友找到彼此，会看到你的网络地址。'}
           </small>
-        </h4>
-        <small>
-          {inRoom && draft.lanMode
-            ? '当前为仅本地直连。请先离开房间，再切回跨网联机。'
-            : inRoom
-              ? '更改 STUN 并点「完成」后，旧的手动邀请失效。已连接的队友不受影响。'
-              : draft.lanMode
-                ? '当前为仅本地直连。切回跨网联机后，点「完成」保存。'
-                : '默认跨网联机。添加节点或配置公网信令服务后，点「完成」保存。'}
-        </small>
-        <fieldset disabled={inRoom && draft.lanMode}>
+          <label className="field">
+            STUN 节点 · 每行一个
+            <textarea
+              rows={3}
+              placeholder={domestic[0]}
+              value={draft.stun}
+              onChange={(e) => edit(e.target.value)}
+            />
+          </label>
           <div className="row">
             <button className="link" onClick={() => add(domestic)}>
               添加国内节点
@@ -306,48 +425,14 @@ export function NetworkSettings({ draft, pref, notice, inRoom, ip }: Props) {
             <button className="link" onClick={() => add(international)}>
               添加国际节点
             </button>
-            {!draft.lanMode && (
+            {!lanMode && (
               <button className="link" onClick={() => edit('')}>
                 关闭 STUN
               </button>
             )}
           </div>
-          <details open={advanced} onToggle={(e) => expand(e.currentTarget.open)}>
-            <summary>高级网络设置</summary>
-            <label className="field">
-              STUN 节点 · 每行一个
-              <textarea
-                rows={3}
-                placeholder={domestic[0]}
-                value={draft.stun}
-                onChange={(e) => edit(e.target.value)}
-              />
-            </label>
-            {!draft.lanMode && <SignalSettings draft={draft} pref={pref} inRoom={inRoom} />}
-            {!inRoom &&
-              (draft.lanMode ? (
-                <button className="link" onClick={() => edit(defaultStun)}>
-                  切回跨网联机
-                </button>
-              ) : (
-                <button
-                  className="link"
-                  onClick={() => {
-                    edit('')
-                    pref({
-                      server: '',
-                      signalMode: draft.signalMode === 'off' ? 'off' : 'auto',
-                      lanMode: true,
-                    })
-                  }}
-                >
-                  仅本地直连
-                </button>
-              ))}
-          </details>
         </fieldset>
-      </div>
-      <p>游戏联机　{ip || '未开启'}</p>
-    </>
+      </details>
+    </div>
   )
 }

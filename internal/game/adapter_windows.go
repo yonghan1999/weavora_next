@@ -38,7 +38,7 @@ func loadDriver() (windows.Handle, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
 	if err != nil || !driver.Matches(data, driver.DLL) {
-		return 0, errors.New("Wintun 文件校验失败，请重新安装客户端")
+		return 0, errors.New("游戏联机驱动文件校验失败，请重新安装客户端")
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return 0, err
@@ -55,7 +55,7 @@ func loadDriver() (windows.Handle, error) {
 	trust.StateAction = windows.WTD_STATEACTION_CLOSE
 	windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &trust)
 	if err != nil {
-		return 0, errors.New("Windows 无法验证 Wintun 数字签名，请检查系统证书")
+		return 0, errors.New("Windows 无法验证游戏联机驱动的签名，请检查系统证书")
 	}
 	return windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 }
@@ -63,7 +63,7 @@ func loadDriver() (windows.Handle, error) {
 func checkRoutes(ip address, own winipcfg.LUID) error {
 	routes, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
-		return fmt.Errorf("无法检查系统 IPv4 路由：%w", err)
+		return fmt.Errorf("无法读取系统网络设置：%w", err)
 	}
 	for _, r := range routes {
 		if r.InterfaceLUID != own && ip.conflict(r.DestinationPrefix.Prefix()) {
@@ -72,7 +72,7 @@ func checkRoutes(ip address, own winipcfg.LUID) error {
 	}
 	addresses, err := winipcfg.GetUnicastIPAddressTable(windows.AF_INET)
 	if err != nil {
-		return fmt.Errorf("无法检查本机 IPv4 地址：%w", err)
+		return fmt.Errorf("无法读取本机网络地址：%w", err)
 	}
 	for _, a := range addresses {
 		if a.InterfaceLUID != own && ip.conflict(netip.PrefixFrom(a.Address.Addr(), int(a.OnLinkPrefixLength))) {
@@ -123,14 +123,14 @@ func serve(pipe *os.File, ip address) {
 	guid := windows.GUID{Data1: 0x1fb8d844, Data2: 0x1a79, Data3: 0x41b9, Data4: [8]byte{0xa8, 0xe9, 0x13, 0x91, 0xf1, 0xb0, 0x8d, 0x37}}
 	adapter, err := wintun.CreateAdapter("Weavora Lite", "Wintun", &guid)
 	if err != nil {
-		startupError(fmt.Errorf("无法创建 Wintun 适配器，请关闭重复客户端并检查驱动：%w", err))
+		startupError(fmt.Errorf("无法开启游戏联机，请关闭重复运行的织界并检查驱动：%w", err))
 		return
 	}
 	defer adapter.Close()
 	luid := winipcfg.LUID(adapter.LUID())
 	session, err := adapter.StartSession(0x100000)
 	if err != nil {
-		startupError(fmt.Errorf("无法启动 Wintun 会话：%w", err))
+		startupError(fmt.Errorf("无法启动游戏联机驱动：%w", err))
 		return
 	}
 	defer session.End()
@@ -145,7 +145,7 @@ func serve(pipe *os.File, ip address) {
 		}
 	})
 	if err != nil {
-		startupError(fmt.Errorf("无法监测网段冲突：%w", err))
+		startupError(fmt.Errorf("无法检查游戏地址是否冲突：%w", err))
 		return
 	}
 	defer watcher.Unregister()
@@ -162,7 +162,7 @@ func serve(pipe *os.File, ip address) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err != nil {
-		startupError(fmt.Errorf("无法配置游戏 IPv4 地址：%w", err))
+		startupError(fmt.Errorf("无法设置游戏地址：%w", err))
 		return
 	}
 	defer luid.DeleteIPAddress(ip.room())

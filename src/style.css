@@ -307,6 +307,9 @@ header .user {
 .network svg {
   color: #65d5b6;
 }
+.network.offline svg {
+  color: #f9c78b;
+}
 .avatar {
   display: inline-flex;
   align-items: center;
@@ -413,11 +416,11 @@ header .user {
   align-items: flex-start;
   justify-content: center;
   min-height: 190px;
-  height: clamp(200px, 35vh, 320px);
+  height: clamp(190px, 39vh, 352px);
   flex: none;
   background:
     linear-gradient(90deg, #202144 25%, #24244ccb 33%, #29265738 58%, transparent 80%),
-    url(/valley.webp) right 59% / 75% auto no-repeat,
+    url(/valley.webp) right 58% / 75% auto no-repeat,
     #222348;
   box-shadow: inset 0 0 0 1px #ffffff0f;
   flex-direction: column;
@@ -446,8 +449,8 @@ header .user {
   color: var(--muted);
 }
 .paste {
-  margin: 16px 0 24px;
-  min-height: 54px;
+  margin: 16px 0 clamp(20px, 5vh, 38px);
+  min-height: 56px;
   padding: 7px 20px;
   gap: 8px;
 }
@@ -464,6 +467,16 @@ header .user {
   flex: none;
   padding: 0 4px;
   font-size: 14px;
+}
+.paste .scan {
+  color: #bbc0d4;
+  margin-right: 6px;
+}
+.paste .scan:hover {
+  color: var(--tint);
+}
+.paste > svg {
+  color: var(--tint);
 }
 .lan {
   display: flex;
@@ -551,6 +564,97 @@ dialog::backdrop {
 .field select {
   color: white;
   font-size: 14px;
+}
+.join-title {
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: #cdcfe1;
+  font-size: 13px;
+}
+.join-form textarea {
+  margin-bottom: 8px;
+  display: block;
+}
+.join-form .invite-origin {
+  margin-bottom: 6px;
+}
+.join-source {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.join-form .room-privacy {
+  padding-top: 10px;
+  margin: 12px 0;
+}
+.room-privacy .hint + .hint {
+  margin-top: 4px;
+}
+.join-form .diagnostic-error {
+  margin-bottom: 4px;
+}
+@media (max-height: 610px) {
+  dialog:has(.join-form) {
+    width: 466px;
+    padding: 12px 20px 16px;
+  }
+  dialog:has(.join-form) .dialogbar {
+    margin-bottom: 5px;
+  }
+  .join-form .field {
+    margin: 8px 0;
+    gap: 5px;
+  }
+  .join-form textarea {
+    padding-block: 6px;
+    line-height: 1.4;
+  }
+  .join-form .invite-origin {
+    padding: 6px 12px;
+  }
+  .join-form .btn.full {
+    margin: 0;
+    height: 40px;
+  }
+}
+.create-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 145px;
+  gap: 12px;
+}
+.create-fields .field {
+  margin: 0;
+}
+.create-fields select {
+  padding-inline: 9px;
+}
+.create-fields + .toggle {
+  margin-top: 14px;
+}
+.room-privacy {
+  border-top: 1px solid var(--line);
+  margin: 18px 0;
+  padding-top: 14px;
+}
+.room-privacy .hint,
+.room-privacy p,
+.game-details p {
+  margin: 0;
+  font-size: 12px;
+}
+.room-privacy .mic-notice,
+.room-privacy .mic-notice svg {
+  color: #f9c78b;
+}
+.room-privacy details {
+  margin: 5px 0 0 25px;
+  font-size: 12px;
+}
+.room-privacy p,
+.game-details p {
+  margin-top: 7px;
+}
+.game-details {
+  font-size: 13px;
 }
 .hint,
 .warning {
@@ -814,6 +918,13 @@ aside {
   border-radius: 16px;
   background: #9985ff20;
   margin-bottom: 12px;
+}
+.welcome small {
+  display: block;
+}
+.welcome .link {
+  display: flex;
+  margin-top: 12px;
 }
 .welcome p {
   margin: 6px 0;
@@ -1110,55 +1221,96 @@ header .network {
   color: #f9c78b;
   margin: 6px 0;
 }
-.diagnostic-head + p {
-  margin-bottom: 6px;
-}
 .web-check {
   margin-top: 8px;
-}
-.stun-presets {
-  border-block: 1px solid var(--line);
-  margin: 14px 0 8px;
-}
-.stun-presets h4 {
-  margin: 12px 0 6px;
-}
-.stun-presets small {
-  line-height: 1.6;
-}
-.stun-presets .row {
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-.stun-presets details {
-  margin: 8px 0 14px;
-}
-.stun-presets textarea {
-  font: 13px/1.55 monospace;
 }
 .internet > .row > svg {
   color: var(--tint);
 }
-.internet-guide {
+.lobby-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  margin: 14px 0 10px;
-  padding: 18px 20px;
+  margin-top: 14px;
+}
+.lobby-tools button {
+  gap: 14px;
+  padding: 22px 20px;
   background: var(--layer);
   border: 1px solid var(--line);
   border-radius: 14px;
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
 }
-.internet-guide p {
-  margin: 5px 0 0;
+.lobby-tools button:hover:not(:disabled) {
+  background: var(--soft);
+  border-color: color-mix(in srgb, var(--tint) 45%, var(--line));
 }
-.internet > small {
+.tool-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: var(--tint);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.lobby-tools button:last-child .tool-icon {
+  color: #65d5bf;
+}
+.lobby-tools small {
   display: block;
+  margin-top: 5px;
   line-height: 1.6;
 }
-@media (max-width: 580px) {
-  .internet-guide {
-    flex-wrap: wrap;
+.lobby-tools button > svg {
+  color: var(--muted);
+}
+.internet > p {
+  margin: 10px 0 0;
+  color: #c1c8dc;
+}
+.internet > p:empty {
+  margin: 0;
+}
+@media (max-height: 600px) {
+  .home .hero {
+    height: 36vh;
   }
+  .home .paste {
+    margin: 12px 0 16px;
+    min-height: 48px;
+  }
+  .lobby-tools {
+    margin-top: 10px;
+  }
+}
+@media (max-width: 860px), (max-height: 600px) {
+  .lobby-tools button {
+    padding: 16px 14px;
+    gap: 10px;
+  }
+}
+@media (max-width: 660px) {
+  .lobby-tools {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .scan span {
+    display: none;
+  }
+  .create-fields {
+    grid-template-columns: 1fr;
+  }
+}
+.invite-origin small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+  line-height: 1.6;
 }
 .invite-origin {
   margin: 0 0 12px;
@@ -1210,4 +1362,131 @@ header .network {
 .room-number small {
   display: block;
   line-height: 1.6;
+}
+
+/* Shared rooms show the number first. Details stay outside the copy flow. */
+.invite-ticket {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 18%, var(--layer)), var(--soft));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+.invite-ticket input {
+  font-size: 26px;
+}
+.invite-ticket .btn {
+  background: var(--accent);
+  color: white;
+  padding: 0 12px;
+}
+.invite-ticket .btn:hover {
+  background: var(--high);
+}
+.invite-ticket small {
+  color: #c3c6db;
+}
+.check-number {
+  text-align: center;
+}
+.check-number .row {
+  justify-content: center;
+}
+.invite-share,
+.invite-step {
+  margin: 14px 0 8px;
+  gap: 7px;
+}
+.invite-step > span {
+  background: color-mix(in srgb, var(--accent) 20%, var(--base));
+  color: var(--tint);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+.invite-step .icon {
+  height: 24px;
+  margin-left: auto;
+}
+.invite-share + .code,
+.invite-step + .code {
+  margin: 8px 0;
+}
+.invite-loading,
+.invite-failure,
+.invite-trouble {
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 10px;
+  line-height: 1.6;
+}
+.invite-failure,
+.invite-trouble {
+  color: #f9c78b;
+  font-size: 13px;
+  align-items: flex-start;
+}
+.invite-failure svg {
+  margin-top: 2px;
+}
+.invite-trouble .row + .row {
+  margin: 4px 0 -4px 26px;
+  gap: 16px;
+}
+.invite-note,
+.invite-endpoint,
+.invite-endpoint span,
+.invite-details small {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.invite-endpoint {
+  margin-top: 8px;
+}
+.invite-endpoint b {
+  user-select: text;
+  color: #c3c6db;
+}
+.invite-trust {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 12px;
+  font-size: 12px;
+  color: #b9bbcd;
+  line-height: 1.6;
+}
+.invite-share svg,
+.invite-trust svg {
+  color: var(--tint);
+}
+.invite-revoke {
+  margin-top: 6px;
+}
+.invite-details {
+  margin: 12px 0;
+  font-size: 13px;
+}
+.invite-details p {
+  white-space: pre-line;
+  margin: 6px 0;
+}
+.invite-details .btn {
+  margin: 10px 0 6px;
+}
+@media (max-height: 580px) {
+  dialog:has(.invite-revoke) {
+    padding-block: 14px;
+  }
+  dialog:has(.invite-revoke) .dialogbar {
+    margin-bottom: 10px;
+  }
+  .invite-step,
+  .invite-share,
+  .invite-trust {
+    margin-top: 8px;
+  }
+  .invite-trust {
+    padding-top: 8px;
+  }
 }

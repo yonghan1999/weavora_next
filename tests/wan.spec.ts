@@ -473,7 +473,7 @@ test('blocked WAN reports both timeouts without exposing addresses and permits a
     expect(await host.evaluate((p) => p.room.state)).toMatchObject({
       phase: 'connected',
       invite: '',
-      issue: { title: '未建立双向 UDP 连接', candidates, advice: expect.stringContaining('由我发起连接') },
+      issue: { title: '没能和队友连上', candidates, advice: expect.stringContaining('由我发起连接') },
     })
     expect(await host.evaluate((p) => p.room.state.members.length)).toBe(1)
     expect(await host.evaluate((p) => p.connectionState())).toBe('closed')
@@ -482,7 +482,7 @@ test('blocked WAN reports both timeouts without exposing addresses and permits a
     expect(await guest.evaluate((p) => p.room.state)).toMatchObject({
       phase: 'closed',
       answer: '',
-      issue: { title: '等待房主直连超时', candidates },
+      issue: { title: '等房主连接超时了', candidates },
     })
     expect(await guest.evaluate((p) => p.connectionState())).toBe('closed')
 
@@ -839,7 +839,7 @@ for (const scenario of [
           await other.clock.fastForward(i === 1 ? 12_100 : 20_100)
         }
         await expect.poll(() => guest.evaluate((p) => p.room.state.phase)).toBe('closed')
-        expect(await guest.evaluate((p) => p.room.state.issue?.title)).toBe('未收到房主的换向应答')
+        expect(await guest.evaluate((p) => p.room.state.issue?.title)).toBe('没收到房主的回复')
         return
       }
       for (let i = 0; i < blocked; i++) {
@@ -863,7 +863,7 @@ for (const scenario of [
         const state = await guest.evaluate((p) => p.room.state)
         if (scenario === 'blocked') {
           expect(state.issue).toMatchObject({
-            title: '未建立双向 UDP 连接',
+            title: '没能和队友连上',
             candidates: '房主　IPv4　·　队友　IPv4',
           })
           expect(JSON.stringify(state.issue)).not.toMatch(/8\.8\.8\.8|1\.1\.1\.1|应答|确认码/)
