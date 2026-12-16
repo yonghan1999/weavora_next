@@ -4,9 +4,9 @@
 
 - **当前阶段为 Alpha**。用户明确宣布发布正式版前，开发和验收无需兼容旧版本。正式版发布后，以该正式版为后续兼容基线。详见[协作规则](../AGENTS.md#版本兼容策略)。
 - **1.2.1 Alpha** 新增[Linux 一键安装与管理](../server/INSTALL.md)。默认中心 `101.42.1.164`。双架构附件内置脚本。菜单 1、2 直接安装，9 选择 Docker Compose，普通节点单独选择注册。更新失败会尝试恢复，卸载保留审核数据与证书。双方请使用同一次构建，重建房间并重新分享邀请。
-- **上次通过的 CI** 为 1.2.0 的 `44ccbe5`，[构建 #16](https://github.com/yonghan1999/weavora_next/actions/runs/49703135551) 通过了 91 项浏览器测试、10 项 Rust 单测和 Windows 安装卸载检查。已清理旧版协议和设置迁移。1.2.1 当前仅本地验证，尚未推送或发布。
-- **本地验证**。前端构建、91 项浏览器回归、Go 竞态和桌面接口、Rust 单测与 Clippy、双架构 Linux 打包和安装预演、信令协议与本地 CA 多端联调通过。Windows x64 已交叉编译并核对安装包、便携包和源码包。42 项部署测试通过，另有本机 Docker 中心和节点启动、重建与保留数据卷实测，见[路线图](ROADMAP.md)，运行 `python3 -B -m unittest discover -s server/check -p 'test_*.py'`。可选的真实 Caddy 和 Certbot 参数测试见[服务说明](../server/README.md#从源码构建与验证)。
-- **验证边界与下一步**。部署事务中的 apt 和 systemd 操作用模拟替代，未在公网主机部署或签发正式证书。推送后检查本版 CI 和 Windows 安装卸载。Docker 使用本机回环 HTTP 测试，注册心跳使用模拟响应。在获授权的专用主机上验收安装与续期，再按[路线图](ROADMAP.md)做不同网络的 Windows 双机验收。
+- **1.2.1 已推送到 main**，包含直接安装 `c2d3a6b` 和 Docker 部署 `a02914a`。首轮[构建 #17](https://github.com/yonghan1999/weavora_next/actions/runs/49709530638)因测试 CA 缺少密钥用途声明失败。已补齐测试证书扩展，正式 TLS 校验保持不变。最新构建和下载见 [main 分支 Actions](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml?query=branch%3Amain)。未发布正式 Release。
+- **本地验证**。前端构建、91 项浏览器回归、Go 竞态和桌面接口、Rust 单测与 Clippy、双架构 Linux 打包和安装预演、信令协议与本地 CA 多端联调通过。Windows x64 已交叉编译并核对安装包、便携包和源码包。42 项部署测试在 Python 3.12 和 3.13 下通过，另有本机 Docker 中心和节点启动、重建与保留数据卷实测，见[路线图](ROADMAP.md)，运行 `python3 -B -m unittest discover -s server/check -p 'test_*.py'`。可选的真实 Caddy 和 Certbot 参数测试见[服务说明](../server/README.md#从源码构建与验证)。
+- **验证边界与下一步**。部署事务中的 apt 和 systemd 操作用模拟替代，未在公网主机部署或签发正式证书。Docker 使用本机回环 HTTP 测试，注册心跳使用模拟响应。在获授权的专用主机上验收安装与续期，再按[路线图](ROADMAP.md)做不同网络的 Windows 双机验收。
 - **已知限制**。中心离线时不能发号或通过号码加入。手动邀请仍可用，信令服务不承担流量中继。审批发放的邀请可重复使用，房主可撤销。第三方运营者申请需管理员核实控制权后批准。
 
 ## 最重要的回归场景

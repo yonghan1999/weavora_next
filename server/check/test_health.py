@@ -55,9 +55,12 @@ class HealthTest(unittest.TestCase):
 
         req = ["req", "-new", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
         openssl(*req, "-x509", "-days", "1", "-subj", "/CN=Health test CA",
-                "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "ca.key", "-out", "ca.pem")
+                "-addext", "basicConstraints=critical,CA:TRUE",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                "-addext", "subjectKeyIdentifier=hash", "-keyout", "ca.key", "-out", "ca.pem")
         openssl(*req, "-subj", f"/CN={DOMAIN}", "-keyout", "server.key", "-out", "server.csr")
         (root / "ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+                                  "authorityKeyIdentifier=keyid:always\n"
                                   f"subjectAltName=DNS:{DOMAIN},IP:{IP},IP:{IP6}\n")
         openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                 "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "server.pem")
