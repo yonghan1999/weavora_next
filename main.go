@@ -3,23 +3,27 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"weavora/internal/desktop"
 	"weavora/internal/game"
+	"weavora/internal/selfstun"
 	"weavora/internal/signal"
 )
 
@@ -30,8 +34,26 @@ var files embed.FS
 const address = "127.0.0.1:38261"
 
 type localNetwork struct {
-	mu  sync.Mutex
-	lan *signal.LAN
+	mu   sync.Mutex
+	lan  *signal.LAN
+	ipv6 func(context.Context) string
+}
+
+func (n *localNetwork) reflectIPv6(w http.ResponseWriter, r *http.Request) {
+	// The bridge sends {}. No caller-specified address, port or lifetime.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32))
+	if value := strings.TrimSpace(string(body)); err != nil || r.URL.RawQuery != "" || (value != "" && value != "{}") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if n.ipv6 != nil {
+		if url := n.ipv6(r.Context()); url != "" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]string{"url": url})
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (n *localNetwork) stop() {
@@ -88,6 +110,7 @@ func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/desktop/", shell)
 	mux.Handle("/lan/", lan)
+	mux.HandleFunc("/network/ipv6", lan.reflectIPv6)
 	mux.HandleFunc("/game", game.Bridge)
 	mux.HandleFunc("/game/test", game.ProbeConnection)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +122,7 @@ func bridge(key string, shell http.Handler, lan *localNetwork) http.Handler {
 			http.Error(w, "主机无效", 403)
 			return
 		}
-		if r.Method == "GET" && r.URL.Path != "/game" {
+		if r.Method == "GET" && r.URL.Path != "/game" && r.URL.Path != "/network/ipv6" {
 			public.ServeHTTP(w, r)
 			return
 		}
@@ -144,7 +167,9 @@ func run() error {
 	shell := desktop.New()
 	stopInvites := shell.ListenInvites(invite)
 	defer stopInvites()
-	lan := &localNetwork{}
+	var ipv6 selfstun.Server
+	defer ipv6.Close()
+	lan := &localNetwork{ipv6: ipv6.URL}
 	defer func() { lan.mu.Lock(); defer lan.mu.Unlock(); lan.stop() }()
 	server := &http.Server{Handler: bridge(key, shell, lan), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	defer server.Close()

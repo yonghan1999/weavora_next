@@ -92,6 +92,9 @@ export default {
     'Invites are unencrypted. Only accept trusted invites. Compare the six-digit codes when using a room number.',
   高级网络设置: 'Advanced settings',
   联机辅助: 'Connection helpers',
+  '辅助查找 IPv6 直连线路': 'Help find direct IPv6 connections',
+  '自动联机时，允许织界在本机查找临时 IPv6 地址并与队友交换。关闭后仍可使用常规 IPv6 直连。':
+    'Let Weavora look for a temporary IPv6 address on this PC and share it with teammates when connecting automatically. Standard IPv6 connections still work with this off.',
   '请先离开房间，再切回在线联机。': 'Leave the room before switching to online play.',
   '添加辅助节点会切回在线联机。': 'Adding servers switches you to online play.',
   '修改后点「完成」，旧的手动邀请会失效，已加入的队友不受影响。':

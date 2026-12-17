@@ -1,6 +1,7 @@
 import { t } from './i18n'
-import type { InviteStatus, Member } from './contract'
+import type { IPFamily, InviteStatus, Member, Network } from './contract'
 import { nonce } from './rtcIdentity'
+import type { CandidateUpdates } from './rtcCandidates'
 import { Kind } from './relaySwitch'
 import { defaultVoiceQuality, voiceLimit, type VoiceQuality } from './voiceQuality'
 import { Transport, withoutCandidates } from './rtcTransport'
@@ -18,6 +19,7 @@ const voiceIndex = (limit: number) =>
     voiceRates.findLastIndex((rate) => rate <= limit),
   )
 const ipv6WaitMs = 2500
+const primaryRetryMs = 1500
 // Only the offerer chooses the transport. On the ordered DTLS channel
 // this marker precedes hello, and both sides discard the unused sockets.
 const selected = 'weavora/path/1'
@@ -29,6 +31,7 @@ export class Link {
   private fallback?: () => void
   private fallbackTimer?: number
   ipv6SDP?: string
+  updates?: CandidateUpdates
   onOpen?: () => void
   onClose?: () => void
   onMessage?: (event: MessageEvent) => void
@@ -68,6 +71,7 @@ export class Link {
     private stun: string[],
     private internet = false,
     private servers: RTCIceServer[] = [],
+    private localIPv6?: Network['localIPv6'],
   ) {
     this.primary = this.transport()
   }
@@ -107,6 +111,8 @@ export class Link {
     const live = () => !this.closed && (path === this.primary || path === this.v6)
     const open = () => {
       if (!live() || this.channelOpened) return
+      this.updates?.stop()
+      this.updates = undefined
       this.cancelFallback()
       if (path === this.v6) {
         const old = this.primary
@@ -180,16 +186,33 @@ export class Link {
     clearTimeout(this.fallbackTimer)
     this.fallback = undefined
   }
-  private scheduleIPv4(start: () => Promise<void>) {
+  private scheduleFallback(start: () => Promise<void>, delay = ipv6WaitMs) {
+    if (this.closed || this.channelOpened) return
     const run = () => {
       if (this.closed || this.channelOpened || this.fallback !== run) return
       this.cancelFallback()
-      void start().catch(() => {
-        if (!this.closed && !this.channelOpened && !this.choosing) this.onClose?.()
-      })
+      // A fallback only adds options. A rejected extra family or socket
+      // cannot revoke checks already in progress on the preferred path.
+      void start().catch(() => {})
     }
     this.fallback = run
-    this.fallbackTimer = window.setTimeout(run, ipv6WaitMs)
+    this.fallbackTimer = window.setTimeout(run, delay)
+  }
+
+  // A validated ICE pair can be negotiating DTLS or the control channel.
+  // Only live state counts; a failed IPv6 probe may have connected earlier.
+  get directHandshake() {
+    return (
+      !this.turn &&
+      !this.closed &&
+      !this.channelOpened &&
+      [this.primary, this.v6].some(
+        (path) =>
+          path &&
+          ['connected', 'completed'].includes(path.pc.iceConnectionState) &&
+          !['failed', 'closed'].includes(path.pc.connectionState),
+      )
+    )
   }
 
   get waitingForIce() {
@@ -213,10 +236,16 @@ export class Link {
     if (offer) this.remoteCandidates = candidateSummary(offer, this.turn)
     const remote = this.remoteCandidates.families
     const hold = this.internet && !this.turn && offer && remote.length === 2
+    const discover =
+      this.internet && !this.turn && this.stun.length && (this.round || this.mesh)
+        ? this.localIPv6
+        : undefined
     const sdp = await this.primary.describe(
       hold ? withoutCandidates(offer) : offer,
       remote.length === 1 ? remote[0] : undefined,
       allowEmpty,
+      discover,
+      !!this.round && !this.turn && this.round < 3,
     )
     this.localCandidates = candidateSummary(sdp, this.turn)
     this.inviteStatus = this.primary.status
@@ -229,7 +258,12 @@ export class Link {
     if (dual && (offer ? ipv6 : remote.length !== 1)) {
       try {
         const path = (this.v6 = this.transport())
-        const extra = await path.describe(ipv6 ? internetSDP(ipv6, 'IPv6') : undefined, 'IPv6')
+        const extra = await path.describe(
+          ipv6 ? internetSDP(ipv6, 'IPv6') : undefined,
+          'IPv6',
+          false,
+          discover,
+        )
         if (hasPublicCandidate(extra, false, 'IPv6')) this.ipv6SDP = internetSDP(extra, 'IPv6')
         else this.dropIPv6()
       } catch {
@@ -240,30 +274,31 @@ export class Link {
     if (hold) {
       if (this.ipv6SDP) {
         this.choosing = 'answerer'
-        // The answerer can prepare a NAT mapping while the answer is being
-        // copied. The offerer will not start IPv4 until IPv6 times out.
-        this.scheduleIPv4(() => this.primary.add(offer, 'IPv4'))
-      } else if (dual) {
-        await this.addByPreference(offer)
+        // A firewall can block just the second socket. Try IPv4 next,
+        // then the original IPv6 endpoint if neither path has opened.
+        this.scheduleFallback(() => this.addByPreference(offer, 'IPv4', primaryRetryMs))
+      } else if (local.length) {
+        await this.addByPreference(offer, dual ? 'IPv6' : local[0])
       } else {
         // With no public mapping, allow one-sided peer-reflexive checks.
-        await this.primary.add(offer, local[0])
+        await this.primary.add(offer)
       }
     }
     return sdp
   }
 
-  // A second socket can fail to gather its own IPv6 mapping. When both
-  // peers are dual-stack and one signs ipv6: null, keep IPv6 first on
-  // the primary socket, then add its IPv4 candidates after the same delay.
-  private async addByPreference(sdp: string) {
+  // A phone may let a PC send IPv6 without STUN finding a public IPv6
+  // mapping. Try the known common family first, then let ICE discover a
+  // peer-reflexive route to the other signed address on this same socket.
+  private async addByPreference(sdp: string, first: IPFamily, delay = ipv6WaitMs) {
+    const second = first === 'IPv6' ? 'IPv4' : 'IPv6'
     try {
-      await this.primary.add(sdp, 'IPv6')
+      await this.primary.add(sdp, first)
     } catch {
-      if (!this.closed) await this.primary.add(sdp, 'IPv4')
+      if (!this.closed && !this.channelOpened) await this.primary.add(sdp, second)
       return
     }
-    this.scheduleIPv4(() => this.primary.add(sdp, 'IPv4'))
+    this.scheduleFallback(() => this.primary.add(sdp, second), delay)
   }
 
   async accept(sdp: string, ipv6?: string | null) {
@@ -275,7 +310,10 @@ export class Link {
       this.choosing = 'offerer'
       // A slow IPv6 handshake may be our only working route. Give it
       // a head start and retire the unused path only after one opens.
-      this.scheduleIPv4(() => main(internetSDP(sdp, 'IPv4')))
+      this.scheduleFallback(async () => {
+        await main(withoutCandidates(sdp))
+        if (!this.closed && !this.channelOpened) await this.addByPreference(sdp, 'IPv4', primaryRetryMs)
+      })
       try {
         await this.v6.pc.setRemoteDescription({ type: 'answer', sdp: internetSDP(ipv6, 'IPv6') })
       } catch {
@@ -284,11 +322,9 @@ export class Link {
       return
     }
     this.dropIPv6()
-    if (this.internet && remote.length === 2 && local.length === 2) {
+    if (this.internet && remote.length === 2 && local.length) {
       await main(withoutCandidates(sdp))
-      await this.addByPreference(sdp)
-    } else if (this.internet && remote.length === 2 && local.length === 1) {
-      await main(internetSDP(sdp, local[0]))
+      await this.addByPreference(sdp, local.length === 2 ? 'IPv6' : local[0])
     } else await main(sdp)
   }
 
@@ -459,6 +495,8 @@ export class Link {
   }
   close() {
     clearTimeout(this.timer)
+    this.updates?.stop()
+    this.updates = undefined
     this.closed = true
     this.retry = undefined
     this.cancelFallback()

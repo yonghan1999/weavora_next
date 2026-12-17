@@ -11,7 +11,8 @@ import {
   Router,
   SlidersHorizontal,
 } from 'lucide-react'
-import { CopyButton, err, validateCenter, type Settings, type Patch, type Notice } from './shared'
+import { CopyButton, err, Toggle, validateCenter, type Settings, type Patch, type Notice } from './shared'
+import { native } from './platform'
 import { loadNodes, OFFICIAL } from './directory'
 import {
   connectionSummary,
@@ -453,6 +454,21 @@ export function NetworkSettings({ draft, pref, notice, inRoom, account, ip }: Pr
               </button>
             )}
           </div>
+          {native && !lanMode && !temporary && (
+            <>
+              <Toggle
+                label={t('辅助查找 IPv6 直连线路')}
+                value={draft.discoverIPv6}
+                disabled={inRoom}
+                onChange={(discoverIPv6) => pref({ discoverIPv6 })}
+              />
+              <small>
+                {t(
+                  '自动联机时，允许织界在本机查找临时 IPv6 地址并与队友交换。关闭后仍可使用常规 IPv6 直连。',
+                )}
+              </small>
+            </>
+          )}
         </fieldset>
       </details>
     </div>

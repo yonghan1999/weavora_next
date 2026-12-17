@@ -32,23 +32,22 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
     }
   const manualGuest = manual && !hosting && !link.guestFirst
   const title = manualGuest ? t('等房主连接超时了') : t('没能和队友连上')
-  let advice: string
+  let advice = t('可以让一方换个网络，再用新邀请试试。')
   if (!host.families.length || !guest.families.length) {
     const side = host.families.length ? t('队友') : guest.families.length ? t('房主') : t('双方')
-    advice = t('请{side}先检查网络，或切换到手机热点后再试。', { side })
+    advice = t('请{side}确认能上网，再用新邀请重试。', { side })
   } else if (!host.families.some((family) => guest.families.includes(family))) {
-    candidates += '\n' + t('双方没有共同的网络协议。')
-    advice = t('你们的网络类型不匹配。试着让一方切换到手机热点，再用新邀请加入。')
+    candidates += '\n' + t('这次双方提供的公网地址类型不同。')
   } else if (host.multiplePorts || guest.multiplePorts) {
-    const side =
-      host.multiplePorts && guest.multiplePorts ? t('双方') : host.multiplePorts ? t('房主') : t('队友')
+    const both = host.multiplePorts && guest.multiplePorts
+    const side = both ? t('双方') : host.multiplePorts ? t('房主') : t('队友')
     candidates += '\n' + t('{side}的同一个公网 IPv4 有多个映射端口，可能受 NAT 或多网卡影响。', { side })
-    advice = t('请{side}换个网络，比如手机热点，再用新邀请加入。', {
-      side: host.multiplePorts && guest.multiplePorts ? t('其中一人') : side,
-    })
+    if (!both) advice = t('如果方便，请{side}换个网络，再用新邀请试试。', { side })
   } else {
-    advice = t('试着让一方切换到手机热点，再用新的邀请加入。')
+    advice = t('请用新邀请重试。还连不上，可以让一方换个网络。')
   }
+  if (!manual && !hosting && link.round === 3 && !link.turn)
+    advice += t('临时组队不使用服务器中转。需要备用线路时，双方可登录后加入支持中转的固定房间。')
   if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
     advice += t('如果换人建房就能连，队友也可以在加入时选「由我发起连接」。')
   if (hosting && link.guestFirst) advice = t('先确认队友已粘贴确认码并点了「确认连接」。') + advice

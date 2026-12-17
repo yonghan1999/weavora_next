@@ -39,7 +39,7 @@ import { defaultStun, servers, diagnose } from './stun'
 import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
-import { emptyLAN, GameLink, type LAN, native, post } from './platform'
+import { emptyLAN, GameLink, type LAN, localIPv6, native, post } from './platform'
 import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
 import {
   type AccountClient,
@@ -419,6 +419,7 @@ function App() {
         p,
         {
           stun: p.lanMode ? [] : servers(p.stun),
+          localIPv6: native && p.discoverIPv6 && !p.lanMode ? localIPv6 : undefined,
           server: lease
             ? p.signalMode === 'node' && server.startsWith('wss:')
               ? server

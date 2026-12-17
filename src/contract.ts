@@ -80,6 +80,7 @@ export interface RoomState {
   error: string
 }
 export interface Network {
+  localIPv6?: (signal: AbortSignal) => Promise<string | undefined>
   turn?: () => Promise<RTCIceServer[]> // fetch a short-lived credential only on fallback
   admission?: {
     userId: string

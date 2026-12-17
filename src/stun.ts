@@ -76,7 +76,7 @@ export function connectionSummaryKey(results: Probe[]) {
     return '已找到可用的连接方式，能否加入还取决于队友的网络。'
   if (results.length && results.every(({ status }) => status === 'unavailable'))
     return '这台电脑暂时无法检测连接，请重启织界再试。'
-  return '没找到可用的连接方式，试试换个网络或手机热点。'
+  return '这次没找到直连方式。请确认能上网，或换个网络再试。'
 }
 export function connectionSummary(results: Probe[]) {
   return t(connectionSummaryKey(results))

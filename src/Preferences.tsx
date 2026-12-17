@@ -128,6 +128,7 @@ export function Preferences({
       const changed: Partial<Settings> = {}
       if (name !== p.name) changed.name = name
       if (draft.avatar !== p.avatar) changed.avatar = draft.avatar
+      if (!voice && draft.discoverIPv6 !== p.discoverIPv6) changed.discoverIPv6 = draft.discoverIPv6
       const network = ['stun', 'server', 'center', 'signalMode', 'lanMode'] as const
       if (network.some((key) => draft[key] !== p[key])) {
         const urls = validateServers(draft.stun)

@@ -106,11 +106,54 @@ export interface Description {
   // Every automatic WAN message signs its round. Retries bind both calls.
   round?: 1 | 2 | 3
   turn?: true
+  // Only a mesh offer can request TURN alongside a live teammate route.
+  turnPurpose?: 'sharing' | 'degraded'
   previous?: string
   confirmBy?: number // shared copy/paste deadline on the guest's request
 }
 export interface Verified extends Description {
   key: string
+}
+
+// Sign supplemental ICE addresses in a separate domain. The original SDP
+// commits to the exact transport, including ICE credentials and fingerprint.
+// Neither key is taken from the supplement itself.
+function iceBody(d: Description, sender: string, recipient: string, payload: string) {
+  return encoder.encode(
+    'weavora/ice/1/' +
+      JSON.stringify([
+        sender,
+        recipient,
+        d.type,
+        d.from,
+        d.to,
+        d.room,
+        d.call,
+        d.round,
+        d.expires,
+        d.sdp,
+        payload,
+      ]),
+  )
+}
+export async function signIce(d: Description, recipient: string, payload: string) {
+  const { pair, key } = await device()
+  const body = iceBody(d, key, recipient, payload)
+  const signature = new Uint8Array(await crypto.subtle.sign(signing, pair.privateKey, body))
+  return 'ice:' + d.call + '.' + encode(signature) + '.' + payload
+}
+export async function verifyIce(d: Verified, packet: string) {
+  if (packet.length > 8192 || d.expires <= Date.now() || !packet.startsWith('ice:' + d.call + '.'))
+    throw Error()
+  const match = /^ice:[\w-]{22}\.([\w-]{86})\.(.+)$/.exec(packet)
+  if (!match || !d.round || d.mode !== 'signal' || d.local || d.turn) throw Error()
+  const [, encoded, payload] = match
+  const signature = decode(encoded)
+  const peer = await crypto.subtle.importKey('raw', decode(d.key), curve, false, ['verify'])
+  const body = iceBody(d, d.key, await deviceKey(), payload)
+  if (encode(signature) !== encoded || !(await crypto.subtle.verify(signing, peer, signature, body)))
+    throw Error()
+  return payload
 }
 
 export async function sign(description: Description) {
@@ -147,6 +190,11 @@ function validate(data: Description) {
         (data.mode !== 'mesh' && data.round !== 3) ||
         typeof data.sdp !== 'string' ||
         !candidateSummary(data.sdp, true).families.length)) ||
+    (data.turnPurpose !== undefined &&
+      (data.mode !== 'mesh' ||
+        !offer ||
+        !data.turn ||
+        (data.turnPurpose !== 'sharing' && data.turnPurpose !== 'degraded'))) ||
     (retry ? !token(data.previous) || data.previous === data.call : data.previous !== undefined) ||
     (initial ? !token(data.salt) : data.salt !== undefined) ||
     (request

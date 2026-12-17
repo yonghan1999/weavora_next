@@ -39,6 +39,11 @@ export async function post<T = void>(path: string, data?: unknown, signal?: Abor
   if (!res.ok) throw Error(localError(await res.text().catch(() => ''), '本机操作失败'))
   return undefined as T
 }
+// The native helper is a local ICE discovery endpoint. Its listening port
+// must never be copied into the invitation or stored as a public STUN node.
+export async function localIPv6(signal: AbortSignal) {
+  return (await post<{ url: string } | undefined>('network/ipv6', {}, signal))?.url
+}
 export type LAN = {
   local: string
   addresses: string[]

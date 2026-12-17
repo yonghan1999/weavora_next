@@ -1,13 +1,28 @@
 import { t } from './i18n'
-import type { IPFamily, InviteStatus } from './contract'
-import { candidateSummary, gatheringMs, hasPublicCandidate, internetSDP, rankedServers } from './stun'
+import type { IPFamily, InviteStatus, Network } from './contract'
+import {
+  candidateSummary,
+  gatheringMs,
+  hasPublicCandidate,
+  internetSDP,
+  publicIP,
+  rankedServers,
+} from './stun'
 
 // Wait for both families on an unknown peer. Allow a slow IPv6 response
 // after IPv4, while still bounding the delay of an unresponsive STUN node.
-function gather(pc: RTCPeerConnection, signal: AbortSignal, useStun: boolean, target?: IPFamily) {
+function gather(
+  pc: RTCPeerConnection,
+  signal: AbortSignal,
+  useStun: boolean,
+  target?: IPFamily,
+  incremental = false,
+) {
   if (signal.aborted || pc.iceGatheringState === 'complete') return
   return new Promise<void>((resolve) => {
-    const limit = window.setTimeout(done, useStun ? gatheringMs : 5500)
+    // An automatic offer can send late addresses on the existing signed
+    // channel. Avoid two full slow-STUN timeouts before starting checks.
+    const limit = window.setTimeout(done, incremental ? 3500 : useStun ? gatheringMs : 5500)
     let grace: number | undefined
     function check() {
       if (pc.iceGatheringState === 'complete') return done()
@@ -97,7 +112,30 @@ export class Transport {
     this.file.binaryType = this.relay.binaryType = this.relayFast.binaryType = 'arraybuffer'
   }
 
-  async describe(offer?: string, target?: IPFamily, allowEmpty = false) {
+  // Ask the authenticated desktop bridge for a short-lived endpoint on
+  // this PC only. The browser must discover its own socket via STUN. Never
+  // turn the helper port or a guessed interface address into a candidate.
+  private async discoverIPv6(load: NonNullable<Network['localIPv6']>) {
+    try {
+      const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(450)])
+      const url = await load(signal)
+      if (signal.aborted || !url) return
+      const match = /^stun:\[([a-f\d:]+)\]:([1-9]\d{0,4})$/.exec(url)
+      if (!match || Number(match[2]) > 65535 || !publicIP(match[1])?.includes(':')) return
+      const config = this.pc.getConfiguration()
+      this.pc.setConfiguration({ ...config, iceServers: [{ urls: url }, ...(config.iceServers ?? [])] })
+    } catch {
+      // Keep the original configuration on unsupported or offline devices.
+    }
+  }
+
+  async describe(
+    offer?: string,
+    target?: IPFamily,
+    allowEmpty = false,
+    discover?: Network['localIPv6'],
+    incremental = false,
+  ) {
     const pc = this.pc
     if (offer) await pc.setRemoteDescription({ type: 'offer', sdp: offer })
     // Reuse the transceiver created by a remote offer. Adding a second
@@ -136,8 +174,9 @@ export class Transport {
     }
     pc.addEventListener('icecandidateerror', onError)
     try {
+      if (discover && this.useStun && !this.turn.length) await this.discoverIPv6(discover)
       await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
-      await gather(pc, this.abort.signal, this.useStun, target)
+      await gather(pc, this.abort.signal, this.useStun, target, incremental)
     } finally {
       pc.removeEventListener('icecandidateerror', onError)
     }

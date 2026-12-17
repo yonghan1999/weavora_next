@@ -1,11 +1,13 @@
 export default {
+  '临时组队不使用服务器中转。需要备用线路时，双方可登录后加入支持中转的固定房间。':
+    ' Quick games don’t use server relays. For a backup route, both players can sign in and join a saved room with a relay service.',
   '房间连接已恢复。': 'Room connection restored.',
   '暂时无法连接共享线路，语音和游戏仍可继续。':
     'Sharing is unavailable right now. Voice and games can continue.',
   '没能和队友连上。请双方使用同一版本，再重新邀请。':
     'Could not connect. Update both clients to the same version and send a new invite.',
   '没能找到可用的连接方式。请双方在大厅点击「检测连接」，或换个网络再试。':
-    'No route found. Both players can run Check connection in the lobby or try a different network.',
+    'No route found. Both players can run Test connection in the lobby or try a different network.',
   昵称无效: 'Invalid nickname',
   请使用较小的本地图片作为头像: 'Choose a smaller picture on this device for your avatar.',
   当前设备没有主持权限: 'This device cannot host this session.',
@@ -93,7 +95,8 @@ export default {
     'A route is available. Joining also depends on your teammates’ networks.',
   '这台电脑暂时无法检测连接，请重启织界再试。':
     'Connection check unavailable. Restart Weavora and try again.',
-  '没找到可用的连接方式，试试换个网络或手机热点。': 'No route found. Try another network or a phone hotspot.',
+  '这次没找到直连方式。请确认能上网，或换个网络再试。':
+    'No direct connection found. Check that you’re online or try another network.',
   '聊天图片支持 16 MB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。':
     'Choose a PNG, JPEG or WebP of up to 16 MB. Use file transfer to send the original.',
   '无法生成聊天图片，请改用发送文件。': 'Could not prepare this picture. Try sending it as a file.',
@@ -141,17 +144,15 @@ export default {
   队友: 'Teammate',
   房主: 'Host',
   双方: 'Both players',
-  '请{side}先检查网络，或切换到手机热点后再试。': '{side} — check the connection or try a phone hotspot.',
-  '双方没有共同的网络协议。': 'The two networks have no common protocol.',
-  '你们的网络类型不匹配。试着让一方切换到手机热点，再用新邀请加入。':
-    'The networks are incompatible. Have one player try a hotspot and request a new invite.',
+  '请{side}确认能上网，再用新邀请重试。': '{side}, check that you’re online. Then try a new invite.',
+  '这次双方提供的公网地址类型不同。': 'The players shared different public address types on this attempt.',
+  '可以让一方换个网络，再用新邀请试试。': 'Either player can try another network, then use a new invite.',
   '{side}的同一个公网 IPv4 有多个映射端口，可能受 NAT 或多网卡影响。':
     '{side} — multiple ports share an IPv4 address. This may be due to NAT or multiple adapters.',
-  '请{side}换个网络，比如手机热点，再用新邀请加入。':
-    '{side} — try a different network or hotspot, then use a new invite.',
-  其中一人: 'One player',
-  '试着让一方切换到手机热点，再用新的邀请加入。':
-    'One player can try a phone hotspot, then join with a new invite.',
+  '如果方便，请{side}换个网络，再用新邀请试试。':
+    '{side}, try a different network if available, then use a new invite.',
+  '请用新邀请重试。还连不上，可以让一方换个网络。':
+    'Try a new invite. If that fails, either player can try another network.',
   '如果换人建房就能连，队友也可以在加入时选「由我发起连接」。':
     ' If swapping hosts works, choose “Connect from my side” when joining.',
   '先确认队友已粘贴确认码并点了「确认连接」。':

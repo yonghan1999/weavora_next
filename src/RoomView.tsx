@@ -287,7 +287,10 @@ export function RoomView({
                 {t('连接详情')}
                 {m.path === 'relay'
                   ? ' · ' + t('通过 {name} 中转', { name: relayName(m) })
-                  : m.ping !== undefined && ' · ' + m.ping + ' ms'}
+                  : m.path === 'turn'
+                    ? ' · ' + t('服务器中转')
+                    : (m.path === 'direct' || m.path === 'nat') && ' · ' + t('已直连')}
+                {m.path !== 'relay' && m.ping !== undefined && ' · ' + m.ping + ' ms'}
               </summary>
               {m.path === 'turn' ? (
                 <p>{t('正通过服务器中转。直连恢复后会自动切回。')}</p>

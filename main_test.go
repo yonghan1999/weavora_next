@@ -31,6 +31,11 @@ func TestBridge(t *testing.T) {
 		{"POST", "/desktop/invite", address, "http://other", "Bearer test", 403},
 		{"POST", "/desktop/invite", address, "http://" + address, "Bearer test", 204},
 		{"POST", "/desktop/close", address, "http://other", "Bearer test", 403},
+		{"GET", "/network/ipv6", address, "http://" + address, "Bearer test", 405},
+		{"POST", "/network/ipv6", "other", "http://" + address, "Bearer test", 403},
+		{"POST", "/network/ipv6", address, "http://other", "Bearer test", 403},
+		{"POST", "/network/ipv6", address, "http://" + address, "", 403},
+		{"POST", "/network/ipv6", address, "http://" + address, "Bearer test", 204},
 		{"GET", "/game?ip=10.0.1.1", address, "http://" + address, "Bearer test", 403},
 		{"POST", "/game/test", address, "http://" + address, "", 403},
 		{"POST", "/game/test", address, "http://other", "Bearer test", 403},
@@ -49,6 +54,56 @@ func TestBridge(t *testing.T) {
 		if tc.url == "/voice-processor.js" && !strings.Contains(w.Header().Get("Content-Type"), "javascript") {
 			t.Fatal("audio worklet MIME")
 		}
+	}
+}
+
+func TestBridgeIPv6(t *testing.T) {
+	const endpoint = "stun:[2001:db8::1]:12345"
+	calls := 0
+	network := &localNetwork{ipv6: func(ctx context.Context) string {
+		calls++
+		if ctx.Err() != nil {
+			return ""
+		}
+		return endpoint
+	}}
+	h := bridge("test", http.NotFoundHandler(), network)
+	for _, tc := range []struct {
+		query, body string
+		cancel      bool
+		code        int
+	}{
+		{"?ip=::1", "", false, 400},
+		{"", `{"port":3478}`, false, 400},
+		{"", strings.Repeat(" ", 100), false, 400},
+		{"", "{}", true, 204},
+		{"", "", false, 200},
+		{"", "{}", false, 200},
+	} {
+		r := httptest.NewRequest("POST", "/network/ipv6"+tc.query, strings.NewReader(tc.body))
+		r.Host = address
+		r.Header.Set("Origin", "http://"+address)
+		r.Header.Set("Authorization", "Bearer test")
+		if tc.cancel {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			r = r.WithContext(ctx)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.code || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("IPv6 request returned %d, want %d without caching", w.Code, tc.code)
+		}
+		if tc.code == 200 {
+			if w.Header().Get("Content-Type") != "application/json" || strings.TrimSpace(w.Body.String()) != `{"url":"`+endpoint+`"}` {
+				t.Fatal("unexpected IPv6 response")
+			}
+		} else if w.Body.Len() != 0 {
+			t.Fatal("unsuccessful lookup returned a response body")
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("invalid input reached the native helper: %d calls", calls)
 	}
 }
 

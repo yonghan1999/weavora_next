@@ -16,6 +16,7 @@ export const defaults = {
   name: '',
   avatar: '',
   stun: defaultStun,
+  discoverIPv6: true,
   signalMode: 'auto' as SignalMode,
   center: OFFICIAL,
   server: '',

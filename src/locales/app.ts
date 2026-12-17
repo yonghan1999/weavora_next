@@ -187,6 +187,8 @@ export default {
   连接详情: 'Connection details',
   '通过 {name} 中转': 'Relayed via {name}',
   连接方式: 'Connection',
+  已直连: 'Direct',
+  服务器中转: 'Via server',
   'P2P 直连': 'Direct',
   'P2P 直连（NAT 穿透）': 'Direct through NAT',
   网络协议: 'Protocol',
