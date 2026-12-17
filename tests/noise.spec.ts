@@ -1,5 +1,56 @@
 import { expect, test } from '@playwright/test'
 
+test('enhanced mic softens sibilance without dulling speech or touching raw voice', async ({ page }) => {
+  await page.goto('/mark.svg')
+  const response = await page.evaluate(async () => {
+    // Omit the model to measure only the tone correction, independently
+    // of RNNoise's changing gain on pure tones. Use the actual mic worklet.
+    const rate = 48000
+    const span = 128 * 75
+    const tones = [300, 1000, 2000, 4000, 5300, 7000, 12000]
+    const ctx = new OfflineAudioContext(1, 3 * span, rate)
+    await ctx.audioWorklet.addModule('/voice-processor.js')
+    const source = ctx.createBufferSource()
+    source.buffer = ctx.createBuffer(1, ctx.length, rate)
+    const data = source.buffer.getChannelData(0)
+    const phase = (hz: number, i: number) => (2 * Math.PI * hz * i) / rate
+    for (let i = 0; i < data.length; i++) for (const hz of tones) data[i] += 0.04 * Math.sin(phase(hz, i))
+    const gate = new AudioWorkletNode(ctx, 'voice-gate', {
+      outputChannelCount: [1],
+      parameterData: { route: 1, bypass: 1, mode: 1 },
+    })
+    gate.parameters
+      .get('mode')!
+      .setValueAtTime(2, span / rate)
+      .setValueAtTime(0, (2 * span) / rate)
+    source.connect(gate).connect(ctx.destination)
+    source.start()
+    const output = (await ctx.startRendering()).getChannelData(0)
+    // Integrate the last 100 ms of each mode over complete periods.
+    return [1, 2, 3].map((end) =>
+      tones.map((hz) => {
+        let re = 0
+        let im = 0
+        for (let i = end * span - span / 2; i < end * span; i++) {
+          re += output[i] * Math.cos(phase(hz, i))
+          im += output[i] * Math.sin(phase(hz, i))
+        }
+        return 20 * Math.log10(Math.hypot(re, im) / ((0.04 * span) / 4))
+      }),
+    )
+  })
+  for (const gains of response.slice(0, 2)) {
+    for (const gain of gains.slice(0, 2)) expect(Math.abs(gain)).toBeLessThan(0.15)
+    expect(Math.abs(gains[2])).toBeLessThan(0.6)
+    for (const gain of gains.slice(3, 6)) {
+      expect(gain).toBeLessThan(-1.7)
+      expect(gain).toBeGreaterThan(-3)
+    }
+    expect(Math.abs(gains[6])).toBeLessThan(0.65)
+  }
+  for (const gain of response[2]) expect(Math.abs(gain)).toBeLessThan(0.01)
+})
+
 test('voice worklet suppresses mouse, keyboard and fan noise while retaining voiced harmonics', async ({
   page,
 }, info) => {

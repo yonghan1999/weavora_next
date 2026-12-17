@@ -379,7 +379,7 @@ for (const unavailable of [false, true]) {
       const invitation = page.getByLabel('邀请', { exact: true })
       if (unavailable) {
         expect(created).toEqual([plain.url, ipCenter.url])
-        await expect(invitation).toHaveValue(/^ws:\/\/101\.42\.1\.164:18080\/ws#[\w-]{22}$/)
+        await expect(invitation).toHaveValue(/^101\.42\.1\.164:18080#[\w-]{22}$/)
       } else {
         const original = await invitation.inputValue()
         expect(original).toMatch(/^wss:\/\/node\.example\.org\/ws#[\w-]{22}$/)

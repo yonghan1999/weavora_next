@@ -72,6 +72,36 @@ class VoiceMix extends VoiceProcessor {
 
 registerProcessor('voice-mix', VoiceMix)
 
+// A broad, shallow cut around sibilants. Keep low harmonics and the air
+// above this band, and don't add a frame of buffering. RBJ peaking EQ.
+class SpeechTone {
+  constructor() {
+    const omega = (2 * Math.PI * 5300) / sampleRate
+    const alpha = Math.sin(omega) / (2 * 0.88)
+    const gain = 10 ** (-2.6 / 40)
+    const a0 = 1 + alpha / gain
+    this.b0 = (1 + alpha * gain) / a0
+    this.b1 = (-2 * Math.cos(omega)) / a0
+    this.b2 = (1 - alpha * gain) / a0
+    this.a2 = (1 - alpha / gain) / a0
+    this.reset()
+  }
+
+  reset() {
+    this.z1 = this.z2 = 0
+  }
+
+  render(samples) {
+    for (let i = 0; i < samples.length; i++) {
+      const x = samples[i]
+      const y = this.b0 * x + this.z1
+      this.z1 = this.b1 * (x - y) + this.z2
+      this.z2 = this.b2 * x - this.a2 * y
+      samples[i] = y
+    }
+  }
+}
+
 const HUM_WINDOW = 10 * FRAME
 // The sinusoids repeat exactly every 100 ms at 48 kHz. Track their phase,
 // not the whole bass band. Ordinary voices cross these bins without locking.
@@ -179,6 +209,7 @@ class VoiceGate extends VoiceProcessor {
   constructor({ processorOptions }) {
     super()
     this.limiter = new PeakLimiter()
+    this.tone = new SpeechTone()
     // Keep the two fundamentals first, then their second and third harmonics.
     this.hum = [50, 60, 100, 120, 150, 180].map((hz) => new HumLine(hz))
     this.dry = new Float32Array(FRAME * 3)
@@ -207,6 +238,7 @@ class VoiceGate extends VoiceProcessor {
     this.route = 0
     this.pos = this.hold = this.gain = 0
     this.limiter.reset()
+    this.tone.reset()
     this.humEnergy = this.humFrames = 0
     for (const line of this.hum) line.reset()
     this.edges.fill(0)
@@ -486,6 +518,8 @@ class VoiceGate extends VoiceProcessor {
     }
     if (!this.state) {
       this.basic(input, output, bypass)
+      // Preserve raw and unprocessed audio. System denoising still gets EQ.
+      if (mode) this.tone.render(output)
       return true
     }
 
@@ -499,6 +533,7 @@ class VoiceGate extends VoiceProcessor {
         this.pos = 0
       }
     }
+    this.tone.render(output)
     this.limiter.render(output, output)
     return true
   }

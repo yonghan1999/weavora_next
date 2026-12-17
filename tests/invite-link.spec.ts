@@ -103,6 +103,50 @@ test('HTTPS links only allow the public HTTPS authority, a root path and a 128-b
   })
 })
 
+test('short WS invites round-trip only public standard nodes without changing TLS, LAN or custom paths', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async (code) => {
+    const path = '/src/inviteLink.ts'
+    const { signalInvite, parseSignalInvite }: typeof import('../src/inviteLink') = await import(path)
+    const cases = ['9.9.9.9:8080', '[2606:4700:4700::1111]:8080']
+    const unchanged = [
+      'wss://games.example.org/ws',
+      'ws://games.example.org/ws',
+      'ws://games.example.org/custom',
+      'ws://192.168.0.1/ws',
+    ]
+    const invalid = [
+      'user@9.9.9.9',
+      '127.1',
+      '192.168.0.1',
+      '[::1]',
+      '0x08080808',
+      '9.9.9.9:0',
+      'a.b/path',
+      'a.b?x',
+    ]
+    return {
+      valid: cases.every((host) => {
+        const url = 'ws://' + host + '/ws'
+        const invite = signalInvite(url, code)
+        const parsed = parseSignalInvite(invite)
+        return (
+          invite === host + '#' + code &&
+          typeof parsed !== 'string' &&
+          parsed.url === url &&
+          parsed.code === code &&
+          typeof parseSignalInvite(invite, true) === 'string'
+        )
+      }),
+      unchanged: unchanged.every((url) => signalInvite(url, code) === url + '#' + code),
+      invalid: invalid.filter((host) => typeof parseSignalInvite(host + '#' + code) !== 'string'),
+    }
+  }, code)
+  expect(result).toEqual({ valid: true, unchanged: true, invalid: [] })
+})
+
 test('a pasted WS invitation warns before connecting and never opens an HTTP page', async ({ page }) => {
   const server = 'ws://101.42.1.164/ws'
   const attempts: string[] = []
@@ -125,6 +169,8 @@ test('a pasted WS invitation warns before connecting and never opens an HTTP pag
   await field.fill('http://101.42.1.164/#' + code)
   await expect(confirm).toBeDisabled()
   await field.fill(server + '#' + code)
+  await expect(confirm).toBeEnabled()
+  await field.fill(new URL(server).host + '#' + code)
   await expect(confirm).toBeEnabled()
   await expect(page.locator('.invite-origin')).toContainText('未加密')
   expect(attempts).toEqual([])

@@ -1,3 +1,4 @@
+import { isIpTestCenter, shortIpCenter } from './directory'
 import { t } from './i18n'
 import { endpoint } from './rtcSignal'
 import { endpointScope, internetEndpoint } from './stun'
@@ -29,13 +30,25 @@ export function joinLink(server: string, code: string) {
   if (parseJoinLink(link)) return link
 }
 
-// The join dialog and the room engine use the same checks. A credential
-// without its node cannot identify a room in a multi-node directory.
+// The short form is reserved for numeric IP test nodes on the standard path.
+// Keep the exact host and port, since the directory may select another node.
+export function signalInvite(server: string, code: string) {
+  const prefix = isIpTestCenter(server) ? new URL(server).host : server
+  return prefix + '#' + code
+}
+
+// The join dialog and the room engine use the same checks. Never infer
+// plaintext from an HTTPS link or from an arbitrary path.
 export function parseSignalInvite(input: string, allowLocal = false) {
   const text = input.trim()
   if (/^https?:/i.test(text)) {
     if (allowLocal) return t('请先在大厅切回在线联机，再打开邀请链接')
     return parseJoinLink(text) ?? t('链接无效，请粘贴房主发来的完整邀请链接')
+  }
+  const short = /^([^/#]+)#([\w-]{22})$/.exec(text)
+  if (short && !allowLocal) {
+    const url = shortIpCenter(short[1])
+    if (url) return { url, code: short[2], host: short[1] }
   }
   const match = /^(wss?:\/\/[^#]+)#([\w-]{22})$/i.exec(text)
   if (!match)

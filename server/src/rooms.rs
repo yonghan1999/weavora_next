@@ -232,7 +232,7 @@ fn update(tx: &Transaction<'_>, me: &str, room: &str, body: &Value, now: i64) ->
     }
     let (name, max) = settings(body)?;
     let changed=tx.execute(
-        "UPDATE rooms SET name=?2,capacity=?3,updated=?4 WHERE id=?1 AND
+        "UPDATE rooms SET name=?2,capacity=?3,updated=max(updated+1,?4) WHERE id=?1 AND
            (SELECT count(*) FROM room_members WHERE room_id=?1 AND status IN ('admin','member'))<=?3",
         params![room,name,max,now],
     ).map_err(internal)?;
@@ -322,8 +322,10 @@ fn join(tx: &Transaction<'_>, me: &str, body: &Value, now: i64) -> Api {
 }
 
 fn touch(tx: &Transaction<'_>, room: &str, now: i64) -> Api {
+    // Clients reject older rosters. A wall-clock adjustment or two writes
+    // in one millisecond must not roll back a room's ordering timestamp.
     tx.execute(
-        "UPDATE rooms SET updated=?2 WHERE id=?1",
+        "UPDATE rooms SET updated=max(updated+1,?2) WHERE id=?1",
         params![room, now],
     )
     .map_err(internal)?;

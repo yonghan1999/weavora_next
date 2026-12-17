@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('late addresses are bound to the signed direct socket, room and two original devices', async ({
   page,
@@ -137,12 +137,10 @@ test('late addresses are bound to the signed direct socket, room and two origina
   }
 })
 
-test('only new public mappings are signed and reporting is bounded even on a flapping connection', async ({
-  page,
-}) => {
+async function reporting(page: Page, gathering = false) {
   await page.goto('/mark.svg')
   await page.clock.install()
-  const state = await page.evaluateHandle(async () => {
+  return page.evaluateHandle(async (gathering) => {
     const identity = '/src/rtcIdentity.ts'
     const late = '/src/rtcCandidates.ts'
     const { deviceKey, nonce, verifyIce }: typeof import('../src/rtcIdentity') = await import(identity)
@@ -163,7 +161,10 @@ test('only new public mappings are signed and reporting is bounded even on a fla
       ipv6: null,
     }
     const reports: string[] = []
-    const pc = Object.assign(new EventTarget(), { localDescription: { sdp: d.sdp } })
+    const pc = Object.assign(new EventTarget(), {
+      iceGatheringState: gathering ? 'gathering' : 'complete',
+      localDescription: { sdp: d.sdp },
+    })
     const updates = new CandidateUpdates({ pc } as unknown as import('../src/rtcLink').Link, d)
     updates.sent(async (packet) => {
       reports.push(await verifyIce(d, packet))
@@ -178,9 +179,20 @@ test('only new public mappings are signed and reporting is bounded even on a fla
       reports,
       verified: () => updates.verified(d),
       more: (number: number) => add(line.replace('40000', String(number)) + ' raddr 10.0.0.1 rport 1000'),
+      ipv6: () => add(line.replace('8.8.8.8', '2400:3200::1')),
+      complete: () => {
+        pc.iceGatheringState = 'complete'
+        pc.dispatchEvent(new Event('icegatheringstatechange'))
+      },
       close: () => updates.stop(),
     }
-  })
+  }, gathering)
+}
+
+test('only new public mappings are signed and reporting is bounded even on a flapping connection', async ({
+  page,
+}) => {
+  const state = await reporting(page)
   await page.clock.fastForward(300)
   expect(await state.evaluate((s) => s.reports.length)).toBe(0)
   await state.evaluate((s) => s.verified())
@@ -197,3 +209,61 @@ test('only new public mappings are signed and reporting is bounded even on a fla
   expect(reports[1]).toContain('40002')
   await state.evaluate((s) => s.close())
 })
+
+test('the second mapping is sent while gathering and only late IPv6 can trigger a third batch', async ({
+  page,
+}) => {
+  const state = await reporting(page, true)
+  await state.evaluate((s) => s.verified())
+  for (let i = 1; i <= 3; i++) {
+    await state.evaluate((s, i) => s.more(40000 + i), i)
+    await page.clock.fastForward(50)
+    await expect.poll(() => state.evaluate((s) => s.reports.length)).toBe(Math.min(i, 2))
+  }
+  await state.evaluate((s) => s.ipv6())
+  await page.clock.fastForward(50)
+  await expect.poll(() => state.evaluate((s) => s.reports.length)).toBe(3)
+  await state.evaluate((s) => {
+    s.more(40004)
+    s.complete()
+  })
+  await page.clock.fastForward(100)
+  const reports = await state.evaluate((s) => s.reports.map((r) => JSON.parse(r)))
+  expect(reports).toHaveLength(3)
+  expect(reports[1][1][1]).toContain('40002')
+  expect(reports[2].slice(0, 2)).toEqual(reports[1])
+  expect(reports[2][3][1]).toContain('2400:3200::1')
+  await state.evaluate((s) => s.close())
+})
+
+for (const ipv6 of [true, false]) {
+  test(`multiple STUN mappings reserve the last signed batch until ${ipv6 ? 'late IPv6' : 'gathering ends'}`, async ({
+    page,
+  }) => {
+    const state = await reporting(page, true)
+    await state.evaluate((s) => {
+      s.verified()
+      for (let i = 1; i <= 12; i++) s.more(40000 + i)
+    })
+    await page.clock.fastForward(100)
+    await expect.poll(() => state.evaluate((s) => s.reports.length)).toBe(1)
+    await state.evaluate((s) => s.more(40013))
+    await page.clock.fastForward(5000)
+    expect(await state.evaluate((s) => s.reports.length)).toBe(1)
+    await state.evaluate((s, ipv6) => (ipv6 ? s.ipv6() : s.complete()), ipv6)
+    await page.clock.fastForward(100)
+    await expect.poll(() => state.evaluate((s) => s.reports.length)).toBe(2)
+    await state.evaluate((s) => {
+      s.more(40014)
+      s.complete()
+    })
+    await page.clock.fastForward(100)
+    const reports = await state.evaluate((s) => s.reports.map((r) => JSON.parse(r)))
+    expect(reports).toHaveLength(2)
+    expect(reports[0]).toHaveLength(11)
+    expect(reports[1]).toHaveLength(12)
+    expect(reports[1].slice(0, 11)).toEqual(reports[0])
+    expect(reports[1][11][1]).toContain(ipv6 ? '2400:3200::1' : '40012')
+    await state.evaluate((s) => s.close())
+  })
+}

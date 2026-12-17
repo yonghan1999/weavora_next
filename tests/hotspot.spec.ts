@@ -269,7 +269,12 @@ for (const homeHosts of [true, false]) {
             expect(await p.evaluate((p) => p.supplements())).toBe(late ? 1 : 0)
             expect(await p.evaluate((p) => p.localChecks())).toBe(desktop ? 2 : 0)
             expect(await p.evaluate((p) => p.openTransports())).toBe(1)
-            expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual(transient ? [1, 2] : [1])
+            // The reverse attempt now overlaps the delayed first mapping.
+            // Only that original socket can carry packets in the late case.
+            if (late) expect(await p.evaluate((p) => p.originalWon())).toBe(true)
+            expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual(
+              transient || late ? [1, 2] : [1],
+            )
             await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
           }
           await expect
@@ -304,6 +309,8 @@ for (const scenario of [
   'late reverse reply',
   'unavailable relay',
   'slow handshake',
+  'signaling lost during handshake',
+  'signaling lost during stalled handshake',
   'last transport fails',
   'last transport times out',
   'late during credentials',
@@ -320,7 +327,9 @@ for (const scenario of [
     const missing = scenario === 'unavailable relay'
     const failedInstall = scenario === 'reverse installation failure'
     const last = scenario.startsWith('last transport')
-    const handshaking = last || scenario === 'slow handshake'
+    const stalled = scenario === 'signaling lost during stalled handshake'
+    const interrupted = stalled || scenario === 'signaling lost during handshake'
+    const handshaking = last || interrupted || scenario === 'slow handshake'
     const online = scenario === 'network restored'
     // Only the intended round can pass. Keep real end-to-end ICE and DTLS.
     a.blockMappings = b.blockMappings = lateFirst ? 0 : missing || grant || failedInstall ? 2 : 1
@@ -374,7 +383,17 @@ for (const scenario of [
       } else if (handshaking) {
         await expect.poll(() => a.handshakes + b.handshakes).toBeGreaterThan(0)
         await expect.poll(() => guest.evaluate((p) => p.directHandshake())).toBe(true)
-        await other.clock.fastForward(12100)
+        if (interrupted) {
+          await expect.poll(() => host.evaluate((p) => p.directHandshake())).toBe(true)
+          await guest.evaluate((p) => p.disconnect())
+          await expect.poll(() => guest.evaluate((p) => p.room['guest']?.['socket'] === undefined)).toBe(true)
+          if (stalled) {
+            a.blockFrom = b.blockFrom = 5
+            await other.clock.fastForward(2600)
+            await expect.poll(() => guest.evaluate((p) => p.sessions())).toBe(2)
+            await expect.poll(() => a.mappings[2].opened && b.mappings[2].opened).toBe(true)
+          }
+        } else await other.clock.fastForward(12100)
         expect(await guest.evaluate((p) => p.relayRequests())).toBe(0)
         if (last) {
           await rounds(3)
@@ -392,6 +411,7 @@ for (const scenario of [
       }
       await expect.poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 8500 }).toBe('connected')
       expect(Math.min(a.records, b.records)).toBeGreaterThan(0)
+      if (interrupted) expect(await guest.evaluate((p) => p.sessions())).toBe(stalled ? 2 : 1)
       await signald.stop()
       // Resume just one webview after its room timer has expired. The
       // live direct link should confirm the roster without signaling.
@@ -399,7 +419,9 @@ for (const scenario of [
       await guest.evaluate(({ room }) => room.send('Still here'))
       await expect.poll(() => host.evaluate((p) => p.room.state.messages.at(-1)?.text)).toBe('Still here')
       for (const p of [host, guest]) {
-        expect(await p.evaluate((p) => p.openTransports())).toBe(1)
+        // Only the guest clock was advanced. The host's handshake grace
+        // on the old signaling session still expires in real time.
+        await expect.poll(() => p.evaluate((p) => p.openTransports()), { timeout: 4000 }).toBe(1)
         expect(await p.evaluate((p) => p.relayRequests())).toBe((missing || grant) && p === guest ? 1 : 0)
         expect(await p.evaluate((p) => p.violations)).toEqual([])
       }

@@ -19,6 +19,7 @@ const voiceIndex = (limit: number) =>
     voiceRates.findLastIndex((rate) => rate <= limit),
   )
 const ipv6WaitMs = 2500
+const automaticFamilyWaitMs = 180
 const primaryRetryMs = 1500
 // Only the offerer chooses the transport. On the ordered DTLS channel
 // this marker precedes hello, and both sides discard the unused sockets.
@@ -72,8 +73,9 @@ export class Link {
     private internet = false,
     private servers: RTCIceServer[] = [],
     private localIPv6?: Network['localIPv6'],
+    prewarm = false,
   ) {
-    this.primary = this.transport()
+    this.primary = this.transport(prewarm)
   }
 
   get turn() {
@@ -105,8 +107,8 @@ export class Link {
     return this.primary.audio
   }
 
-  private transport() {
-    const path = new Transport(this.stun, this.servers)
+  private transport(prewarm = false) {
+    const path = new Transport(this.stun, this.servers, prewarm)
     const { pc, control, game } = path
     const live = () => !this.closed && (path === this.primary || path === this.v6)
     const open = () => {
@@ -187,6 +189,7 @@ export class Link {
     this.fallback = undefined
   }
   private scheduleFallback(start: () => Promise<void>, delay = ipv6WaitMs) {
+    if (this.round) delay = Math.min(delay, automaticFamilyWaitMs)
     if (this.closed || this.channelOpened) return
     const run = () => {
       if (this.closed || this.channelOpened || this.fallback !== run) return
@@ -263,6 +266,7 @@ export class Link {
           'IPv6',
           false,
           discover,
+          !!this.round,
         )
         if (hasPublicCandidate(extra, false, 'IPv6')) this.ipv6SDP = internetSDP(extra, 'IPv6')
         else this.dropIPv6()

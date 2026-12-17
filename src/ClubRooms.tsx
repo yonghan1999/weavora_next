@@ -397,7 +397,7 @@ export function RoomManager({
       if (name === 'invite') {
         const data = await client.call<{ invite: string; expiresAt: number }>('rooms/invite', { roomId })
         if (!active.current) return
-        const prefix = client.ipTest ? client.center : secureOrigin(client.center) + '/'
+        const prefix = client.ipTest ? new URL(client.center).host : secureOrigin(client.center) + '/'
         share({ url: prefix + '#room=' + data.invite, expiresAt: data.expiresAt })
         mark([])
         return

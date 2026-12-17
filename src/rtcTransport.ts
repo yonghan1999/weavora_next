@@ -17,19 +17,26 @@ function gather(
   useStun: boolean,
   target?: IPFamily,
   incremental = false,
+  relay = false,
 ) {
   if (signal.aborted || pc.iceGatheringState === 'complete') return
   return new Promise<void>((resolve) => {
     // An automatic offer can send late addresses on the existing signed
     // channel. Avoid two full slow-STUN timeouts before starting checks.
-    const limit = window.setTimeout(done, incremental ? 3500 : useStun ? gatheringMs : 5500)
+    const limit = window.setTimeout(done, incremental ? 120 : useStun ? gatheringMs : 5500)
     let grace: number | undefined
     function check() {
       if (pc.iceGatheringState === 'complete') return done()
       const sdp = pc.localDescription?.sdp ?? ''
+      if (incremental && candidateSummary(sdp).families.length === 2) return done()
       const v6 = hasPublicCandidate(sdp, false, 'IPv6')
       const v4 = hasPublicCandidate(sdp, true, 'IPv4')
       if (grace !== undefined) return
+      if (relay) {
+        // A blocked secondary transport must not hold up a usable allocation.
+        if (candidateSummary(sdp, true).families.length) grace = window.setTimeout(done, 100)
+        return
+      }
       if (target === 'IPv6') {
         if (v6) grace = window.setTimeout(done, 350)
       } else if (v4) {
@@ -78,6 +85,7 @@ export class Transport {
   constructor(
     stun: string[],
     private turn: RTCIceServer[] = [],
+    prewarm = false,
   ) {
     const urls = rankedServers(stun)
     this.useStun = urls.length > 0 || turn.length > 0
@@ -85,6 +93,7 @@ export class Transport {
     try {
       this.pc = new RTCPeerConnection({
         bundlePolicy: 'max-bundle',
+        ...(prewarm && !turn.length && urls.length && { iceCandidatePoolSize: 1 }),
         iceServers: turn.length ? turn : urls.map((url) => ({ urls: url })),
         ...(turn.length && { iceTransportPolicy: 'relay' as const }),
       })
@@ -176,7 +185,7 @@ export class Transport {
     try {
       if (discover && this.useStun && !this.turn.length) await this.discoverIPv6(discover)
       await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
-      await gather(pc, this.abort.signal, this.useStun, target, incremental)
+      await gather(pc, this.abort.signal, this.useStun, target, incremental, !!this.turn.length)
     } finally {
       pc.removeEventListener('icecandidateerror', onError)
     }
@@ -184,7 +193,11 @@ export class Transport {
     const sdp = pc.localDescription!.sdp
     // Some managed networks expose no host addresses. A signed first
     // exchange still authenticates the peers for the following TURN round.
-    if (!allowEmpty && !sdp.includes('a=candidate:')) throw Error(t('未检测到可用网络，请检查网卡及网络权限'))
+    // A slow first interface can still publish its signed mapping after
+    // the short automatic gathering window. Only fail a finished search.
+    const gathering = incremental && pc.iceGatheringState !== 'complete'
+    if (!allowEmpty && !gathering && !sdp.includes('a=candidate:'))
+      throw Error(t('未检测到可用网络，请检查网卡及网络权限'))
     if (candidateSummary(sdp, !!this.turn.length).families.length) this.status = 'public'
     else if (this.turn.length) throw Error(t('服务器中转暂时不可用'))
     else if (!this.useStun) this.status = 'off'

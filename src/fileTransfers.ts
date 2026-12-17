@@ -26,6 +26,8 @@ export interface FileTransfer {
   rate?: number
   error?: string
   blob?: Blob
+  finishedAt?: number
+  downloadRequestedAt?: number
 }
 
 const maxCards = 16
@@ -471,6 +473,15 @@ export class FileTransfers {
     this.finish(job, 'cancelled')
   }
 
+  // Browsers cannot confirm whether a download was saved. Keep the verified
+  // bytes available for retry even after the chat reminder goes away.
+  downloadRequested(id: string) {
+    const job = this.jobs.get(id)
+    if (!job?.info.blob || job.info.status !== 'complete') return
+    job.info.downloadRequestedAt = performance.now()
+    this.emit()
+  }
+
   dismiss(id: string) {
     const job = this.jobs.get(id)
     if (!job || active(job)) return
@@ -593,6 +604,7 @@ export class FileTransfers {
       job.destination = undefined
     }
     job.info.status = status
+    job.info.finishedAt = performance.now()
     job.info.error = error
     this.emit()
     if (job.info.direction === 'send') queueMicrotask(() => this.next())

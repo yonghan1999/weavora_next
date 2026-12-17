@@ -357,6 +357,7 @@ for (const scenario of [
   'missing reverse answers',
   'initial answer failure',
   'round 2 gathering failure',
+  'slow reverse interface',
   'late original path',
   'lost first answer',
 ]) {

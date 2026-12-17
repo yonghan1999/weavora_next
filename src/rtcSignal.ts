@@ -16,6 +16,8 @@ export function endpoint(input: string) {
 }
 
 interface Events {
+  retryGrace?(): number
+  disconnected?(): void
   guestTurn?: boolean
   ready(link: boolean): void
   peer(id: string): void
@@ -76,6 +78,7 @@ export class Signal {
     return result
   }
   private disconnect() {
+    this.events.disconnected?.()
     clearTimeout(this.timer)
     this.turnEnabled = false
     for (const pending of this.turnPeers.values()) pending?.finish()
@@ -87,6 +90,14 @@ export class Signal {
   private retry(message: string, rejected = false) {
     if (this.stopped) return
     this.disconnect()
+    const grace = !rejected && this.events.retryGrace?.()
+    if (grace) {
+      this.timer = window.setTimeout(() => {
+        this.events.error(message, rejected)
+        if (!this.stopped) void this.connect()
+      }, grace)
+      return
+    }
     this.timer = window.setTimeout(() => void this.connect(), Math.min(++this.attempts, 10) * 1000)
     this.events.error(message, rejected)
   }

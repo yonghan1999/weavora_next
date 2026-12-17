@@ -467,8 +467,11 @@ test('two helpers bridge a gap, then give way to one helper without duplicating 
       context.putImageData(pixels, 0, 0)
       const blob = await new Promise<Blob>((resolve) => canvas.toBlob((data) => resolve(data!)))
       await room.sendImage(new File([blob], 'test.png', { type: 'image/png' }))
-      return room.state.messages.at(-1)!.id
+      // A room notice can follow the image while another pair changes
+      // routes. Check delivery and recall of the sender's actual image.
+      return room.state.messages.find((m) => m.from === room.state.me && m.image)?.id
     })
+    if (!imageId) throw Error('Missing local image')
     const picture = () => c.evaluate(({ room }, id) => room.state.messages.find((m) => m.id === id), imageId)
     await expect
       .poll(picture)

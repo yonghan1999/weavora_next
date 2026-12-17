@@ -59,7 +59,8 @@ function status(f: FileTransfer) {
     }
     case 'complete':
       if (!incoming) return t('已送达')
-      return f.blob ? t('已接收') : t('已保存')
+      if (!f.blob) return t('已保存')
+      return f.downloadRequestedAt === undefined ? t('待保存') : t('已请求下载')
     case 'rejected':
       return incoming ? t('已拒绝') : t('对方已拒绝')
     case 'cancelled':
@@ -227,8 +228,10 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
   const progress = ['transferring', 'paused', 'reconnecting'].includes(f.status)
   async function run(action: 'accept' | 'reject' | 'cancel' | 'dismiss' | 'save' | 'pause' | 'resume') {
     try {
-      if (action === 'save') save(f)
-      else await room.files[action](f.id)
+      if (action === 'save') {
+        save(f)
+        room.files.downloadRequested(f.id)
+      } else await room.files[action](f.id)
     } catch (error) {
       notice(err(error))
     }
@@ -256,7 +259,13 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
             : t('请预留足够的磁盘空间。文件会暂存在本机，校验通过后请点击「保存文件」。')}
         </p>
       )}
-      {f.blob && <p>{t('请点击「保存文件」，等下载完成后再清除记录或离房。')}</p>}
+      {f.blob && (
+        <p>
+          {f.downloadRequestedAt === undefined
+            ? t('请点击「保存文件」，等下载完成后再清除记录或离房。')
+            : t('请确认下载完成后再清除记录或离房。若下载已取消，可再次保存。')}
+        </p>
+      )}
       {progress && <progress aria-label={t('文件传输进度')} value={f.bytes} max={f.size || 1} />}
       {f.status === 'transferring' && !!f.rate && f.size > f.bytes && (
         <small className="file-rate">
@@ -388,33 +397,50 @@ export function FileButton(props: Props) {
   )
 }
 
+function expires(f: FileTransfer) {
+  if (f.status === 'failed' || active(f)) return Infinity
+  const since = f.blob ? f.downloadRequestedAt : f.finishedAt
+  return since === undefined ? Infinity : since + 4000
+}
+
 function Activity({ room, notice, files }: Props & { files: FileTransfer[] }) {
   const [open, setOpen] = useState<string>()
   const description = useId()
   const state = useId()
+  const [tick, refresh] = useState(0)
+  const now = performance.now()
+  const visible = files.filter((f) => expires(f) > now)
+  const next = Math.min(...visible.map(expires))
+  useEffect(() => {
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(() => refresh((n) => n + 1), Math.ceil(next - performance.now()))
+    return () => clearTimeout(timer)
+  }, [next, tick])
   const current =
-    files.find((f) => f.direction === 'receive' && f.status === 'pending') ??
-    files.find(active) ??
-    files[files.length - 1]
-  const incoming = current.direction === 'receive'
-  const peer = room.state.members.find((m) => m.id === current.peer)
+    visible.find((f) => f.direction === 'receive' && f.status === 'pending') ??
+    visible.find(active) ??
+    visible.find((f) => f.blob && f.downloadRequestedAt === undefined) ??
+    visible.at(-1)
+  const peer = room.state.members.find((m) => m.id === current?.peer)
   return (
     <>
-      <button
-        className="file-activity"
-        aria-label={t('查看文件传输')}
-        aria-describedby={description + ' ' + state}
-        onClick={() => setOpen(current.id)}
-      >
-        {incoming ? <ArrowDownToLine /> : <ArrowUpFromLine />}
-        <span className="grow" id={description} aria-live="polite">
-          <bdi>{peer?.name || t('已离房的队友')}</bdi> · <bdi>{current.name}</bdi>
-        </span>
-        <small>{size(current.size)}</small>
-        <b id={state}>{status(current)}</b>
-        {files.length > 1 && <small>{t('共 {count} 项', { count: files.length })}</small>}
-        <ChevronRight size={16} />
-      </button>
+      {current && (
+        <button
+          className="file-activity"
+          aria-label={t('查看文件传输')}
+          aria-describedby={description + ' ' + state}
+          onClick={() => setOpen(current.id)}
+        >
+          {current.direction === 'receive' ? <ArrowDownToLine /> : <ArrowUpFromLine />}
+          <span className="grow" id={description} aria-live="polite">
+            <bdi>{peer?.name || t('已离房的队友')}</bdi> · <bdi>{current.name}</bdi>
+          </span>
+          <small>{size(current.size)}</small>
+          <b id={state}>{status(current)}</b>
+          {visible.length > 1 && <small>{t('共 {count} 项', { count: visible.length })}</small>}
+          <ChevronRight size={16} />
+        </button>
+      )}
       {open && (
         <Modal title={t('文件传输')} close={() => setOpen(undefined)}>
           <Transfers room={room} notice={notice} first={open} />

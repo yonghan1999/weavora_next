@@ -248,6 +248,7 @@ export async function peer(
       }
       let sawHost = false
       window.RTCPeerConnection = class extends RTCPeerConnection {
+        private delayedInterface = false
         constructor(config?: RTCConfiguration) {
           if (fault === 'unavailable relay' && config?.iceTransportPolicy === 'relay')
             throw Error('TURN not supported on this device')
@@ -268,6 +269,19 @@ export async function peer(
             throw Error('Only the test STUN endpoints are allowed')
           super(config)
           nativePCs.push(this)
+          if (fault === 'slow reverse interface' && this === nativePCs[1]) {
+            this.delayedInterface = true
+            setTimeout(() => {
+              this.delayedInterface = false
+              this.dispatchEvent(new Event('icegatheringstatechange'))
+            }, 350)
+          }
+        }
+        get iceGatheringState() {
+          // Model a finished, empty search separately from a slow interface.
+          // Native gathering can outlast the short offer window under load.
+          if (fault === 'round 2 gathering failure' && this === nativePCs[1]) return 'complete'
+          return this.delayedInterface ? 'gathering' : super.iceGatheringState
         }
         setConfiguration(config: RTCConfiguration) {
           const [self, ...rest] = config.iceServers ?? []
@@ -290,6 +304,7 @@ export async function peer(
             .split('\r\n')
             .map((line) => {
               if (!line.startsWith('a=candidate:')) return line
+              if (this.delayedInterface) return ''
               // A managed client may have no publishable sockets, even
               // private ones. Keep TURN and later recovery probes untouched.
               if (fault === 'empty direct rounds' && nativePCs.indexOf(this) < 2) return ''
@@ -546,7 +561,7 @@ export async function peer(
         async joinLink(code: string, password: string, dropAnswers = false) {
           noAnswers = dropAnswers
           guestCode = code
-          const invite = plain ? server : new URL('/', server.replace(/^wss:/, 'https:')).href
+          const invite = plain ? new URL(server).host : new URL('/', server.replace(/^wss:/, 'https:')).href
           await room.join(invite + '#' + code, password)
         },
         async joinApproved(invite: { url: string; code: string }, password: string) {
@@ -556,6 +571,8 @@ export async function peer(
         },
         signedIPv6Port: () => signedIPv6Port,
         openTransports: () => nativePCs.filter((pc) => pc.connectionState !== 'closed').length,
+        originalWon: () => activePC() === nativePCs[0],
+        pooled: () => nativePCs[0]?.getConfiguration().iceCandidatePoolSize,
         async join(text: string, password = '', guestFirst = false) {
           await authorize(text)
           await room.join(text, password, guestFirst)

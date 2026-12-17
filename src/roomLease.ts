@@ -27,6 +27,18 @@ export type RoomEvents = {
   removed: (message: string) => void
 }
 
+function waitForPublication(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    function finish() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = window.setTimeout(finish, ms)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
+
 // The long-lived owner and administrators are separate from this short-lived
 // role. The first online member coordinates WebRTC but gains no admin rights.
 export class RoomLease {
@@ -76,11 +88,13 @@ export class RoomLease {
   }
 
   static async acquire(client: AccountClient, roomId: string, signal: AbortSignal) {
+    if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
     const details = await client.details(roomId)
     const until = Date.now() + 72000
+    let delay = 120
     // If another player is opening the room, wait for publication under
     // that lease. Do not create an unrelated second copy of the room.
-    while (!signal.aborted) {
+    while (!signal.aborted && Date.now() < until) {
       const claim = await client.call<Claim>('rooms/claim', { roomId })
       if (claim.hosting) {
         const lease = new RoomLease(client, details, claim)
@@ -88,15 +102,21 @@ export class RoomLease {
         await lease.close()
         break
       }
+      if (signal.aborted) break
       if (claim.invite) {
         const target = parseSignalInvite(claim.invite)
         if (typeof target === 'string' || !permittedRoomNode(client.center, target.url, client.ipTest))
           throw new ServiceError('invalid_request')
         return new RoomLease(client, details, claim)
       }
-      if (Date.now() > until) throw new ServiceError('unavailable')
-      await new Promise((resolve) => setTimeout(resolve, 1550))
+      // Catch a newly published entrance quickly. Back off for long outages
+      // so a full party sharing one IP stays within the center's budget.
+      const remaining = until - Date.now()
+      if (remaining <= 0) break
+      await waitForPublication(Math.min(delay, remaining), signal)
+      delay = Math.min(delay * 2, 1800)
     }
+    if (!signal.aborted) throw new ServiceError('unavailable')
     throw new DOMException('Cancelled', 'AbortError')
   }
 

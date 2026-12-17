@@ -125,6 +125,12 @@ export function RoomView({
       : undefined
   const role = (member: Member) => lease?.details.members.find((m) => m.id === member.accountId)?.role
   const selectedRole = m && role(m)
+  // A verified guest can arrive before the approval refresh succeeds.
+  // Fetch the authoritative roster once when opening a missing profile.
+  const missingAccount = m && m.id !== s.me && !selectedRole ? m.accountId : undefined
+  useEffect(() => {
+    if (lease && missingAccount) void lease.refresh()
+  }, [lease, missingAccount])
   const relayName = (peer: Member) =>
     [peer.via, peer.viaSecond]
       .filter(Boolean)

@@ -30,7 +30,8 @@ export default {
   '接收中 {n}%': 'Receiving {n}%',
   '发送中 {n}%': 'Sending {n}%',
   已送达: 'Delivered',
-  已接收: 'Received',
+  待保存: 'Save needed',
+  已请求下载: 'Download requested',
   已保存: 'Saved',
   已拒绝: 'Declined',
   对方已拒绝: 'Declined by teammate',
@@ -64,6 +65,8 @@ export default {
     'Allow enough disk space for a temporary copy. Click Save file after verification.',
   '请点击「保存文件」，等下载完成后再清除记录或离房。':
     'Click Save file and wait for the download before clearing this transfer or leaving.',
+  '请确认下载完成后再清除记录或离房。若下载已取消，可再次保存。':
+    'Check that the download finished before clearing this transfer or leaving. If canceled, save it again.',
   文件传输进度: 'File transfer progress',
   '连接恢复后自动续传，请保持在房间内。最多等待 2 分钟。':
     'Stay in the room. The transfer will resume automatically if you reconnect within 2 minutes.',

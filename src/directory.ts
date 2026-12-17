@@ -33,6 +33,12 @@ export function isIpTestCenter(value: string): boolean {
   return publicNode(value) && value.startsWith('ws:') && endpointScope(value) === 'public'
 }
 
+// No DNS names, paths or implicit downgrade of a TLS invitation.
+export function shortIpCenter(host: string) {
+  const center = 'ws://' + host + '/ws'
+  return isIpTestCenter(center) ? center : undefined
+}
+
 export function permittedRoomNode(center: string | undefined, url: unknown, ipTest = false): url is string {
   if (ipTest) return !!center && isIpTestCenter(center) && url === center
   return publicNode(url) && url.startsWith('wss:')

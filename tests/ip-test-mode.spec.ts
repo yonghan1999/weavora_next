@@ -89,7 +89,12 @@ test('only a canonical public numeric server can be used for a test login or pas
         invalid: invalid.some((value) => ipTestServer(value) || parseRoomInvite(value + invite)),
         parsed: [host, center, 'http://' + host].map(ipTestServer),
         ipv6: ipTestServer('[2606:4700:4700::1111]:18080'),
-        invited: parseRoomInvite(center + invite)?.center,
+        invited: [host, center, '[2606:4700:4700::1111]:18080'].map(
+          (address) => parseRoomInvite(address + invite)?.center,
+        ),
+        unsafeShort: ['192.168.1.1', '127.1', '[::1]', 'user@' + host, 'test.example.org', host + '/ws'].some(
+          (address) => parseRoomInvite(address + invite),
+        ),
         insecureWebInvite: !!parseRoomInvite('http://' + host + '/' + invite),
       }
     },
@@ -101,7 +106,8 @@ test('only a canonical public numeric server can be used for a test login or pas
     invalid: false,
     parsed: [center, center, center],
     ipv6: 'ws://[2606:4700:4700::1111]:18080/ws',
-    invited: center,
+    invited: [center, center, 'ws://[2606:4700:4700::1111]:18080/ws'],
+    unsafeShort: false,
     insecureWebInvite: false,
   })
   expect(unexpected).toEqual([])
@@ -262,7 +268,7 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   )
   await signIn(page, club.code, email, '夏夜')
   await button(page, '加入房间').click()
-  await page.getByLabel('房间号或邀请').fill(center.replace('18080', '18081') + '#room=' + 'b'.repeat(32))
+  await page.getByLabel('房间号或邀请').fill(host.replace('18080', '18081') + '#room=' + 'b'.repeat(32))
   await expect(page.getByRole('alert')).toContainText('其他主站')
   await expect(button(page, '申请加入')).toBeDisabled()
   await page.keyboard.press('Escape')
@@ -275,7 +281,7 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await button(page, '邀请队友').click()
   await button(page, '生成邀请链接').click()
   const link = page.getByLabel('房间邀请链接')
-  await expect(link).toHaveValue(/^ws:\/\/101\.42\.1\.164:18080\/ws#room=[0-9a-f]{32}$/)
+  await expect(link).toHaveValue(/^101\.42\.1\.164:18080#room=[0-9a-f]{32}$/)
   const invite = await link.inputValue()
   await page.keyboard.press('Escape')
   await button(guest, '匿名登录').click()
@@ -289,6 +295,12 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await button(guest, '申请加入').click()
   await expect(guest.getByText('已提交申请')).toBeVisible()
   await page.locator('.club-manage').click()
+  // Lose the host's approval refresh. Opening the member must recover
+  // the verified account before the next 12-second periodic refresh.
+  let missRenewal = true
+  await page.route(api + 'rooms/renew', (route) =>
+    missRenewal ? route.abort('connectionfailed') : route.fallback(),
+  )
   await button(page, '同意').click()
   await expect(button(page, '同意')).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -298,7 +310,9 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await guest.locator('.composer textarea').fill('准备好了')
   await guest.locator('.composer textarea').press('Enter')
   await expect(page.getByText('准备好了', { exact: true })).toBeVisible()
+  missRenewal = false
   await page.locator('.person').filter({ hasText: '青山' }).locator('.avatar').click()
+  await expect(button(page, '加好友')).toBeEnabled({ timeout: 5000 })
   const friend = page.waitForResponse(api + 'social/request')
   await button(page, '加好友').click()
   expect((await friend).ok()).toBe(true)

@@ -13,7 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
-import { joinLink } from './inviteLink'
+import { joinLink, signalInvite } from './inviteLink'
 import { NumberCard } from './NumberInvite'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
@@ -547,7 +547,7 @@ export function Invite({
             </h4>
           )}
           <Code
-            text={link || address + '#' + credential}
+            text={link || signalInvite(address, credential)}
             label={link ? t('邀请链接') : t('邀请')}
             notice={notice}
           />

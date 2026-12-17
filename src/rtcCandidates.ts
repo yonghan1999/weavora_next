@@ -5,6 +5,7 @@ import { candidateSummary, hasPublicCandidate, internetSDP } from './stun'
 type Address = [index: number, line: string]
 const addressKey = ([index, line]: Address) => index + ':' + line
 const limit = 12
+const maxReports = 3
 function addresses(sdp: string) {
   const result: Address[] = []
   let index = -1
@@ -28,6 +29,7 @@ export class CandidateUpdates {
   private readonly early = new Set<string>()
   private last = ''
   private reports = 0
+  private awaitingFamily = false
   private timer?: number
   private closed = false
 
@@ -50,29 +52,48 @@ export class CandidateUpdates {
     if (this.closed) return
     this.send = send
     this.pc.addEventListener('icecandidate', this.schedule)
+    this.pc.addEventListener('icegatheringstatechange', this.schedule)
     this.pc.addEventListener('signalingstatechange', this.apply)
     this.schedule()
   }
   private schedule = () => {
-    if (this.closed || !this.remote || !this.send || this.timer !== undefined || this.reports >= 2) return
+    if (this.closed || !this.remote || !this.send || this.timer !== undefined) return
+    if (this.reports >= maxReports || (this.reports === 2 && !this.awaitingFamily)) return
     this.timer = window.setTimeout(() => {
       this.timer = undefined
       void this.report().catch(() => {}) // A supplement can never cancel the original attempt.
-    }, 100)
+    }, 40)
   }
   private async report() {
     if (this.closed || !this.remote || !this.send || this.local.expires <= Date.now()) return
     const sdp = this.pc.localDescription?.sdp
     if (!sdp) return
-    const added = addresses(sdp)
-      .filter((a) => !this.original.has(addressKey(a)))
-      .slice(0, limit)
+    const added = addresses(sdp).filter((a) => !this.original.has(addressKey(a)))
     if (!added.length) return
+    // Several STUN nodes can return different IPv4 ports before IPv6
+    // responds, or vice versa. Send the second mapping promptly. Only
+    // allow a third report to deliver the missing address family.
+    const summary = candidateSummary(sdp)
+    if (this.reports === 2 && summary.families.length < 2) return
+    const awaitingFamily = this.pc.iceGatheringState === 'gathering' && summary.families.length < 2
+    if (awaitingFamily) {
+      added.splice(limit - 1)
+    } else if (added.length > limit) {
+      const first = added.slice(0, limit)
+      const advertised = candidateSummary([this.local.sdp, ...first.map((a) => a[1])].join('\r\n'))
+      const missing = summary.families.find((family) => !advertised.families.includes(family))
+      if (missing) {
+        const late = added.find(([, line]) => hasPublicCandidate(line, false, missing))
+        if (late) added[limit - 1] = late
+      }
+      added.splice(limit)
+    }
     const payload = JSON.stringify(added)
     if (payload === this.last) return
     this.last = payload
+    this.awaitingFamily = awaitingFamily
     this.reports++
-    this.link.localCandidates = candidateSummary(sdp)
+    this.link.localCandidates = summary
     this.link.inviteStatus = 'public'
     const packet = await signIce(this.local, this.remote.key, payload)
     if (!this.closed && packet.length <= 8192) await this.send(packet)
@@ -81,9 +102,9 @@ export class CandidateUpdates {
   async receive(packet: string) {
     if (this.closed || packet.length > 8192 || this.additions.size >= limit) return
     if (!this.remote) {
-      // Decryption and signature verification are asynchronous. The two
+      // Decryption and signature verification are asynchronous. All
       // batches can precede the answer and arrive in either order.
-      if (this.early.size < 2) this.early.add(packet)
+      if (this.early.size < maxReports) this.early.add(packet)
       return
     }
     try {
@@ -133,6 +154,7 @@ export class CandidateUpdates {
     this.closed = true
     clearTimeout(this.timer)
     this.pc.removeEventListener('icecandidate', this.schedule)
+    this.pc.removeEventListener('icegatheringstatechange', this.schedule)
     this.pc.removeEventListener('signalingstatechange', this.apply)
     this.send = undefined
   }

@@ -44,7 +44,9 @@ const punchBudgetMs = 60_000
 const admissionMs = 15_000
 const reconnectGraceMs = signalWaitMs + punchBudgetMs + admissionMs
 const iceAttemptMs = 12_000
-const reverseAfterMs = 4500
+const reverseAfterMs = 500
+const secondCheckMs = 500
+const lateDirectGraceMs = 4500
 const handshakeGraceMs = 2500
 const noRoute = () => t('没能找到可用的连接方式。请双方在大厅点击「检测连接」，或换个网络再试。')
 function profile(input: Profile): Profile {
@@ -644,7 +646,7 @@ export class Room implements RoomEngine {
     })
     return deadline
   }
-  private async reply(offer: Verified, guestFirst = false) {
+  private async reply(offer: Verified, guestFirst = false, takePrepared?: () => Link | undefined) {
     const route = this.route
     if (offer.type !== 'offer' || offer.to || offer.from === this.state.me)
       throw Error(t('请使用房主生成的邀请'))
@@ -660,7 +662,8 @@ export class Room implements RoomEngine {
         host: offer.from,
         progress: this.options.admission ? t('正在安全连接房间…') : t('正在安全连接房主…'),
       })
-    const link = this.link(offer.from)
+    const link = takePrepared?.() ?? this.link(offer.from)
+    link.peer = offer.from
     link.call = offer.call
     link.round = offer.round
     link.key = offer.key
@@ -776,14 +779,21 @@ export class Room implements RoomEngine {
     }
   }
 
-  private link(peer = '', servers?: RTCIceServer[]) {
+  private link(peer = '', servers?: RTCIceServer[], prewarm = false) {
     if (this.done) throw Error(t('房间已关闭'))
-    const link = new Link(this.options.stun, !this.options.allowLocal, servers, this.options.localIPv6)
+    const link = new Link(
+      this.options.stun,
+      !this.options.allowLocal,
+      servers,
+      this.options.localIPv6,
+      prewarm,
+    )
     link.peer = peer
     this.relay.bind(link)
     this.pending.add(link)
     link.onOpen = () => {
       if (link.closed) return
+      const peer = link.peer
       link.manualDeadline = undefined
       if (link.mesh) {
         if (this.upgrades.get(peer) === link) {
@@ -2197,7 +2207,12 @@ export class Room implements RoomEngine {
       const drop = (id: string) => {
         const paths = attempts.get(id)?.paths
         attempts.delete(id)
-        if (paths) for (const link of paths) if (!link.channelOpened) this.discard(link)
+        if (!paths) return
+        for (const link of paths) {
+          if (link.channelOpened) continue
+          if (link.directHandshake) link.timeout(handshakeGraceMs, () => this.discard(link))
+          else this.discard(link)
+        }
       }
       const signal = new Signal(endpoint(url), code, true, {
         guestTurn: route === 'code' && this.guestTurn,
@@ -2353,7 +2368,7 @@ export class Room implements RoomEngine {
       current = checking.at(-1)
       for (const path of checking) path.retry = () => {}
       clearTimeout(this.joinTimer)
-      this.joinTimer = window.setTimeout(expire, Math.min(remaining, reverseAfterMs))
+      this.joinTimer = window.setTimeout(expire, Math.min(remaining, lateDirectGraceMs))
       this.update({ progress: t('正在连接队友…') })
     }
 
@@ -2448,16 +2463,20 @@ export class Room implements RoomEngine {
       }
       // Reversed offers need to allow for gathering on the host first.
       const waitingForAnswer = link.round !== 1 && !link.answerAccepted
-      const noAddresses = !link.localCandidates.families.length && !link.remoteCandidates.families.length
-      const delay = waitingForAnswer
-        ? 20_000
-        : noAddresses && attempts < 3
-          ? 1500
-          : link.round === 1
-            ? reverseAfterMs
-            : iceAttemptMs
+      // Race fresh NAT mappings while the previous pair is still checking.
+      // Start the second check window only after the signed answer arrives.
+      let delay = iceAttemptMs
+      if (waitingForAnswer) delay = link.round === 2 ? 2500 : 20_000
+      else if (link.round === 1) delay = reverseAfterMs
+      else if (link.round === 2) {
+        // Without a relay, give late signed mappings a chance before
+        // spending the last direct attempt on another identical socket.
+        delay = this.options.turn || signal.canTurn ? secondCheckMs : 5000
+      }
       link.timeout(delay, () => {
         if (this.guest !== signal || current !== link || this.settled.has(paths)) return
+        if (link.round === 1 && directProgress())
+          return link.timeout(handshakeGraceMs, () => this.failed(link))
         if (attempts < 3) return this.failed(link)
         // Plain timeouts have already allowed a full round. Extend once
         // only when a validated direct pair is finishing its handshake.
@@ -2465,13 +2484,39 @@ export class Room implements RoomEngine {
         else expire()
       })
     }
+    let prepared: Link | undefined
     const signal = (this.guest = new Signal(route.url, route.code, false, {
       guestTurn: this.guestTurn,
-      ready: () =>
+      retryGrace: () => {
+        if (!directProgress()) return 0
+        // ICE no longer needs the mailbox. Suppress further offers on this
+        // dead socket while DTLS finishes or the bounded retry takes over.
+        epoch++
+        for (const path of paths) {
+          path.clearTimeout()
+          path.retry = () => {}
+        }
+        return handshakeGraceMs
+      },
+      disconnected: () => {
+        if (prepared) this.discard(prepared)
+        prepared = undefined
+      },
+      ready: () => {
+        // Both endpoints can gather STUN mappings as soon as the center
+        // pairs them. No SDP or address leaves before host verification.
+        if (!this.options.allowLocal && this.options.stun.length && !prepared) {
+          try {
+            prepared = this.link('', undefined, true)
+          } catch {
+            // WebViews without candidate pooling can still answer normally.
+          }
+        }
         this.update({
           progress: this.options.admission ? t('正在等待房间响应…') : t('正在等待房主响应…'),
           error: '',
-        }),
+        })
+      },
       peer: () => {},
       drop: () => {},
       message: (id, text) => {
@@ -2521,7 +2566,11 @@ export class Room implements RoomEngine {
               this.joinTimer = window.setTimeout(expire, punchBudgetMs)
             }
             attempts++
-            const { link, packet } = await this.reply(offer)
+            const { link, packet } = await this.reply(offer, false, () => {
+              const warm = prepared
+              prepared = undefined
+              return warm
+            })
             if (token !== epoch || this.guest !== signal || link.closed) return
             current = link
             if (link.round) {
@@ -2559,6 +2608,10 @@ export class Room implements RoomEngine {
   private failed(link: Link) {
     if (link.closed || this.done) return
     if (this.upgrades.get(link.peer) === link) return this.discard(link)
+    // The guest may close the losing channel before its hello reaches the
+    // winner. That close must not surface as a failed join on the host.
+    if (this.hosting && link.channelOpened && !link.active && (this.races.get(link)?.size ?? 0) > 1)
+      return this.discard(link)
     // The guest controls retries. The host keeps the signed attempt until
     // replacement, guest cancellation or its own bounded cleanup timer.
     if (link.round && !link.channelOpened) {

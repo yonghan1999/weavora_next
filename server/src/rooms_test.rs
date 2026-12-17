@@ -67,6 +67,23 @@ fn room(db: &mut Connection, people: &[&str]) -> Value {
 }
 
 #[test]
+fn roster_order_survives_clock_rollback_and_same_tick_writes() {
+    let mut db = database();
+    let r = room(&mut db, &[]);
+    let body = json!({"roomId":r,"userId":B,"name":"联机","max":4});
+    let invite = ok(&mut db, A, "invite", body.clone());
+    ok(&mut db, B, "join", invite);
+    for (step, action) in ["claim", "approve", "update"].into_iter().enumerate() {
+        call(&mut db, A, action, body.clone(), -400).unwrap();
+        let latest = ok(&mut db, A, "get", body.clone());
+        assert_eq!(latest["room"]["updatedAt"], TIME + step as i64 + 1);
+        if step > 0 {
+            assert_eq!(latest["members"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
 fn authority_is_derived_from_membership_even_after_transfer() {
     let mut db = database();
     let r = room(&mut db, &[B, C]);

@@ -100,7 +100,7 @@ pub(super) fn evict(tx: &Transaction<'_>, room: &str, user: &str) -> Api<()> {
 
 fn advance(tx: &Transaction<'_>, room: &str, now: i64) -> Api<i64> {
     tx.query_row(
-        "UPDATE rooms SET epoch=epoch+1,updated=?2 WHERE id=?1 RETURNING epoch",
+        "UPDATE rooms SET epoch=epoch+1,updated=max(updated+1,?2) WHERE id=?1 RETURNING epoch",
         params![room, now],
         |r| r.get(0),
     )

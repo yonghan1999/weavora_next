@@ -1,4 +1,4 @@
-import { isIpTestCenter, OFFICIAL, publicNode } from './directory'
+import { isIpTestCenter, OFFICIAL, publicNode, shortIpCenter } from './directory'
 import { locale, t } from './i18n'
 import { validResponse } from './accountResponse'
 import { native } from './platform'
@@ -106,8 +106,11 @@ function apiBase(server: LoginServer) {
 
 export function parseRoomInvite(text: string) {
   // Test invites are pasted into the app, never opened as an HTTP webpage.
-  const test = /^(ws:\/\/[^#]+\/ws)#room=([0-9a-f]{32})$/.exec(text.trim())
-  if (test && isIpTestCenter(test[1])) return { center: test[1], invite: test[2] }
+  const test = /^([^#]+)#room=([0-9a-f]{32})$/.exec(text.trim())
+  if (test) {
+    const center = isIpTestCenter(test[1]) ? test[1] : shortIpCenter(test[1])
+    if (center) return { center, invite: test[2] }
+  }
   const match = /^https:\/\/([^/?#\\@\s]+)\/#room=([0-9a-f]{32})$/.exec(text.trim())
   if (!match) return
   try {
