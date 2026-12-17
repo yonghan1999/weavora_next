@@ -31,6 +31,23 @@ WEAVORA_SMTP_TLS=starttls
 4. 在维护窗口运行 `sudo weavora reload-accounts`，然后 `sudo weavora status`。这会重启中心，清空临时入房凭证和 IP 测试登录，保留日常登录会话和永久房间。手工安装的 systemd 服务使用 `sudo systemctl restart weavora-center`。
 5. 从外网检查 `/healthz` 返回 204。用受控邮箱在客户端发码、登录、退出并重新登录，确认玩家 ID、昵称、永久房间保持一致。测试另一台设备登录和撤销设备。校验服务日志中没有明文验证码、登录令牌或邮件内容。健康检查通过仍需实测邮件投递。
 
+### 使用 Resend 发送验证码
+
+按 [Resend SMTP 文档](https://resend.com/docs/send-with-smtp)，在 [Domains](https://resend.com/domains) 验证发件域名，在 [API Keys](https://resend.com/api-keys) 创建仅允许发信的密钥。可将权限限定在对应域名。以下配置替代上面的示例，请保留文件中已有的其他设置。
+
+```ini
+WEAVORA_SMTP_HOST=smtp.resend.com
+WEAVORA_SMTP_PORT=465
+WEAVORA_SMTP_TLS=tls
+WEAVORA_SMTP_USER=resend
+WEAVORA_SMTP_PASSWORD=re_REPLACE_WITH_YOUR_RESEND_API_KEY
+WEAVORA_SMTP_FROM=noreply@example.org
+```
+
+用户名固定为 `resend`。把 `PASSWORD` 的整个值换成完整 API Key，`FROM` 换成已验证域名下的发件地址。若验证的是子域名，发件地址也要用该子域名。使用 [Resend 默认测试地址](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) `onboarding@resend.dev` 时只能向自己的 Resend 账号邮箱发信。让队友收码前，先验证自己的发件域名。联机地址可以临时使用 IP，发件域名验证仍然需要完成。
+
+保存后执行 `sudo weavora reload-accounts`。请用测试账号发起一次登录，在 Resend 的邮件记录和收件箱里核对结果。
+
 ### SMTP 排障与重试
 
 发码成功表示 SMTP 服务商已接收邮件。若收件箱没有邮件，请查看垃圾邮件、服务商退信及投递记录。检查 DNS、发件人授权和接收域的策略。主站拒绝未加密的 SMTP 以及不受信任的证书。
