@@ -98,8 +98,8 @@ jobs:
           cases='center-issued coturn|two guests keep|isolated guest mesh|working TURN allocation'
           cases+='|live screen with muted system sound|approved download migrates|only the fallback round|relay routes isolate'
           cases+='|signed TURN purposes|sharing retries direct ICE|strict hotspot only uses coturn'
-          cases+='|anonymous center'
-          npm run test:turn -- tests/rtc-turn.spec.ts tests/rtc-club.spec.ts tests/mesh-turn.spec.ts tests/hotspot.spec.ts \
+          cases+='|anonymous center|IPv4 host, blocked direct routes|dual-stack host, blocked direct routes'
+          npm run test:turn -- tests/rtc-turn.spec.ts tests/rtc-club.spec.ts tests/mesh-turn.spec.ts tests/hotspot.spec.ts tests/join-speed.spec.ts \
             --output="$turn_root/results" --workers=1 --forbid-only --reporter=list,json --grep "$cases"
           node -e 'const { suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
             const collect = groups => groups.flatMap(s => [...s.specs, ...collect(s.suites || [])])
@@ -120,7 +120,9 @@ jobs:
       - name: Three-client WebRTC test with Rust signaling
         run: node server/check/client.mjs "$RUNNER_TEMP/signal/weavora-signald"
       - name: Browser suite using the packaged Rust service
-        run: WEAVORA_SIGNAL_BIN="$RUNNER_TEMP/signal/weavora-signald" npm test
+        # Run independent spec files concurrently. Keep tests within each
+        # file ordered and the dedicated coturn checks above single-worker.
+        run: WEAVORA_SIGNAL_BIN="$RUNNER_TEMP/signal/weavora-signald" npm test -- --workers=4 --forbid-only --reporter=list
       - run: WEAVORA_BROWSER_TEST=1 go test -race -count=1 ./...
       - uses: actions/upload-artifact@v6
         with:
