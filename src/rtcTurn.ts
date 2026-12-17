@@ -2,6 +2,8 @@ import type { Network } from './contract'
 import type { Signal } from './rtcSignal'
 import { internetEndpoint } from './stun'
 
+export type RelayMiss = 'endpoint' | 'credentials' | 'filtered'
+
 // Only an explicitly configured TLS service may direct a temporary room
 // to a different host. A plain WS session (even a configured one) or an
 // invitation from another center is pinned to the public signaling host.
@@ -10,10 +12,26 @@ export function guestRelayServers(
   signal: Pick<Signal, 'url' | 'canTurn' | 'turn'>,
   id: string,
   configured: ReadonlySet<string>,
+  missed?: (reason: RelayMiss) => void,
 ): Promise<RTCIceServer[]> {
-  if (!signal.canTurn || !internetEndpoint(signal.url)) return Promise.resolve([])
+  if (!signal.canTurn) return Promise.resolve([])
+  if (!internetEndpoint(signal.url)) {
+    missed?.('endpoint')
+    return Promise.resolve([])
+  }
   const trusted = signal.url.startsWith('wss://') && configured.has(signal.url)
-  return relayServers(() => signal.turn(id), trusted ? undefined : new URL(signal.url).hostname)
+  let received = false
+  return relayServers(
+    async () => {
+      const servers = await signal.turn(id)
+      received = servers.length > 0
+      return servers
+    },
+    trusted ? undefined : new URL(signal.url).hostname,
+  ).then((ice) => {
+    if (!ice.length) missed?.(received ? 'filtered' : 'credentials')
+    return ice
+  })
 }
 
 export async function relayServers(load: Network['turn'], pinnedHost?: string): Promise<RTCIceServer[]> {

@@ -1,3 +1,4 @@
+import type { RelayMiss } from './rtcTurn'
 import { t } from './i18n'
 import type { ConnectionIssue } from './contract'
 import type { Link } from './rtcLink'
@@ -12,7 +13,12 @@ export function relayFailure(): ConnectionIssue {
 
 // Only describe the signed candidates of this attempt. No addresses, SDP,
 // credentials or device identifiers are needed for troubleshooting.
-export function explainFailure(link: Link, hosting: boolean, manual: boolean): ConnectionIssue {
+export function explainFailure(
+  link: Link,
+  hosting: boolean,
+  manual: boolean,
+  relayMiss?: RelayMiss,
+): ConnectionIssue {
   const host = hosting ? link.localCandidates : link.remoteCandidates
   const guest = hosting ? link.remoteCandidates : link.localCandidates
   const label = (families: string[]) => families.join(' / ') || t('无公网候选')
@@ -54,8 +60,16 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
   } else {
     advice = t('请用新邀请重试。还连不上，可以让一方换个网络。')
   }
-  if (!manual && !hosting && link.round === 3 && !link.turn)
-    advice += t('这次没有可用的服务器中转。请确认双方都已更新客户端，且邀请服务已开启临时组队中转。')
+  if (!manual && !hosting && link.round === 3 && !link.turn) {
+    if (relayMiss === 'endpoint') advice += t('当前邀请地址不支持临时中转，请房主通过公网主站重新邀请。')
+    else if (relayMiss === 'credentials')
+      advice += t('未取得有效的临时中转凭据。请检查双方系统时间、主站签发限额和邀请服务连接。')
+    else if (relayMiss === 'filtered')
+      advice += t(
+        '收到的中转配置未通过检查。请管理员核对中转地址和凭据。明文邀请要求中转与邀请服务使用相同的主机名或 IP。',
+      )
+    else advice += t('这次没有可用的服务器中转。请确认双方都已更新客户端，且邀请服务已开启临时组队中转。')
+  }
   if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
     advice += t('如果换人建房就能连，队友也可以在加入时选「由我发起连接」。')
   if (hosting && link.guestFirst) advice = t('先确认队友已粘贴确认码并点了「确认连接」。') + advice

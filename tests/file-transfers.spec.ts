@@ -319,15 +319,39 @@ test('a peer ignoring the disk write window cannot enqueue unbounded frames', as
   const p = await fixture(page)
   const result = await p.evaluate(async ({ owner, b, offer, files }) => {
     const chunkSize = 16384 - 30
-    b.packet({ ...offer, size: 17 * chunkSize })
+    const maxFrames = 64
+    b.packet({ ...offer, size: maxFrames * chunkSize + 1 })
     await owner.accept(files[0].id)
     // A synchronous burst gives the receiver no opportunity to flush to disk.
-    for (let i = 0; i < 16; i++) b.chunk(offer.id, i * chunkSize, chunkSize)
+    for (let i = 0; i < maxFrames; i++) b.chunk(offer.id, i * chunkSize, chunkSize)
     const before = files[0].status
-    b.chunk(offer.id, 16 * chunkSize, chunkSize)
+    b.chunk(offer.id, maxFrames * chunkSize, 1)
     return [before, files[0].status, files[0].bytes, !!files[0].blob]
   })
   expect(result).toEqual(['transferring', 'failed', 0, false])
+  await expect.poll(() => cachedFiles(page)).toEqual([])
+})
+
+test('a paused receiver allows one in-flight window even when disk writes finish', async ({ page }) => {
+  const p = await fixture(page)
+  const result = await p.evaluate(async ({ owner, b, offer, files }) => {
+    const chunkSize = 16384 - 30
+    const maxFrames = 64
+    b.packet({ ...offer, size: (maxFrames + 1) * chunkSize })
+    const id = files[0].id
+    await owner.accept(id)
+    owner.pause(id)
+    const job = owner['jobs'].get(id)!
+    for (let i = 0; i < maxFrames; i++) b.chunk(offer.id, i * chunkSize, chunkSize)
+    // Free the disk queue so only the cumulative pause limit can reject the next frame.
+    await job.writes
+    const before = files[0].status
+    const written = job.info.bytes
+    const acknowledged = b.messages.some((m) => JSON.parse(m).type === 'progress')
+    b.chunk(offer.id, maxFrames * chunkSize, chunkSize)
+    return [before, written, acknowledged, files[0].status, !!files[0].blob]
+  })
+  expect(result).toEqual(['paused', 64 * (16384 - 30), false, 'failed', false])
   await expect.poll(() => cachedFiles(page)).toEqual([])
 })
 

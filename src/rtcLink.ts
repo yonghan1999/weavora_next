@@ -49,6 +49,8 @@ export class Link {
   inviteStatus?: InviteStatus
   guestFirst = false
   mesh = false
+  remoteNoDiscovery = false
+  fastMesh = false
   manualDeadline?: number
   localCandidates = candidateSummary('')
   remoteCandidates = candidateSummary('')
@@ -188,8 +190,11 @@ export class Link {
     clearTimeout(this.fallbackTimer)
     this.fallback = undefined
   }
+  private get incrementalMesh() {
+    return this.mesh && this.fastMesh && this.internet && !this.turn
+  }
   private scheduleFallback(start: () => Promise<void>, delay = ipv6WaitMs) {
-    if (this.round) delay = Math.min(delay, automaticFamilyWaitMs)
+    if (this.round || this.incrementalMesh) delay = Math.min(delay, automaticFamilyWaitMs)
     if (this.closed || this.channelOpened) return
     const run = () => {
       if (this.closed || this.channelOpened || this.fallback !== run) return
@@ -248,7 +253,7 @@ export class Link {
       remote.length === 1 ? remote[0] : undefined,
       allowEmpty,
       discover,
-      !!this.round && !this.turn && this.round < 3,
+      (!!this.round && !this.turn && this.round < 3) || this.incrementalMesh,
     )
     this.localCandidates = candidateSummary(sdp, this.turn)
     this.inviteStatus = this.primary.status
@@ -266,7 +271,7 @@ export class Link {
           'IPv6',
           false,
           discover,
-          !!this.round,
+          !!this.round || this.incrementalMesh,
         )
         if (hasPublicCandidate(extra, false, 'IPv6')) this.ipv6SDP = internetSDP(extra, 'IPv6')
         else this.dropIPv6()

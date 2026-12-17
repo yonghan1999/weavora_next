@@ -1,4 +1,10 @@
 export default {
+  '当前邀请地址不支持临时中转，请房主通过公网主站重新邀请。':
+    ' This invite address does not support temporary relays. Ask the host for a new invite through a public center.',
+  '未取得有效的临时中转凭据。请检查双方系统时间、主站签发限额和邀请服务连接。':
+    ' No valid temporary relay credentials were received. Check both clocks, the center quota and the invitation service connection.',
+  '收到的中转配置未通过检查。请管理员核对中转地址和凭据。明文邀请要求中转与邀请服务使用相同的主机名或 IP。':
+    ' The relay configuration failed validation. Ask the administrator to check the address and credentials. Plain WS requires the same hostname or IP for the relay and invitation service.',
   直连和服务器中转都没能接通: 'Could not connect directly or through the server relay',
   '已尝试双向直连和服务器中转。': 'Tried both directions and a server relay.',
   '请用新邀请重试。若仍然失败，请让主站管理员检查中转服务和防火墙。':

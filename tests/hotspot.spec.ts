@@ -272,9 +272,12 @@ for (const homeHosts of [true, false]) {
             // The reverse attempt now overlaps the delayed first mapping.
             // Only that original socket can carry packets in the late case.
             if (late) expect(await p.evaluate((p) => p.originalWon())).toBe(true)
-            expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual(
-              transient || late ? [1, 2] : [1],
-            )
+            const rounds = await p.evaluate((p) => p.rounds.map((r) => r.round))
+            // Losing the first check in both directions can now overlap a second direct port.
+            if (radio) {
+              expect([[1], [1, 2]]).toContainEqual(rounds)
+              expect(await p.evaluate((p) => p.relayRequests())).toBe(0)
+            } else expect(rounds).toEqual(transient || late ? [1, 2] : [1])
             await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
           }
           await expect

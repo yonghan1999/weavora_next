@@ -16,8 +16,8 @@ function addresses(sdp: string) {
   return result
 }
 
-// Only automatic direct invitations have an authenticated signaling channel
-// on which to send late addresses. Keep each batch small and cumulative, so
+// Automatic direct invitations and mesh links can send signed late addresses
+// via the rendezvous service or host. Keep batches small and cumulative, so
 // two replies arriving in reverse order cannot lose or reapply a candidate.
 export class CandidateUpdates {
   private readonly pc: RTCPeerConnection

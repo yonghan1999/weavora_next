@@ -7,9 +7,12 @@ test.use({ guestTurn: true })
 
 // Two real Chromium processes. The WS address and NAT addresses are aliases
 // inside the signed exchange only. All network traffic stays on loopback.
-for (const relay of [false, true]) {
+for (const mode of ['direct', 'blocked direct routes', 'no discovery', 'first port blocked']) {
+  const relay = mode === 'blocked direct routes' || mode === 'no discovery'
+  const fault = mode === 'no discovery' ? mode : undefined
   for (const dualHosts of [false, true]) {
-    const scenario = `${dualHosts ? 'dual-stack' : 'IPv4'} host, ${relay ? 'blocked direct routes' : 'direct'}`
+    if (dualHosts && (fault || mode === 'first port blocked')) continue
+    const scenario = `${dualHosts ? 'dual-stack' : 'IPv4'} host, ${mode}`
     test(`IP WS join under two seconds, ${scenario}`, async ({ page, baseURL, launchOptions, club }) => {
       const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
       test.skip(relay && (!port || !process.env.WEAVORA_TEST_TURN_SECRET), 'Requires isolated coturn')
@@ -22,13 +25,23 @@ for (const relay of [false, true]) {
       const single = await gateway('8.8.8.8', { slots: 6 })
       const dual = await gateway('1.1.1.1', { slots: 6 })
       const v6 = await gateway('2400:3200::1', { slots: 6 })
+      if (mode === 'first port blocked') single.blockMappings = dual.blockMappings = 1
       route(single, dual, relay)
       route(dual, single, relay)
       try {
         const other = await second.newPage({ baseURL })
         const [a, b] = await Promise.all([
-          peer(page, dualHosts ? 'Guest' : 'Host', single, dual, undefined, v6, service),
-          peer(other, dualHosts ? 'Host' : 'Guest', dual, single, v6, undefined, service),
+          peer(page, dualHosts ? 'Guest' : 'Host', single, dual, undefined, v6, service, fault),
+          peer(
+            other,
+            dualHosts ? 'Host' : 'Guest',
+            dual,
+            single,
+            mode === 'first port blocked' ? undefined : v6,
+            undefined,
+            service,
+            fault,
+          ),
         ])
         const [host, guest] = dualHosts ? [b, a] : [a, b]
         await host.evaluate(({ room }) => room.create('Speed', 2))
@@ -46,11 +59,18 @@ for (const relay of [false, true]) {
         console.log(`IP WS ${scenario} · ${result.phase} · ${result.ms} ms`)
         expect(result.phase).toBe('connected')
         expect.soft(result.ms).toBeLessThanOrEqual(2000)
-        expect(await guest.evaluate((p) => p.pooled())).toBe(1)
+        expect(await guest.evaluate((p) => p.pooled())).toBe(fault ? 0 : 1)
+        if (mode === 'first port blocked') {
+          for (const net of [single, dual]) {
+            expect(net.mappings.slice(0, 2).every((m) => m.opened)).toBe(true)
+            expect(net.mappings[0].internal).not.toBe(net.mappings[1].internal)
+            expect(net.mappings[1].records).toBeGreaterThan(0)
+          }
+        }
         for (const player of [host, guest]) {
           expect(await player.evaluate((p) => p.relayRequests())).toBe(relay ? 1 : 0)
           expect(await player.evaluate((p) => p.rounds.map((r) => r.turn))).toEqual(
-            relay ? [false, false, true] : [false],
+            relay ? [false, false, true] : mode === 'first port blocked' ? [false, false] : [false],
           )
           expect(await player.evaluate((p) => p.room.state.members.length)).toBe(2)
           expect(await player.evaluate((p) => p.violations)).toEqual([])

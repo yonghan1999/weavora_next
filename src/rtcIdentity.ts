@@ -104,6 +104,8 @@ export interface Description {
   expires: number
   salt?: string
   // Every automatic WAN message signs its round. Retries bind both calls.
+  noDiscovery?: true
+  warmPeers?: number
   round?: 1 | 2 | 3
   turn?: true
   // Only a mesh offer can request TURN alongside a live teammate route.
@@ -119,8 +121,11 @@ export interface Verified extends Description {
 // commits to the exact transport, including ICE credentials and fingerprint.
 // Neither key is taken from the supplement itself.
 function iceBody(d: Description, sender: string, recipient: string, payload: string) {
+  const mesh = d.mode === 'mesh' && d.round === undefined
+  const signal = d.mode === 'signal' && !!d.round
+  if ((!mesh && !signal) || d.local || d.turn) throw Error()
   return encoder.encode(
-    'weavora/ice/1/' +
+    (mesh ? 'weavora/mesh-ice/1/' : 'weavora/ice/1/') +
       JSON.stringify([
         sender,
         recipient,
@@ -146,7 +151,7 @@ export async function verifyIce(d: Verified, packet: string) {
   if (packet.length > 8192 || d.expires <= Date.now() || !packet.startsWith('ice:' + d.call + '.'))
     throw Error()
   const match = /^ice:[\w-]{22}\.([\w-]{86})\.(.+)$/.exec(packet)
-  if (!match || !d.round || d.mode !== 'signal' || d.local || d.turn) throw Error()
+  if (!match) throw Error()
   const [, encoded, payload] = match
   const signature = decode(encoded)
   const peer = await crypto.subtle.importKey('raw', decode(d.key), curve, false, ['verify'])
@@ -196,6 +201,18 @@ function validate(data: Description) {
         !data.turn ||
         (data.turnPurpose !== 'sharing' && data.turnPurpose !== 'degraded'))) ||
     (retry ? !token(data.previous) || data.previous === data.call : data.previous !== undefined) ||
+    (data.noDiscovery !== undefined &&
+      (data.noDiscovery !== true ||
+        data.mode !== 'signal' ||
+        data.local ||
+        data.turn ||
+        (data.round !== 1 && data.round !== 2))) ||
+    (data.warmPeers !== undefined &&
+      (!initial ||
+        data.round !== 1 ||
+        !Number.isInteger(data.warmPeers) ||
+        data.warmPeers < 1 ||
+        data.warmPeers > 10)) ||
     (initial ? !token(data.salt) : data.salt !== undefined) ||
     (request
       ? data.local || !Number.isSafeInteger(data.confirmBy) || data.confirmBy! > data.expires

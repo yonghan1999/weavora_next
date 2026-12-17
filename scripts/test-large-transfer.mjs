@@ -1,5 +1,5 @@
 // Opt-in, local-only soak test. No signald, TURN, STUN, fixture server or account.
-// node scripts/test-large-transfer.mjs [--smoke | --sample] [--workdir EXISTING_DIRECTORY]
+// node scripts/test-large-transfer.mjs [--smoke | --sample] [--game] [--workdir EXISTING_DIRECTORY]
 import { strict as assert } from 'node:assert'
 import { createHash } from 'node:crypto'
 import { createReadStream, mkdtempSync, rmSync, statfsSync, statSync } from 'node:fs'
@@ -13,7 +13,12 @@ import { chromium } from 'playwright'
 import { build } from 'vite'
 
 const { values } = parseArgs({
-  options: { workdir: { type: 'string' }, smoke: { type: 'boolean' }, sample: { type: 'boolean' } },
+  options: {
+    game: { type: 'boolean' },
+    workdir: { type: 'string' },
+    smoke: { type: 'boolean' },
+    sample: { type: 'boolean' },
+  },
 })
 const MiB = 1024 ** 2
 const boundary = 2 ** 32
@@ -142,7 +147,17 @@ async function peer(name, chunks) {
       { allowLocal: true, stun: [], server: '', lan: '', track },
       noop,
       noop,
-      noop,
+      (id, bytes) => {
+        if (name === 'receiver') return room.game(id, bytes)
+        const index = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0)
+        const data = window.measure
+        if (data?.sent.has(index)) {
+          const elapsed = performance.now() - data.sent.get(index)
+          if (item()?.status === 'transferring') data.transferring.push(elapsed)
+          data.times.push(elapsed)
+          data.sent.delete(index)
+        }
+      },
     ))
     if (name === 'sender') room.create('File test', 2)
     window.peerId = () => room.state.members.find((m) => m.id !== room.state.me)?.id
@@ -289,7 +304,57 @@ try {
   const sender = await peer('sender', chunks)
   const receiver = await peer('receiver', chunks)
   await connect(sender, receiver)
+  if (values.game) {
+    for (const p of [sender, receiver]) await p.evaluate(() => room.flags({ game: true }))
+    for (const p of [sender, receiver])
+      await p.waitForFunction(
+        () => room.state.members.every((m) => m.game) && room.links.get(peerId()).game.readyState === 'open',
+      )
+  }
+  async function startProbe() {
+    await sender.evaluate(() => {
+      const data = (window.measure = { sent: new Map(), times: [], transferring: [], count: 0 })
+      const packet = new Uint8Array(180)
+      data.timer = setInterval(() => {
+        new DataView(packet.buffer).setUint32(0, ++data.count)
+        data.sent.set(data.count, performance.now())
+        room.game(peerId(), packet)
+      }, 20)
+    })
+  }
+  async function endProbe(event) {
+    await sender.evaluate(() => clearInterval(measure.timer))
+    await sleep(500)
+    const stats = await sender.evaluate(() => {
+      const { sent, times, count, transferring } = measure
+      transferring.sort((a, b) => a - b)
+      times.sort((a, b) => a - b)
+      const p = (fraction) =>
+        +times[Math.min(times.length - 1, Math.floor(times.length * fraction))]?.toFixed(2)
+      return {
+        duringFile: transferring.length,
+        duringP95: +transferring[Math.floor(transferring.length * 0.95)]?.toFixed(2),
+        sent: count,
+        echoed: times.length,
+        missing: sent.size,
+        under100: times.filter((t) => t <= 100).length,
+        p50: p(0.5),
+        p95: p(0.95),
+        p99: p(0.99),
+        max: p(1),
+      }
+    })
+    log(event, stats)
+    assert.ok(stats.echoed > 0)
+  }
+  if (values.game) {
+    await startProbe()
+    await sleep(5000)
+    await endProbe('game-only')
+    await startProbe()
+  }
   await transfer(sender, receiver)
+  if (values.game) await endProbe('game-with-file')
   await verify(receiver)
 } finally {
   await closeBrowsers()

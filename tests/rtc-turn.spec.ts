@@ -43,7 +43,6 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
   const credential = secret
     ? createHmac('sha1', secret).update(username).digest('base64')
     : process.env.WEAVORA_TEST_TURN_PASSWORD || 'local-only'
-  await page.clock.install()
   await page.goto('/mark.svg')
   const s = await page.evaluateHandle(
     async ({ signal, port, username, credential, turnUrl }) => {
@@ -60,6 +59,7 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
       const track = ctx.createMediaStreamDestination().stream.getAudioTracks()[0]
       const violations: string[] = []
       let direct = false
+      const negotiated = new Set<RTCPeerConnection>()
       const sockets: RTCPeerConnection[] = []
       const nativeCandidates = new Map<string, string>()
       // In CI, model a relayed candidate by routing to a real local socket.
@@ -118,6 +118,7 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
             throw Error()
           }
           await super.setRemoteDescription({ ...d, sdp })
+          if (!this.relay) negotiated.add(this)
         }
       }
       const requests: string[] = []
@@ -131,6 +132,7 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
               stun: [],
               track,
               turn: async () => {
+                if (negotiated.size !== 4) violations.push('TURN before two bilateral direct exchanges')
                 requests.push(name)
                 return [
                   {
@@ -154,7 +156,6 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
         role: b.state.host === a.state.me,
         active: sockets.filter((s) => s.connectionState !== 'closed').length,
         turn: [a, b].map((p) => [...p['links'].values()].some((l) => l.turn && l.active)),
-        created: sockets.length,
       })
       a.create('turn test', 4, 'open')
       return {
@@ -178,11 +179,8 @@ test('only the fallback round asks for TURN, then a network change upgrades in p
     const status = () => s.evaluate((s) => s.state())
     await expect.poll(() => s.evaluate((s) => !!s.a.state.code)).toBe(true)
     await s.evaluate((s) => s.connect())
-    await expect.poll(() => s.evaluate((s) => s.b.state.progress.includes('1/3'))).toBe(true)
-    await page.clock.fastForward(4700)
-    await expect.poll(async () => (await status()).created).toBeGreaterThanOrEqual(4)
-    expect((await status()).requests).toEqual([])
-    await page.clock.fastForward(21_000)
+    // Check ordering at credential request time. A polling interval can
+    // span both signed no-discovery exchanges on a fast machine.
     await expect.poll(status, { timeout: 15000 }).toMatchObject({
       phase: 'connected',
       members: [2, 2],

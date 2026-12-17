@@ -1,4 +1,5 @@
-import { FilePacer } from './filePacer'
+import type { FilePressure } from './filePressure'
+import { FilePacer, header, chunkSize, ackSize } from './filePacer'
 import { t } from './i18n'
 import { openDestination, type Destination } from './fileStorage'
 import { nonce } from './rtcIdentity'
@@ -31,9 +32,7 @@ export interface FileTransfer {
 }
 
 const maxCards = 16
-const header = 22 + 8 // ASCII wire nonce + big-endian uint64 byte offset
-const chunkSize = 16 * 1024 - header
-const receiveWindow = 16 * chunkSize
+const receiveWindow = 64 * chunkSize
 const bufferLimit = 64 * 1024
 const disconnected = '文件连接已断开，请重新发送'
 const storageError = '无法写入文件，请检查磁盘空间和保存权限后重试'
@@ -47,6 +46,7 @@ type Job = {
   destination?: Destination
   // On receive, cursor includes frames queued for disk. On send it counts
   // only the bytes the receiver confirmed writing.
+  pacer?: FilePacer
   cursor: number
   hash: Uint8Array<ArrayBuffer>
   writes: Promise<void>
@@ -104,7 +104,7 @@ export class FileTransfers {
 
   constructor(
     private changed: (files: FileTransfer[]) => void,
-    private priority: (peer: string) => boolean = () => false,
+    private priority: (peer: string) => FilePressure = () => ({ active: false, congested: false }),
   ) {}
 
   // Only an admitted, authenticated per-peer channel can carry file data.
@@ -236,6 +236,7 @@ export class FileTransfers {
           (bytes === job.info.size || bytes % chunkSize === 0)
         ) {
           job.cursor = bytes
+          job.pacer?.acknowledged(performance.now(), bytes)
           for (const n of job.checkpoints.keys()) if (n < bytes) job.checkpoints.delete(n)
         } else if (status === 'pending') {
           if (type === 'reject') this.finish(job, 'rejected')
@@ -637,36 +638,47 @@ export class FileTransfers {
     const current = () => job.epoch === epoch && active(job) && this.channels.get(info.peer) === channel
     const key = new TextEncoder().encode(job.wire)
     let next = 0
-    const pacer = new FilePacer(receiveWindow)
+    const pacer = (job.pacer = new FilePacer(receiveWindow))
+    let batch = new Uint8Array()
+    const ready = () => {
+      const pressure = this.priority(info.peer)
+      const limit = pressure.active || pressure.congested ? bufferLimit / 2 : bufferLimit
+      return (
+        info.status !== 'paused' &&
+        channel.bufferedAmount <= limit &&
+        info.bytes - job.cursor < pacer.window(pressure)
+      )
+    }
     while (current() && info.bytes < info.size) {
-      // Leave room for game/control datagrams even if a suspended tab
-      // just resumed. Throttle earlier while speaking, gaming or sharing.
-      const priority = this.priority(info.peer)
-      const limit = priority ? bufferLimit / 2 : bufferLimit
-      while (
-        current() &&
-        (info.status === 'paused' ||
-          channel.bufferedAmount > limit ||
-          info.bytes - job.cursor >= receiveWindow)
-      ) {
-        pacer.blocked(performance.now(), info.status === 'paused')
-        await pause(info.status === 'paused' ? 100 : 20)
+      const started = performance.now()
+      while (current() && !ready()) {
+        const now = performance.now()
+        const paused = info.status === 'paused'
+        if (paused || now - started >= 80) pacer.blocked(now, paused)
+        await pause(paused ? 100 : 5)
       }
       if (!current()) return
-      const part = await file!.slice(info.bytes, info.bytes + chunkSize).arrayBuffer()
-      if (!current()) return
-      if (part.byteLength !== Math.min(chunkSize, info.size - info.bytes)) throw Error()
-      const hash = await nextHash(job, new Uint8Array(part))
+      // Amortize disk reads without reserving channel capacity. A restart
+      // discards this local batch and reads from the verified offset.
+      if (!batch.length) {
+        const end = Math.min(info.size, info.bytes + 8 * chunkSize)
+        batch = new Uint8Array(await file!.slice(info.bytes, end).arrayBuffer())
+        if (!current()) return
+        if (batch.length !== end - info.bytes) throw Error()
+      }
+      const part = batch.subarray(0, chunkSize)
+      const hash = await nextHash(job, part)
       const wait = next - performance.now()
-      if (wait > 0) await pause(Math.ceil(wait))
+      if (wait >= 1) await pause(Math.floor(wait))
       if (!current()) return
-      if (info.status === 'paused' || channel.bufferedAmount > limit) continue
+      if (!ready()) continue
       const frame = new Uint8Array(header + part.byteLength)
       frame.set(key)
       new DataView(frame.buffer).setBigUint64(key.length, BigInt(info.bytes))
-      frame.set(new Uint8Array(part), header)
+      frame.set(part, header)
       if (channel.readyState !== 'open') return this.detach(info.peer)
       channel.send(frame)
+      batch = batch.subarray(part.length)
       const now = performance.now()
       const rate = pacer.rate(
         now,
@@ -677,7 +689,7 @@ export class FileTransfers {
       )
       const step = (frame.length * 1000) / rate
       // Correct timer rounding without accumulating burst credit during a stall.
-      next = Math.max(next, now - Math.min(1, step * 0.25)) + step
+      next = Math.max(next, now - Math.min(3, step * 3)) + step
       job.hash = hash
       info.bytes += part.byteLength
       job.checkpoints.set(info.bytes, hash)
@@ -722,7 +734,7 @@ export class FileTransfers {
         info.bytes += length
         if (info.status !== 'transferring') return
         this.progress(job, info.bytes === info.size)
-        if (info.bytes % (4 * chunkSize) === 0 && !this.control(job, 'progress', { bytes: info.bytes }))
+        if (info.bytes % ackSize === 0 && !this.control(job, 'progress', { bytes: info.bytes }))
           this.fail(job, t(disconnected))
       })
       .catch(() => this.fail(job, t(storageError)))

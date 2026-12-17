@@ -99,6 +99,7 @@ jobs:
           cases+='|live screen with muted system sound|approved download migrates|only the fallback round|relay routes isolate'
           cases+='|signed TURN purposes|sharing retries direct ICE|strict hotspot only uses coturn'
           cases+='|anonymous center|IPv4 host, blocked direct routes|dual-stack host, blocked direct routes'
+          cases+='|IPv4 host, no discovery'
           npm run test:turn -- tests/rtc-turn.spec.ts tests/rtc-club.spec.ts tests/mesh-turn.spec.ts tests/hotspot.spec.ts tests/join-speed.spec.ts \
             --output="$turn_root/results" --workers=1 --forbid-only --reporter=list,json --grep "$cases"
           node -e 'const { suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)

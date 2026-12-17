@@ -156,10 +156,11 @@ export async function peer(
   signal?: string | { signal: string; publicUrl: string; turnUrl: string },
   fault?: string,
   relay?: { urls: string; username: string; credential: string },
+  teammates: NAT[] = [],
 ) {
   await page.goto('/mark.svg')
   return page.evaluateHandle(
-    async ({ name, local, remote, local6, remote6, signal, fault, relay, service }) => {
+    async ({ name, local, remote, local6, remote6, signal, fault, relay, service, teammates }) => {
       // For guest scenarios the application must obtain credentials via
       // signaling. Never seed Network.turn or pass the coturn secret here.
       let granted = relay
@@ -173,14 +174,14 @@ export async function peer(
       type Endpoint = typeof local
       const own = [local, ...(local6 ? [local6] : [])].filter((e) => e.alias)
       const desktop = fault === 'desktop IPv6' && local6
-      const configured = desktop ? [local] : own
+      const configured = fault === 'no discovery' ? [] : desktop ? [local] : own
       const nativeURL = desktop ? desktop.url.replace('::1', desktop.alias) : undefined
       let localChecks = 0
       let delayed: (() => void) | undefined
       let relayRequests = 0
       let releaseCredentials: (() => void) | undefined
       let rejected = 0
-      const other = [remote, ...(remote6 ? [remote6] : [])].filter((e) => e.alias)
+      const other = [remote, ...teammates, ...(remote6 ? [remote6] : [])].filter((e) => e.alias)
       let sawIPv6First = false
       let signedIPv6Port: number | undefined
       const nativePCs: RTCPeerConnection[] = []
@@ -535,7 +536,7 @@ export async function peer(
       )
       // Upgrades are signed inside the still-live room channel. Audit them
       // against the same allow-list independently from the application.
-      if (relay || service) {
+      if (relay || service || teammates.length) {
         const read = room['packet'].bind(room)
         room['packet'] = async (mode, text) => {
           if (mode === 'mesh') await authorize(text)
@@ -652,6 +653,7 @@ export async function peer(
       name,
       local: local.endpoint,
       remote: remote.endpoint,
+      teammates: teammates.map((n) => n.endpoint),
       local6: local6?.endpoint,
       remote6: remote6?.endpoint,
       signal: typeof signal === 'string' ? signal : signal?.signal,

@@ -184,3 +184,45 @@ test('temporary relays stay on the invitation host unless a configured WSS servi
   expect(result.disabled).toEqual([])
   expect(result.calls).toEqual(Array(4).fill('guest'))
 })
+
+test('temporary relay failures report the stage without exposing the invite or credentials', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const { guestRelayServers } = await import('/src/rtcTurn.ts')
+    const { explainFailure } = await import('/src/rtcFailure.ts')
+    const { Link } = await import('/src/rtcLink.ts')
+    const { setLanguage } = await import('/src/i18n.ts')
+    setLanguage('zh-CN')
+    const link = new Link([], true)
+    link.round = 3
+    link.answerAccepted = true
+    const out: string[] = []
+    try {
+      for (const [url, servers] of [
+        ['ws://127.0.0.1/ws', []],
+        ['ws://9.9.9.9/ws', []],
+        [
+          'ws://9.9.9.9/ws',
+          [{ urls: 'turn:relay.example:3478', username: 'private-name', credential: 'private-token' }],
+        ],
+      ] as const) {
+        await guestRelayServers(
+          { url, canTurn: true, turn: async () => [...servers] },
+          'guest',
+          new Set(),
+          (reason) => out.push(explainFailure(link, false, false, reason).advice),
+        )
+      }
+      return out
+    } finally {
+      link.close()
+    }
+  })
+  expect(result).toHaveLength(3)
+  expect(result[0]).toContain('当前邀请地址不支持')
+  expect(result[1]).toContain('未取得有效')
+  expect(result[2]).toContain('未通过检查')
+  expect(result.join('')).not.toMatch(/private-|relay\.example|9\.9\.9\.9|127\.0\.0\.1/)
+})
