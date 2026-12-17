@@ -7,7 +7,7 @@ import { forgetLogin, loadLogin, rememberLogin, type LocalProfile, type SavedLog
 export type User = { id: string; name: string }
 export type Account = User & { email: string }
 export type Device = { id: string; device: string; current: boolean; createdAt: number; expiresAt: number }
-export type CodePurpose = 'login' | 'change' | 'new' | 'delete'
+export type CodePurpose = 'change' | 'new' | 'delete'
 export type Role = 'owner' | 'admin' | 'member'
 export type Membership = User & { role: Role; muted: boolean }
 export type SavedRoom = {
@@ -38,6 +38,8 @@ export function roleName(value: Role) {
 
 const messages: Record<string, string> = {
   unauthorized: '登录已过期，请重新登录。',
+  invalid_credentials: '邮箱或密码不正确，请重试。',
+  invalid_password: '密码需要 8 到 128 个字符，不能全是空格。',
   invalid_email: '请检查邮箱地址。',
   invalid_name: '昵称请使用 1 到 20 个字符。',
   invalid_code: '验证码不正确或已过期，请检查后重试。',
@@ -310,34 +312,49 @@ export class AccountClient {
   }
 }
 
-export function loginCode(center: LoginServer, email: string, signal?: AbortSignal) {
+export function loginCode(
+  center: LoginServer,
+  email: string,
+  purpose: 'register' | 'reset' | 'login',
+  signal?: AbortSignal,
+) {
+  if ((typeof center !== 'string') !== (purpose === 'login')) throw new ServiceError('tls_required')
   return request<{ ok: boolean }>(
     center,
     'account/code',
-    { email, purpose: 'login', language: locale() },
+    { email, purpose, language: locale() },
     undefined,
     signal,
   )
 }
+
+type Credentials =
+  | { action: 'login'; password: string }
+  | { action: 'register'; password: string; code: string; name: string }
+  | { action: 'reset'; password: string; code: string }
+  | { action: 'ipTest'; code: string; name: string }
+
 export async function login(
   center: LoginServer,
   email: string,
-  code: string,
-  name: string,
+  credentials: Credentials,
   signal?: AbortSignal,
   remember = false,
 ) {
-  const device = native ? 'Weavora · Windows' : 'Weavora · Web'
   const chosen = typeof center === 'string' ? center : { ipTest: center.ipTest }
+  // The isolated HTTP test API must never receive a real password.
+  const test = credentials.action === 'ipTest'
+  if ((typeof chosen !== 'string') !== test) throw new ServiceError('tls_required')
   const result = await request<{ user: Account; token: string; expiresAt: number }>(
     chosen,
-    'account/login',
+    test ? 'account/login' : 'account/' + credentials.action,
     {
       email,
-      code,
-      device,
-      remember: typeof chosen === 'string' && remember,
-      ...(name.trim() && { name: name.trim() }),
+      device: native ? 'Weavora · Windows' : 'Weavora · Web',
+      remember: !test && remember,
+      ...(!test && { password: credentials.password }),
+      ...(credentials.action !== 'login' && { code: credentials.code }),
+      ...('name' in credentials && credentials.name.trim() && { name: credentials.name.trim() }),
     },
     undefined,
     signal,

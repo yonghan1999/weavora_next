@@ -30,50 +30,6 @@ header button.header-action {
   gap: 6px;
   white-space: nowrap;
 }
-.onboard form {
-  padding: 68px 0 25px;
-}
-.onboard form p {
-  margin: 7px 0 18px;
-}
-.onboard .primary.email-start {
-  margin: 0 0 20px;
-}
-.onboard .profile {
-  margin: 13px 0 6px;
-}
-.onboard .field {
-  margin: 10px 0;
-}
-.guest-start {
-  font-size: 12px;
-  color: var(--muted);
-  justify-content: center;
-}
-.guest-start::before,
-.guest-start::after {
-  display: block;
-  height: 1px;
-  background: var(--line);
-  content: '';
-  flex: 1;
-}
-.onboard .as-guest {
-  margin: 16px 0 12px;
-}
-.account-host {
-  border-top: 1px solid var(--line);
-  padding-top: 13px;
-  margin-top: 16px;
-}
-.account-host summary {
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-}
-.account-host[open] summary {
-  margin-bottom: 10px;
-}
 .remember {
   font-size: 13px;
   cursor: pointer;
@@ -109,9 +65,6 @@ main.light .code-label [role='alert'] {
   padding: 0 14px;
   color: var(--tint);
   min-width: 105px;
-}
-.account-login > .btn {
-  margin-top: 19px;
 }
 .account-header {
   margin-bottom: 15px;
@@ -467,32 +420,6 @@ main.light .code-label [role='alert'] {
   }
 }
 @media (max-height: 610px) {
-  .onboard form {
-    padding: 60px 0 15px;
-  }
-  .onboard form h1 {
-    font-size: 23px;
-  }
-  .onboard form p {
-    margin: 6px 0 12px;
-  }
-  .onboard .primary.email-start {
-    margin-bottom: 12px;
-  }
-  .onboard .profile {
-    margin: 8px 0 0;
-  }
-  .onboard .profile label > .avatar {
-    width: 52px !important;
-    height: 52px !important;
-  }
-  .onboard .btn.large,
-  .onboard input {
-    height: 40px;
-  }
-  .onboard .as-guest {
-    margin: 10px 0;
-  }
   .club-main {
     padding: 14px 17px;
   }
@@ -616,77 +543,6 @@ dialog:has(.ip-test-option) {
 dialog:has(.ip-test-option) .dialogbar {
   margin-bottom: 10px;
 }
-.account-login:has(.ip-test-option) .field {
-  margin: 10px 0;
-  gap: 5px;
-}
-.account-login:has(.ip-test-option) > .btn {
-  margin-top: 12px;
-}
-.account-login p {
-  margin-top: 0;
-}
-@media (max-height: 600px) {
-  dialog:has(.account-login) {
-    padding: 14px 22px;
-  }
-  dialog:has(.account-login) .dialogbar {
-    margin-bottom: 8px;
-  }
-  .account-login .field {
-    gap: 5px;
-    margin: 9px 0;
-  }
-  .account-login .field input {
-    height: 38px;
-  }
-  .account-login .field .btn {
-    height: 38px;
-  }
-  .account-login .btn.full {
-    margin: 12px 0 0;
-    height: 41px;
-  }
-  .account-login p {
-    margin: 5px 0;
-  }
-  .account-login .account-host {
-    margin-top: 10px;
-    padding-top: 8px;
-  }
-}
-
-fieldset.account-login {
-  padding: 0;
-  min-width: 0;
-  border: 0;
-  margin: 0;
-}
-.temp-login {
-  display: block;
-  padding: 5px 0 0 24px;
-  color: var(--muted);
-  font-size: 12px;
-  text-wrap: balance;
-}
-@media (max-height: 540px) {
-  /* Keep the server selector visible alongside the shared-PC notice. */
-  .account-login .field {
-    margin: 6px 0;
-    gap: 4px;
-  }
-  .account-login .btn.full {
-    margin-top: 9px;
-  }
-  .account-login .account-host {
-    margin-top: 8px;
-    padding-top: 6px;
-  }
-  .account-login .temp-login {
-    padding-top: 3px;
-  }
-}
-
 .club-pending {
   padding: 2px 2px 12px;
 }

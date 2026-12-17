@@ -31,6 +31,7 @@ class Accounts(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state = self.root / "database"
+        self.password = secrets.token_urlsafe(24)
 
     @contextmanager
     def server(self, *, center=True, test=False, config=None, turn=None, public="wss://api.weavora.test/ws",
@@ -80,23 +81,94 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(response.getheader("Cache-Control"), "no-store")
                 return json.load(response)
 
-    def login(self, address):
-        self.call("account/code", {"email": address, "purpose": "login"})
+    def code(self, address, purpose):
+        self.call("account/code", {"email": address, "purpose": purpose})
         inbox = self.state / "test-mail.jsonl"
         self.assertEqual(inbox.stat().st_mode & 0o777, 0o600)
         message = json.loads(inbox.read_text().splitlines()[-1])
         self.assertEqual(message["email"], address)
-        body = {"email": address, "code": message["code"], "device": "PC", "name": "游戏玩家"}
-        auth = self.call("account/login", body)
-        self.assertEqual(self.call("account/login", body, status=400)["error"], "invalid_code")
-        return auth
+        self.assertEqual(message["purpose"], purpose)
+        return message["code"]
+
+    def register(self, address):
+        return self.call("account/register", {
+            "email": address, "code": self.code(address, "register"),
+            "password": self.password, "device": "PC", "name": "游戏玩家",
+        })
+
+    def login(self, address):
+        return self.call("account/login", {"email": address, "password": self.password, "device": "PC"})
+
+    def test_password_sign_in_never_sends_mail_and_reset_revokes_other_devices(self):
+        email = "player@example.test"
+        login = {"email": email, "password": self.password}
+        new = secrets.token_urlsafe(24)
+        with self.server(test=True):
+            self.assertEqual(self.call("account/code", {"email": email, "purpose": "login"},
+                                       status=400)["error"], "invalid_request")
+            self.assertEqual(self.call("account/login", login, status=400)["error"], "invalid_credentials")
+            self.assertEqual((self.state / "test-mail.jsonl").stat().st_size, 0)
+            code = self.code(email, "register")
+            payload = dict(login, code=code, remember=True)
+            self.assertEqual(self.call("account/login", payload, status=400)["error"], "invalid_request")
+            self.assertEqual(self.call("account/reset", payload, status=400)["error"], "invalid_code")
+            self.assertEqual(self.call("account/register", dict(payload, password="short"),
+                                       status=400)["error"], "invalid_password")
+            account = self.call("account/register", payload)
+            self.assertEqual(self.call("account/register", payload, status=400)["error"], "invalid_code")
+        with self.server(test=True):
+            inbox = self.state / "test-mail.jsonl"
+            before = inbox.read_bytes()
+            self.assertEqual(self.call("account/login", dict(login, password=new),
+                                       status=400)["error"], "invalid_credentials")
+            other = self.login(email)
+            self.assertEqual(other["user"], account["user"])
+            self.assertTrue(before == inbox.read_bytes())
+            duplicate = dict(login, code=self.code(email, "register"), password=new)
+            self.assertEqual(self.call("account/register", duplicate, status=400)["error"], "email_taken")
+            reset = dict(duplicate, code=self.code(email, "reset"))
+            after = self.call("account/reset", reset)
+            self.assertEqual(after["user"], account["user"])
+            for session in (account, other):
+                self.call("account/me", token=session["token"], status=401)
+            self.assertEqual(self.call("account/reset", reset, status=400)["error"], "invalid_code")
+            self.assertEqual(self.call("account/login", login, status=400)["error"], "invalid_credentials")
+        data = (self.state / "accounts-test.sqlite3").read_bytes()
+        self.assertTrue(all(value.encode() not in data for value in (self.password, new)))
+        # A production-shaped center with SMTP offline can still sign in existing users.
+        (self.state / "accounts-test.sqlite3").rename(self.state / "accounts.sqlite3")
+        with self.server():
+            self.call("account/code", {"email": email, "purpose": "reset"}, headers=PROXY, status=503)
+            returned = self.call("account/login", dict(login, password=new), headers=PROXY)
+            self.assertEqual(returned["user"], account["user"])
+            current = self.call("account/me", token=after["token"], headers=PROXY)
+            self.assertEqual(current["user"], returned["user"])
+
+    def test_existing_account_without_password_keeps_identity_and_rooms_on_first_reset(self):
+        email = "original@example.test"
+        with self.server(test=True):
+            account = self.register(email)
+            room = self.call("rooms/create", {"name": "原有房间"}, account["token"])["room"]
+        # Simulate an earlier account database that only used email codes.
+        with closing(sqlite3.connect(self.state / "accounts-test.sqlite3")) as conn, conn:
+            conn.execute("DROP TABLE passwords")
+        with self.server(test=True):
+            login = {"email": email, "password": self.password}
+            self.assertEqual(self.call("account/login", login, status=400)["error"], "invalid_credentials")
+            self.assertEqual(self.call("account/register", dict(login, code=self.code(email, "register")),
+                                       status=400)["error"], "email_taken")
+            reset = self.call("account/reset", dict(login, code=self.code(email, "reset")))
+            self.assertEqual(reset["user"], account["user"])
+            self.assertEqual(self.call("rooms/list", token=reset["token"])["rooms"][0]["id"], room["id"])
+            self.call("account/me", token=account["token"], status=401)
+            self.assertEqual(self.login(email)["user"], account["user"])
 
     def test_restart_keeps_rooms_and_sessions_but_drops_active_leases(self):
         with self.server(test=True):
             self.call("account/code", headers={"Origin": "http://127.0.0.1:5173"}, method="OPTIONS", status=204)
             self.call("account/code", headers=PROXY, status=403)
-            owner = self.login("owner@example.test")
-            guest = self.login("guest@example.test")
+            owner = self.register("owner@example.test")
+            guest = self.register("guest@example.test")
             token = owner["token"]
             self.call("account/profile", {"name": "游戏队长"}, token)
             room = self.call("rooms/create", {"name": "临时测试"}, token)["room"]
@@ -126,11 +198,11 @@ class Accounts(unittest.TestCase):
 
     def test_application_persists_and_withdrawal_cannot_race_an_approval(self):
         with self.server(test=True):
-            owner = self.login("owner@example.test")["token"]
-            applicant = self.login("player@example.test")
+            owner = self.register("owner@example.test")["token"]
+            applicant = self.register("player@example.test")
             player = applicant["token"]
             target = applicant["user"]["id"]
-            outsider = self.login("outsider@example.test")["token"]
+            outsider = self.register("outsider@example.test")["token"]
             room = self.call("rooms/create", {"name": "申请测试"}, owner)["room"]
             base = {"roomId": room["id"]}
             invite = self.call("rooms/invite", base, owner)
@@ -177,8 +249,8 @@ class Accounts(unittest.TestCase):
 
     def test_host_logout_invalidates_the_entry_immediately_without_disbanding(self):
         with self.server(test=True):
-            owner = self.login("owner@example.test")
-            guest = self.login("guest@example.test")
+            owner = self.register("owner@example.test")
+            guest = self.register("guest@example.test")
             token = owner["token"]
             room = self.call("rooms/create", {"name": "会话测试"}, token)["room"]
             body = {"roomId": room["id"]}
@@ -202,13 +274,13 @@ class Accounts(unittest.TestCase):
         url = "turn:relay.example.org:3478?transport=udp"
         secret = secrets.token_hex(32)
         with self.server(test=True, turn=(url, secret)):
-            owner = self.login("owner@example.test")
+            owner = self.register("owner@example.test")
             token = owner["token"]
             room = self.call("rooms/create", {"name": "测试中转"}, token)["room"]
             claim = self.call("rooms/claim", {"roomId": room["id"]}, token)
             body = {"roomId": room["id"], "epoch": claim["epoch"]}
             self.call("account/turn", body, status=401)
-            self.call("account/turn", body, self.login("guest@example.test")["token"], status=403)
+            self.call("account/turn", body, self.register("guest@example.test")["token"], status=403)
             result = self.call("account/turn", body, token)
             server = result["iceServers"][0]
             self.assertEqual(server["urls"], [url])
@@ -227,10 +299,10 @@ class Accounts(unittest.TestCase):
             self.call("account/me", headers={**PROXY, "Origin": "https://web.example.org"},
                       method="OPTIONS", status=204)
             self.call("account/me", headers=PROXY, status=401)
-            self.call("account/code", {"email": "example@weavora.test", "purpose": "login"},
+            self.call("account/code", {"email": "example@weavora.test", "purpose": "register"},
                       headers=PROXY, status=503)
-            self.call("account/login", {"email": "example@weavora.test", "code": "000000"},
-                      headers=PROXY, status=400)
+            self.assertEqual(self.call("account/login", {"email": "example@weavora.test", "code": "000000"},
+                                       headers=PROXY, status=400)["error"], "invalid_request")
             self.assertEqual((self.state / "accounts.sqlite3").stat().st_mode & 0o777, 0o600)
             self.assertFalse((self.state / "test-mail.jsonl").exists())
 
@@ -260,8 +332,11 @@ class Accounts(unittest.TestCase):
             # write to the private loopback mailbox, or bypass verification.
             self.call("ip-test/account/code", {"email": "test@example.test", "purpose": "login"},
                       headers=TEST_PROXY, status=503)
-            self.call("ip-test/account/login", {"email": "test@example.test", "code": "000000"},
-                      headers=TEST_PROXY, status=400)
+            body = {"email": "test@example.test", "code": "000000"}
+            self.assertEqual(self.call("ip-test/account/login", body, headers=TEST_PROXY,
+                                       status=400)["error"], "invalid_code")
+            self.assertEqual(self.call("ip-test/account/login", dict(body, password=self.password),
+                                       headers=TEST_PROXY, status=400)["error"], "invalid_request")
             self.assertFalse((self.state / "test-mail.jsonl").exists())
         for authority in ("8.8.8.8", "[2606:4700:4700::1111]:18080"):
             endpoint = f"ws://{authority}/ws"
@@ -290,9 +365,9 @@ class Accounts(unittest.TestCase):
         # Get real ephemeral users and session rows from the binary's isolated
         # loopback fixture. The release binary never trusts a mock SMTP CA.
         with self.server(test=True):
-            host = self.login("owner@example.test")
-            guest = self.login("player@example.test")
-            secure = self.login("secure@example.test")
+            host = self.register("owner@example.test")
+            guest = self.register("player@example.test")
+            secure = self.register("secure@example.test")
 
         def seed(database, *users):
             with closing(sqlite3.connect(self.state / database)) as conn, conn:
@@ -387,7 +462,7 @@ WEAVORA_SMTP_FROM=sender@example.test
 """
             with self.server(config=config):
                 task = workers.submit(self.call, "account/code",
-                                      {"email": "recipient@example.test", "purpose": "login"},
+                                      {"email": "recipient@example.test", "purpose": "register"},
                                       status=503, headers=PROXY)
                 conn, _ = smtp.accept()
                 with conn, conn.makefile("rb") as wire:
@@ -416,7 +491,7 @@ WEAVORA_SMTP_FROM=sender@example.test
 """
             with self.server(config=config) as process:
                 tasks = [workers.submit(self.call, "account/code",
-                                        {"email": f"peer{i}@example.test", "purpose": "login"},
+                                        {"email": f"peer{i}@example.test", "purpose": "register"},
                                         status=503, headers=PROXY) for i in range(12)]
                 # A single provider outage must not fill the API workers or
                 # cause all but the first four players to be rate-limited.
@@ -428,7 +503,7 @@ WEAVORA_SMTP_FROM=sender@example.test
                             conn.sendall(b"421 peer@example.test diagnostic-secret\r\n")
                 for task in tasks:
                     self.assertEqual(task.result(), {"error": "mail_unavailable"})
-                self.call("account/code", {"email": "peer0@example.test", "purpose": "login"},
+                self.call("account/code", {"email": "peer0@example.test", "purpose": "register"},
                           headers=PROXY, status=429)
                 process.terminate()
                 process.wait(timeout=3)
@@ -439,7 +514,8 @@ WEAVORA_SMTP_FROM=sender@example.test
 
     def test_ordinary_node_has_no_database_or_account_routes(self):
         with self.server(center=False):
-            for path in ("account/code", "rooms/list", "social/list"):
+            for path in ("account/code", "account/register", "account/login", "account/reset",
+                         "rooms/list", "social/list"):
                 self.call(path, headers=PROXY, status=404)
                 self.call("ip-test/" + path, headers=TEST_PROXY, status=404)
             self.assertFalse(self.state.exists())

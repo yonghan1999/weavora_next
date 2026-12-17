@@ -1,26 +1,33 @@
 import { expect, type Page } from '@playwright/test'
+import { testPassword } from './clubServer'
 import { testTurnUrl } from './turnConfig'
 
 type Fixture = { attach(page: Page): Promise<void>; code(email: string): Promise<string> }
 export const realTurn = !!(process.env.WEAVORA_TEST_TURN_SECRET && process.env.WEAVORA_TEST_TURN_PORT)
 const center = 'wss://join.example.org/ws'
 
-// Exercise the same account, lease and RTC objects as the application. Login
+// Exercise the same account, lease and RTC objects as the application. Registration
 // mail, signaling, and any optional coturn instance all stay on loopback.
-export async function player(club: Fixture, page: Page, name: string) {
+export async function player(
+  club: Fixture,
+  page: Page,
+  name: string,
+  action: 'register' | 'login' = 'register',
+) {
   const email = name.toLowerCase() + '@example.test'
   await club.attach(page)
   await page.goto('/mark.svg')
-  await page.evaluate(
-    async ({ email, center }) => {
-      const accountUrl = '/src/account.ts'
-      const { loginCode }: typeof import('../src/account') = await import(accountUrl)
-      await loginCode(center, email)
-    },
-    { email, center },
-  )
+  if (action === 'register')
+    await page.evaluate(
+      async ({ email, center }) => {
+        const accountUrl = '/src/account.ts'
+        const { loginCode }: typeof import('../src/account') = await import(accountUrl)
+        await loginCode(center, email, 'register')
+      },
+      { email, center },
+    )
   return page.evaluateHandle(
-    async ({ email, code, name, center, turnUrl }) => {
+    async ({ email, code, name, center, turnUrl, password }) => {
       const accountUrl = '/src/account.ts'
       const { login }: typeof import('../src/account') = await import(accountUrl)
       const roomLeaseUrl = '/src/roomLease.ts'
@@ -29,7 +36,11 @@ export async function player(club: Fixture, page: Page, name: string) {
       const { Room }: typeof import('../src/rtc') = await import(rtcUrl)
       const rtcTransportUrl = '/src/rtcTransport.ts'
       const { withoutCandidates }: typeof import('../src/rtcTransport') = await import(rtcTransportUrl)
-      const client = await login(center, email, code, name)
+      const client = await login(
+        center,
+        email,
+        code ? { action: 'register', code, name, password } : { action: 'login', password },
+      )
       const ctx = new AudioContext()
       const destination = ctx.createMediaStreamDestination()
       const track = destination.stream.getAudioTracks()[0]
@@ -145,7 +156,8 @@ export async function player(club: Fixture, page: Page, name: string) {
       email,
       name,
       center,
-      code: await club.code(email),
+      password: testPassword,
+      code: action === 'register' ? await club.code(email) : undefined,
       turnUrl: realTurn ? testTurnUrl(Number(process.env.WEAVORA_TEST_TURN_PORT)) : '',
     },
   )

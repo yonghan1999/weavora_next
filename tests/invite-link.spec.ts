@@ -143,8 +143,9 @@ test('desktop cold activation waits for onboarding, coalesces duplicates and con
     ws.onMessage((text) => requests.push(String(text)))
   })
   const activate = await desktop(page, invitation)
-  await expect(page.getByText('欢迎来到织界')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
   await expect(page.locator('dialog')).toHaveCount(0)
+  await button(page, '匿名登录').click()
   await page.getByPlaceholder('输入你的昵称').fill('邀请体验')
   await button(page, '进入大厅').click()
   await expect(page.locator('.invite-origin b')).toHaveText('signal.example.org:8675')
@@ -169,6 +170,37 @@ test('desktop cold activation waits for onboarding, coalesces duplicates and con
   const stored = await page.evaluate(() => localStorage.getItem('weavora')!)
   expect(JSON.parse(stored).server).toBe('wss://own.example.org/ws')
   expect(stored).not.toContain(code)
+})
+
+test('a native saved-room invite cannot replace or submit an unfinished sign-in', async ({ page }) => {
+  const saved = 'https://other.example.org/#room=' + 'a'.repeat(32)
+  const requests: string[] = []
+  await page.route(/\/v1\//, (route) => {
+    requests.push(new URL(route.request().url()).pathname)
+    return route.abort()
+  })
+  const activate = await desktop(page)
+  const email = page.getByLabel('邮箱', { exact: true })
+  const password = page.getByLabel('密码', { exact: true })
+  await email.fill('player@example.test')
+  await password.fill('unsent-draft')
+  await activate(saved)
+  await expect(page.getByRole('status')).toContainText('请先完成当前操作，再打开邀请链接')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(email).toHaveValue('player@example.test')
+  await expect(password).toHaveValue('unsent-draft')
+  await expect(password).toBeFocused()
+  expect(requests).toEqual([])
+
+  // Clearing the draft does not open the earlier invite without another activation.
+  await password.clear()
+  await email.clear()
+  await expect(button(page, '登录')).toBeVisible()
+  await activate(saved)
+  await expect(page.getByRole('dialog', { name: '确认邀请来源' })).toContainText('other.example.org')
+  await button(page, '取消').click()
+  await expect(password).toHaveValue('')
+  expect(requests).toEqual([])
 })
 
 test('a running host stays in the current room and can revoke a single shared link', async ({ page }) => {
@@ -200,6 +232,7 @@ test('incomplete invitations and invalid HTTPS links cannot initiate a connectio
   const hosts: string[] = []
   page.on('websocket', (ws) => hosts.push(ws.url()))
   await page.goto('/')
+  await button(page, '匿名登录').click()
   await page.getByPlaceholder('输入你的昵称').fill('测试')
   await button(page, '进入大厅').click()
   await button(page, '加入房间').click()

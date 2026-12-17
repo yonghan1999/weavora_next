@@ -1,6 +1,7 @@
 use super::*;
 const NOW: i64 = 1_800_000_000_000;
 const MAIL: &str = "example@weavora.test";
+const PASSWORD: &str = " 朋友🎮一起组队 ";
 
 fn request(state: &mut State, action: &str, token: &str, body: Value, at: i64) -> Api<Value> {
     match state.dispatch(
@@ -33,16 +34,207 @@ fn issue(state: &mut State, purpose: &str, token: &str, address: &str, at: i64) 
     .unwrap()
 }
 
-fn signin(state: &mut State, at: i64) -> Value {
-    let code = issue(state, "login", "", MAIL, at);
-    request(
-        state,
-        "login",
-        "",
-        json!({"email":MAIL,"code":code,"name":"玩家","device":"Desktop","remember":true}),
-        at,
+fn signin(state: &mut State, action: &str, at: i64, remember: Option<bool>) -> Value {
+    let mut body = json!({"email":MAIL,"password":PASSWORD,"device":"Desktop"});
+    if action == "register" {
+        body["code"] = issue(state, action, "", MAIL, at);
+        body["name"] = json!("玩家");
+    }
+    if let Some(value) = remember {
+        body["remember"] = json!(value);
+    }
+    request(state, action, "", body, at).unwrap()
+}
+
+#[test]
+fn registration_and_recovery_require_one_code_for_the_correct_purpose() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    let old = json!({"email":MAIL,"purpose":"login"});
+    assert_eq!(request(&mut state, "code", "", old, NOW), Err(BAD));
+    let reset = issue(&mut state, "reset", "", MAIL, NOW);
+    let mut body = json!({"email":MAIL,"password":PASSWORD,"code":reset});
+    assert_eq!(
+        request(&mut state, "register", "", body.clone(), NOW),
+        Err(WRONG)
+    );
+    assert_eq!(
+        request(&mut state, "reset", "", body.clone(), NOW),
+        Err("not_found")
+    );
+
+    let at = NOW + MINUTE;
+    let stale = issue(&mut state, "reset", "", MAIL, at);
+    body["code"] = issue(&mut state, "register", "", MAIL, at);
+    assert_eq!(request(&mut state, "login", "", body.clone(), at), Err(BAD));
+    let first = request(&mut state, "register", "", body.clone(), at).unwrap();
+    assert_eq!(
+        request(&mut state, "register", "", body.clone(), at),
+        Err(WRONG)
+    );
+    body["code"] = stale;
+    assert_eq!(
+        request(&mut state, "reset", "", body.clone(), at),
+        Err(WRONG)
+    );
+
+    let later = at + MINUTE;
+    body["code"] = issue(&mut state, "register", "", MAIL, later);
+    body["password"] = json!("different password");
+    assert_eq!(
+        request(&mut state, "reset", "", body.clone(), later),
+        Err(WRONG)
+    );
+    assert_eq!(
+        request(&mut state, "register", "", body, later),
+        Err("email_taken")
+    );
+    let second = signin(&mut state, "login", later, Some(true));
+    assert_eq!(first["user"], second["user"]);
+}
+
+#[test]
+fn password_reset_replaces_credentials_and_revokes_all_other_sessions() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    let one = signin(&mut state, "register", NOW, Some(true));
+    let two = signin(&mut state, "login", NOW, Some(false));
+    // Let a successful verification of the old password race with the reset.
+    let old = json!({"email":MAIL,"password":PASSWORD});
+    let Work::Password(attempt) = state
+        .begin(
+            "/v1/account/login",
+            "",
+            &old,
+            "127.0.0.1".parse().unwrap(),
+            NOW,
+        )
+        .unwrap()
+    else {
+        panic!("password login must run outside the account lock")
+    };
+    let in_flight = attempt.compute().unwrap();
+
+    let code = issue(&mut state, "reset", "", MAIL, NOW);
+    let password = "🔐".repeat(128);
+    let body = json!({"email":MAIL,"code":code,"password":password,"remember":true});
+    let reset = request(&mut state, "reset", "", body.clone(), NOW).unwrap();
+    assert_eq!(reset["user"], one["user"]);
+    assert_eq!(reset["expiresAt"], NOW + SESSION);
+    assert_eq!(request(&mut state, "reset", "", body, NOW), Err(WRONG));
+    for old in [one, two] {
+        let token = old["token"].as_str().unwrap();
+        assert_eq!(request(&mut state, "me", token, json!({}), NOW), Err(AUTH));
+    }
+    let current = reset["token"].as_str().unwrap();
+    assert!(request(&mut state, "me", current, json!({}), NOW).is_ok());
+    assert_eq!(
+        in_flight.finish(&mut state, NOW).err(),
+        Some("invalid_credentials")
+    );
+    assert_eq!(
+        request(&mut state, "login", "", old, NOW),
+        Err("invalid_credentials")
+    );
+    let new = json!({"email":MAIL,"password":password});
+    let login = request(&mut state, "login", "", new, NOW).unwrap();
+    assert_eq!(login["user"], reset["user"]);
+}
+
+#[test]
+fn legacy_accounts_can_set_a_password_without_changing_identity() {
+    let conn = Connection::open_in_memory().unwrap();
+    let uid = id().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE users(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
+        created_at INTEGER NOT NULL);",
     )
-    .unwrap()
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users VALUES(?, '玩家', ?, ?)",
+        params![uid, MAIL, NOW],
+    )
+    .unwrap();
+    let mut state = State::new(conn).unwrap();
+    let body = json!({"email":MAIL,"password":PASSWORD});
+    assert_eq!(
+        request(&mut state, "login", "", body.clone(), NOW),
+        Err("invalid_credentials")
+    );
+    let code = issue(&mut state, "reset", "", MAIL, NOW);
+    let setup = json!({"email":MAIL,"password":PASSWORD,"code":code});
+    let reset = request(&mut state, "reset", "", setup, NOW).unwrap();
+    assert_eq!(reset["user"], json!({"id":uid,"name":"玩家","email":MAIL}));
+    let second = request(&mut state, "login", "", body, NOW).unwrap();
+    assert_eq!(second["user"], reset["user"]);
+}
+
+#[test]
+fn passwords_keep_whitespace_and_use_unique_argon2id_salts() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    let mut salts = HashSet::new();
+    for email in [MAIL, "second@weavora.test"] {
+        let code = issue(&mut state, "register", "", email, NOW);
+        let mut body = json!({"email":email,"code":code});
+        for invalid in ["        ".into(), "🎮".repeat(7), "x".repeat(129)] {
+            body["password"] = json!(invalid);
+            assert_eq!(
+                request(&mut state, "register", "", body.clone(), NOW),
+                Err("invalid_password")
+            );
+        }
+        body["password"] = json!(PASSWORD);
+        let auth = request(&mut state, "register", "", body, NOW).unwrap();
+        let hash: String = state
+            .conn
+            .query_row(
+                "SELECT hash FROM passwords WHERE user_id=?",
+                [auth["user"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let parsed = argon2::PasswordHash::new(&hash).unwrap();
+        assert_eq!(parsed.algorithm.as_str(), "argon2id");
+        assert!(salts.insert(parsed.salt.unwrap().to_string()));
+        let response = auth.to_string();
+        assert!(!response.contains(PASSWORD) && !response.contains(&hash));
+    }
+    let modified = json!({"email":MAIL,"password":PASSWORD.trim_start()});
+    assert_eq!(
+        request(&mut state, "login", "", modified, NOW),
+        Err("invalid_credentials")
+    );
+}
+
+#[test]
+fn failed_password_attempts_are_limited_by_normalized_email_across_ips() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    signin(&mut state, "register", NOW, None);
+    let attempts = |state: &mut State, n, at| {
+        let email = if n % 2 == 0 {
+            MAIL.to_ascii_uppercase()
+        } else {
+            MAIL.to_owned()
+        };
+        state
+            .dispatch(
+                "/v1/account/login",
+                "",
+                &json!({"email":email,"password":"not correct"}),
+                format!("192.0.2.{n}").parse().unwrap(),
+                at,
+            )
+            .err()
+    };
+    for n in 1..=8 {
+        assert_eq!(attempts(&mut state, n, NOW), Some("invalid_credentials"));
+    }
+    assert_eq!(attempts(&mut state, 9, NOW + MINUTE - 1), Some("busy"));
+    let unknown = json!({"email":"unknown@weavora.test","password":PASSWORD});
+    assert_eq!(
+        request(&mut state, "login", "", unknown, NOW + MINUTE - 1),
+        Err("invalid_credentials")
+    );
+    signin(&mut state, "login", NOW + MINUTE, None);
 }
 
 #[test]
@@ -51,11 +243,11 @@ fn challenges_expire_limit_guesses_and_require_successful_delivery() {
     let ip = "127.0.0.1".parse().unwrap();
     let pending = state
         .codes
-        .issue(ip, MAIL.into(), "login", String::new(), NOW)
+        .issue(ip, MAIL.into(), "register", String::new(), NOW)
         .unwrap();
-    let submit = json!({"email":MAIL,"code":pending.code});
+    let submit = json!({"email":MAIL,"password":PASSWORD,"code":pending.code});
     assert_eq!(
-        request(&mut state, "login", "", submit.clone(), NOW),
+        request(&mut state, "register", "", submit.clone(), NOW),
         Err(WRONG)
     );
     assert_eq!(
@@ -63,14 +255,14 @@ fn challenges_expire_limit_guesses_and_require_successful_delivery() {
             &mut state,
             "code",
             "",
-            json!({"purpose":"login","email":MAIL}),
+            json!({"purpose":"register","email":MAIL}),
             NOW
         ),
         Err("busy")
     );
     state
         .codes
-        .delivered(MAIL.into(), "login".into(), digest(&pending.code))
+        .delivered(MAIL.into(), "register".into(), digest(&pending.code))
         .unwrap();
     let bad = if pending.code == "123456" {
         "789012"
@@ -81,22 +273,22 @@ fn challenges_expire_limit_guesses_and_require_successful_delivery() {
         assert_eq!(
             request(
                 &mut state,
-                "login",
+                "register",
                 "",
-                json!({"email":MAIL,"code":bad}),
+                json!({"email":MAIL,"password":PASSWORD,"code":bad}),
                 NOW
             ),
             Err(WRONG)
         );
     }
-    assert_eq!(request(&mut state, "login", "", submit, NOW), Err(WRONG));
-    let code = issue(&mut state, "login", "", MAIL, NOW + MINUTE);
+    assert_eq!(request(&mut state, "register", "", submit, NOW), Err(WRONG));
+    let code = issue(&mut state, "register", "", MAIL, NOW + MINUTE);
     assert_eq!(
         request(
             &mut state,
-            "login",
+            "register",
             "",
-            json!({"email":MAIL,"code":code}),
+            json!({"email":MAIL,"password":PASSWORD,"code":code}),
             NOW + 6 * MINUTE
         ),
         Err(WRONG)
@@ -111,9 +303,9 @@ fn challenges_expire_limit_guesses_and_require_successful_delivery() {
 }
 
 #[test]
-fn a_code_is_single_use_and_a_session_can_only_revoke_a_device_it_owns() {
+fn a_session_can_only_revoke_a_device_it_owns() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    let first = signin(&mut state, NOW);
+    let first = signin(&mut state, "register", NOW, Some(true));
     let one = first["token"].as_str().unwrap();
     assert_eq!(first["user"]["email"], MAIL);
     assert_eq!(one.len(), 64);
@@ -123,11 +315,9 @@ fn a_code_is_single_use_and_a_session_can_only_revoke_a_device_it_owns() {
         .unwrap();
     assert_eq!(hash, digest(one));
     let now = NOW + MINUTE;
-    let code = issue(&mut state, "login", "", &MAIL.to_ascii_uppercase(), now);
-    let body = json!({"email":MAIL,"code":code,"name":"other"});
-    let second = request(&mut state, "login", "", body.clone(), now).unwrap();
+    let body = json!({"email":MAIL.to_ascii_uppercase(),"password":PASSWORD});
+    let second = request(&mut state, "login", "", body, now).unwrap();
     let two = second["token"].as_str().unwrap();
-    assert_eq!(request(&mut state, "login", "", body, now), Err(WRONG));
     assert_eq!(first["user"], second["user"]);
     let sessions = request(&mut state, "sessions", one, json!({}), now).unwrap();
     let devices = sessions["sessions"].as_array().unwrap();
@@ -135,12 +325,12 @@ fn a_code_is_single_use_and_a_session_can_only_revoke_a_device_it_owns() {
     assert_eq!(devices[0]["current"], false);
     let revoke = json!({"id":devices[0]["id"]});
     let other = "other@weavora.test";
-    let code = issue(&mut state, "login", "", other, now);
+    let code = issue(&mut state, "register", "", other, now);
     let third = request(
         &mut state,
-        "login",
+        "register",
         "",
-        json!({"email":other,"code":code}),
+        json!({"email":other,"code":code,"password":PASSWORD}),
         now,
     )
     .unwrap();
@@ -165,15 +355,15 @@ fn a_code_is_single_use_and_a_session_can_only_revoke_a_device_it_owns() {
 #[test]
 fn changing_email_requires_both_codes_bound_to_the_same_session() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    let first = signin(&mut state, NOW);
-    let second = signin(&mut state, NOW + MINUTE);
+    let first = signin(&mut state, "register", NOW, Some(true));
+    let second = signin(&mut state, "login", NOW + MINUTE, Some(true));
     let (one, two) = (
         first["token"].as_str().unwrap(),
         second["token"].as_str().unwrap(),
     );
     let now = NOW + 2 * MINUTE;
     let new = "next@weavora.test";
-    let stale = issue(&mut state, "login", "", new, now);
+    let stale = issue(&mut state, "reset", "", new, now);
     let old_code = issue(&mut state, "change", one, MAIL, now);
     let new_code = issue(&mut state, "new", one, new, now);
     let change = json!({"email":new,"oldCode":old_code,"newCode":new_code});
@@ -188,18 +378,26 @@ fn changing_email_requires_both_codes_bound_to_the_same_session() {
     assert_eq!(
         request(
             &mut state,
-            "login",
+            "reset",
             "",
-            json!({"email":new,"code":stale}),
+            json!({"email":new,"code":stale,"password":PASSWORD}),
             now
         ),
         Err(WRONG)
     );
     assert_eq!(request(&mut state, "me", two, json!({}), now), Err(AUTH));
+    let old = json!({"email":MAIL,"password":PASSWORD});
+    assert_eq!(
+        request(&mut state, "login", "", old, now),
+        Err("invalid_credentials")
+    );
+    let moved = json!({"email":new,"password":PASSWORD});
+    let signed_in = request(&mut state, "login", "", moved, now).unwrap();
+    assert_eq!(signed_in["user"]["id"], first["user"]["id"]);
     let delete = issue(&mut state, "delete", one, new, now);
     request(&mut state, "delete", one, json!({"code":delete}), now).unwrap();
     assert_eq!(request(&mut state, "me", one, json!({}), now), Err(AUTH));
-    for table in ["users", "sessions"] {
+    for table in ["users", "sessions", "passwords"] {
         assert_eq!(
             state
                 .conn
@@ -258,7 +456,12 @@ fn repeated_signin_keeps_one_account_and_the_last_sixteen_devices() {
     let devices: Vec<_> = (0..20)
         .map(|index| {
             let at = NOW + index * 16 * MINUTE;
-            let login = signin(&mut state, at);
+            let login = signin(
+                &mut state,
+                if index == 0 { "register" } else { "login" },
+                at,
+                Some(true),
+            );
             assert_eq!(login["expiresAt"], at + 30 * 24 * 60 * MINUTE);
             login
         })
@@ -288,7 +491,7 @@ fn repeated_signin_keeps_one_account_and_the_last_sixteen_devices() {
 #[test]
 fn consuming_or_forgetting_a_code_does_not_reset_its_resend_limit() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    signin(&mut state, NOW);
+    signin(&mut state, "register", NOW, Some(true));
     for at in [NOW, NOW + MINUTE - 1] {
         state.codes.forget(MAIL);
         assert_eq!(
@@ -296,31 +499,22 @@ fn consuming_or_forgetting_a_code_does_not_reset_its_resend_limit() {
                 &mut state,
                 "code",
                 "",
-                json!({"purpose":"login","email":MAIL}),
+                json!({"purpose":"register","email":MAIL}),
                 at
             ),
             Err("busy")
         );
     }
-    issue(&mut state, "login", "", MAIL, NOW + MINUTE);
-}
-
-fn temporary(state: &mut State, at: i64, remember: Option<Value>) -> Value {
-    let code = issue(state, "login", "", MAIL, at);
-    let mut body = json!({"email":MAIL,"code":code});
-    if let Some(value) = remember {
-        body["remember"] = value;
-    }
-    request(state, "login", "", body, at).unwrap()
+    issue(&mut state, "register", "", MAIL, NOW + MINUTE);
 }
 
 #[test]
 fn temporary_sessions_need_recent_activity_and_have_an_absolute_deadline() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    let guest = temporary(&mut state, NOW, None);
+    let guest = signin(&mut state, "register", NOW, None);
     let one = guest["token"].as_str().unwrap();
     assert_eq!(guest["expiresAt"], NOW + 24 * 60 * MINUTE);
-    let other = temporary(&mut state, NOW + MINUTE, Some(json!(false)));
+    let other = signin(&mut state, "login", NOW + MINUTE, Some(false));
     let two = other["token"].as_str().unwrap();
     assert_eq!(other["expiresAt"], NOW + MINUTE + TEMPORARY);
     for minute in (20..=1440).step_by(20) {
@@ -341,7 +535,7 @@ fn temporary_sessions_need_recent_activity_and_have_an_absolute_deadline() {
 #[test]
 fn polling_keeps_idle_time_in_memory_and_checkpoints_every_two_minutes() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    let guest = temporary(&mut state, NOW, Some(json!(false)));
+    let guest = signin(&mut state, "register", NOW, Some(false));
     let token = guest["token"].as_str().unwrap();
     let deadline = |state: &State| {
         state
@@ -371,7 +565,7 @@ fn checkpointed_device_survives_a_short_restart_but_an_idle_one_stays_expired() 
     let path = std::env::temp_dir().join(format!("weavora-session-{}", id().unwrap()));
     let open = || State::new(Connection::open(&path).unwrap()).unwrap();
     let mut state = open();
-    let guest = temporary(&mut state, NOW, None);
+    let guest = signin(&mut state, "register", NOW, None);
     let token = guest["token"].as_str().unwrap();
     let at = NOW + 20 * MINUTE;
     request(&mut state, "me", token, json!({}), at).unwrap();
@@ -391,26 +585,26 @@ fn checkpointed_device_survives_a_short_restart_but_an_idle_one_stays_expired() 
 #[test]
 fn a_failed_resend_preserves_the_delivered_code_and_allows_a_bounded_retry() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
-    let old = issue(&mut state, "login", "", MAIL, NOW);
+    let old = issue(&mut state, "register", "", MAIL, NOW);
     let ip = "127.0.0.1".parse().unwrap();
     let later = NOW + MINUTE;
     let send = |state: &mut State, at| {
         state
             .codes
-            .issue(ip, MAIL.into(), "login", String::new(), at)
+            .issue(ip, MAIL.into(), "register", String::new(), at)
     };
     let bad = send(&mut state, later).unwrap();
     state
         .codes
-        .failed(MAIL.into(), "login".into(), digest(&bad.code));
+        .failed(MAIL.into(), "register".into(), digest(&bad.code));
     assert!(matches!(send(&mut state, later + 14_999), Err("busy")));
     let queued = send(&mut state, later + 15_000).unwrap();
     assert!(
         request(
             &mut state,
-            "login",
+            "register",
             "",
-            json!({"email":MAIL,"code":old}),
+            json!({"email":MAIL,"password":PASSWORD,"code":old}),
             later + 15_001
         )
         .is_ok()
@@ -418,7 +612,7 @@ fn a_failed_resend_preserves_the_delivered_code_and_allows_a_bounded_retry() {
     assert_eq!(
         state
             .codes
-            .delivered(MAIL.into(), "login".into(), digest(&queued.code)),
+            .delivered(MAIL.into(), "register".into(), digest(&queued.code)),
         Err(WRONG)
     );
 }
@@ -430,7 +624,7 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
     for n in 0..12 {
         issue(
             &mut state,
-            "login",
+            "register",
             "",
             &format!("player{n}@weavora.test"),
             NOW,
@@ -438,12 +632,12 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
     }
     for n in 0..12 {
         let email = format!("player{n}@weavora.test");
-        let code = issue(&mut state, "login", "", &email, NOW + MINUTE);
+        let code = issue(&mut state, "register", "", &email, NOW + MINUTE);
         let login = request(
             &mut state,
-            "login",
+            "register",
             "",
-            json!({"email":email,"code":code}),
+            json!({"email":email,"password":PASSWORD,"code":code}),
             NOW + MINUTE,
         )
         .unwrap();
@@ -453,7 +647,7 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
     for n in 12..15 {
         issue(
             &mut state,
-            "login",
+            "register",
             "",
             &format!("player{n}@weavora.test"),
             at,
@@ -464,7 +658,7 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
             &mut state,
             "code",
             "",
-            json!({"email":"outside@weavora.test","purpose":"login"}),
+            json!({"email":"outside@weavora.test","purpose":"register"}),
             at
         ),
         Err("busy")
@@ -504,19 +698,35 @@ fn ip_test_isolates_login_codes_and_tokens_and_drops_sessions_on_restart() {
     let trial = State::open(&path, true).unwrap();
     let test_user = {
         let mut trial = trial.lock().unwrap();
-        let production_code = issue(&mut regular, "login", "", MAIL, NOW);
+        let production_code = issue(&mut regular, "register", "", MAIL, NOW);
         let submit = json!({"email": MAIL,"code": production_code,"remember": true});
         assert_eq!(
             request(&mut trial, "login", "", submit.clone(), NOW),
             Err(WRONG)
         );
-        let live = request(&mut regular, "login", "", submit, NOW).unwrap();
+        let body =
+            json!({"email": MAIL,"code":production_code,"remember":true,"password":PASSWORD});
+        let live = request(&mut regular, "register", "", body.clone(), NOW).unwrap();
+        assert_eq!(request(&mut trial, "register", "", body, NOW), Err(BAD));
+        assert_eq!(
+            request(
+                &mut trial,
+                "code",
+                "",
+                json!({"email":MAIL, "purpose":"reset"}),
+                NOW
+            ),
+            Err(BAD)
+        );
         let code = issue(&mut trial, "login", "", MAIL, NOW);
         let submit = json!({"email": MAIL,"code": code,"remember": true});
         assert_eq!(
             request(&mut regular, "login", "", submit.clone(), NOW),
-            Err(WRONG)
+            Err(BAD)
         );
+        let mut insecure = submit.clone();
+        insecure["password"] = json!(PASSWORD);
+        assert_eq!(request(&mut trial, "login", "", insecure, NOW), Err(BAD));
         let test_user = request(&mut trial, "login", "", submit, NOW).unwrap();
         assert_ne!(live["user"]["id"], test_user["user"]["id"]);
         assert_eq!(live["expiresAt"], NOW + SESSION);
@@ -543,7 +753,15 @@ fn ip_test_isolates_login_codes_and_tokens_and_drops_sessions_on_restart() {
             request(&mut trial, "me", test_token, json!({}), NOW),
             Err(AUTH)
         );
-        let next = signin(&mut trial, NOW);
+        let code = issue(&mut trial, "login", "", MAIL, NOW);
+        let next = request(
+            &mut trial,
+            "login",
+            "",
+            json!({"email":MAIL,"code":code}),
+            NOW,
+        )
+        .unwrap();
         assert_eq!(next["user"], test_user["user"]);
         assert_eq!(
             request(

@@ -119,6 +119,7 @@ def main(root):
         print(root / "ca.pem", flush=True)
         for mode, purpose in (("tls", "sign in or register"), ("starttls", "change your email"),
                               ("tls", "verify your new email"), ("starttls", "delete your account"),
+                              ("tls", "create your account"), ("starttls", "reset your password"),
                               ("plaintext", ""), ("untrusted", "")):
             with closing(listener.accept()[0]) as peer:
                 receive(context, peer, mode, purpose)

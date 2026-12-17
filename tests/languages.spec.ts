@@ -1,24 +1,27 @@
 import { pathToFileURL } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { audit } from './uiAudit'
-import { test } from './clubServer'
+import { test, testPassword } from './clubServer'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
 test('switching language keeps a saved room, mic state and draft intact', async ({ club, page }) => {
   await club.attach(page)
   await page.goto('/')
-  await expect(page.getByPlaceholder('输入你的昵称')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
   await audit(page, 'welcome-zh')
   await page.setViewportSize({ width: 760, height: 520 })
   await page.locator('header select').selectOption('en')
-  await expect(page.getByRole('heading', { name: 'Welcome to Weavora' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
   await audit(page, 'welcome-en')
-  await button(page, 'Sign in with email').click()
-  await audit(page, 'login-en')
-  await page.keyboard.press('Escape')
+  await button(page, 'Create account').click()
+  await audit(page, 'register-en')
+  await button(page, 'Back to sign in').click()
+  await button(page, 'Forgot password?').click()
+  await audit(page, 'reset-en')
+  await button(page, 'Back to sign in').click()
   await page.locator('header select').selectOption('auto')
-  await club.login(page, 'taylor@example.test', 'Taylor')
+  await club.register(page, 'taylor@example.test', 'Taylor')
   await expect(page.locator('.club-empty')).toBeVisible()
   await audit(page, 'lobby-zh')
   await page.locator('header select').selectOption('en')
@@ -59,6 +62,7 @@ test('switching language keeps a saved room, mic state and draft intact', async 
 test('system English on first launch and manual Chinese choice survive reload', async ({ browser }) => {
   const page = await browser.newPage({ locale: 'en-US' })
   await page.goto('/')
+  await button(page, 'Continue as guest').click()
   await expect(page.getByPlaceholder('Enter your nickname')).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   await page.getByPlaceholder('Enter your nickname').fill('Player')
@@ -105,9 +109,9 @@ test('the light palette stays legible in the compact English lobby, dialogs, cha
   await club.attach(page)
   await page.setViewportSize({ width: 760, height: 520 })
   await page.goto('/')
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
   await audit(page, 'light-start')
-  await club.login(page, 'oak@example.test', 'TallOak')
+  await club.register(page, 'oak@example.test', 'TallOak')
   await page.locator('header select').selectOption('en')
   await expect(page.locator('main.light .club-empty')).toBeVisible()
   await audit(page, 'light-lobby')
@@ -168,7 +172,7 @@ test('the offline player guide works in both languages with no external resource
   expect(network).toEqual([])
 })
 
-test('keyboard sign-in can immediately correct an invalid email and a rejected code', async ({
+test('keyboard registration can immediately correct an invalid email and a rejected code', async ({
   club,
   page,
 }) => {
@@ -176,8 +180,8 @@ test('keyboard sign-in can immediately correct an invalid email and a rejected c
   await page.setViewportSize({ width: 760, height: 520 })
   await page.goto('/')
   await page.locator('header select').selectOption('en')
-  await button(page, 'Sign in with email').press('Enter')
-  const address = page.getByLabel('Email address')
+  await button(page, 'Create account').press('Enter')
+  const address = page.getByLabel('Email', { exact: true })
   const otp = page.getByLabel('Email code')
   const send = button(page, 'Send code')
   await expect(address).toBeFocused()
@@ -191,6 +195,7 @@ test('keyboard sign-in can immediately correct an invalid email and a rejected c
   const email = 'retry@example.test'
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.type(email)
+  await page.getByLabel('Password', { exact: true }).fill(testPassword)
   await send.press('Enter')
   const code = await club.code(email)
   await expect(otp).toBeFocused()
@@ -217,8 +222,8 @@ test('English distinguishes the saved room owner from the session host in a comp
   try {
     await page.setViewportSize({ width: 760, height: 520 })
     await Promise.all([
-      club.login(page, 'owner@example.test', 'EveningStar'),
-      club.login(peer, 'peer@example.test', 'Taylor'),
+      club.register(page, 'owner@example.test', 'EveningStar'),
+      club.register(peer, 'peer@example.test', 'Taylor'),
     ])
     for (const player of [page, peer]) await player.locator('header select').selectOption('en')
     const name = 'The Forest'
@@ -288,6 +293,7 @@ test('the in-app guide opens offline, keeps the form intact and follows the curr
   await page.setViewportSize({ width: 760, height: 520 })
   await page.route('**/desktop/**', (route) => route.fulfill({ status: 204 }))
   await page.goto('/#native=' + 'a'.repeat(64))
+  await button(page, '匿名登录').click()
   const input = page.getByPlaceholder('输入你的昵称')
   await input.fill('青鸟')
   const network: string[] = []
@@ -332,7 +338,9 @@ test('the in-app guide opens offline, keeps the form intact and follows the curr
       .toBeLessThan(2)
     await page.keyboard.press('Escape')
     await expect(open).toBeFocused()
-    await expect(page.locator('.onboard input:not([type=file])').first()).toHaveValue('青鸟')
+    await expect(page.getByPlaceholder(lang === 'en' ? 'Enter your nickname' : '输入你的昵称')).toHaveValue(
+      '青鸟',
+    )
   }
   expect(network).toEqual([])
 })

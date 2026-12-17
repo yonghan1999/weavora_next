@@ -24,6 +24,7 @@ async function connect(name, expectLaunch = false) {
     if (path.startsWith('/lan/')) lanRequests.push(path)
   })
   const response = await p.goto(url)
+  await p.getByRole('button', { name: '匿名登录', exact: true }).click()
   await p.getByPlaceholder('输入你的昵称').fill(name)
   if (!expectLaunch) {
     await p.getByTitle('组队指南').click()

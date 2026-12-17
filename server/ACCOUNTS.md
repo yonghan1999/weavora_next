@@ -2,11 +2,13 @@
 
 主站由 Rust 服务带 `-registry` 启动。只有这个角色接受账号、[房间和好友](ROOMS.md)请求。普通信令节点没有这些路由，不建账号数据库，不需要 SMTP 或 TURN 密钥。访客仍可走原有临时邀请。
 
+**从验证码登录升级**。先停服[备份主站](ROOMS.md#主站备份和恢复)，同步更新主站与客户端。确认邮件可以送达。旧账号用户请选择原主站，点「忘记密码？」，用原邮箱验证码设置首个密码。玩家 ID、好友和房间归属保留。旧版客户端的验证码登录不再适用于日常账号。
+
 ## 开通邮箱登录
 
 1. 为主站准备可信的 HTTPS 和 WSS 地址，证书须匹配域名或 IP。按[部署说明](INSTALL.md)安装或升级中心。临时使用已有 HTTP 端口时，按[IP 测试步骤](INSTALL.md#临时开启-ip-测试模式)配置入口，并完成下面的 SMTP 设置。
 2. 在邮件服务商处启用加密 SMTP，配置发件人及所需的域名验证。请使用独立授权码，按服务商要求完成 SPF、DKIM 和 DMARC。放通服务器到邮件服务商的出站连接。
-3. 在 Linux **宿主机**执行 `sudoedit /etc/weavora/credentials/accounts.env`，Docker 安装也使用这个文件。早期版本尚未生成此文件时，先[用新版安装包升级中心](INSTALL.md#启用中心账号与升级)。取消需要的行前的注释，填入真实值。每行一个值，逐字读取，勿加引号，不执行 shell 展开。未配置 SMTP 时停止发码，保留已有会话。证书联系邮箱与发信配置相互独立。
+3. 在 Linux **宿主机**执行 `sudoedit /etc/weavora/credentials/accounts.env`，Docker 安装也使用这个文件。早期版本尚未生成此文件时，先[用新版安装包升级中心](INSTALL.md#启用中心账号与升级)。取消需要的行前的注释，填入真实值。每行一个值，逐字读取，勿加引号，不执行 shell 展开。未配置 SMTP 时停止发码，无法注册、重设密码、更换邮箱、注销账号或进行 IP 测试登录。已设置密码的玩家仍可登录。证书联系邮箱与发信配置相互独立。
 
    在第三方服务商的「客户端设置」或「SMTP 发信」里查找发信服务器和凭据。下面的配置使用常见的 SSL/TLS 端口。把示例值替换为服务商分配的值。`HOST` 只填服务器名，`USER` 填 SMTP 用户名（有时与邮箱不同），`PASSWORD` 填专用 SMTP 密码或应用授权码，`FROM` 填服务商已验证的发件地址。仅支持 OAuth 登录或网页 API 的服务需要另外开通支持账号和授权码的 SMTP 服务。
 
@@ -29,7 +31,7 @@ WEAVORA_SMTP_TLS=starttls
 按服务商说明选择端口和加密方式。默认 `tls` 使用 465 端口建立加密连接。`starttls` 要求服务器支持升级加密。两种方式都验证证书，失败时不会改用明文。只需允许主站**向外**连接服务商，不需要给主站开放 465 或 587 入站端口。邮件包含中英文操作说明和验证码。可选的 `WEAVORA_TURN_URLS` 和 `WEAVORA_TURN_SECRET` 见 [TURN 说明](TURN.md)。桌面端来源固定为 `http://127.0.0.1:38261`。独立部署浏览器前端时通过 `WEAVORA_ACCOUNT_ORIGINS` 添加逗号分隔的完整 HTTPS 来源，例如 `https://play.example.org`，不带路径、通配符或结尾斜杠。
 
 4. 在维护窗口运行 `sudo weavora reload-accounts`，然后 `sudo weavora status`。这会重启中心，清空临时入房凭证和 IP 测试登录，保留日常登录会话和永久房间。手工安装的 systemd 服务使用 `sudo systemctl restart weavora-center`。
-5. 从外网检查 `/healthz` 返回 204。用受控邮箱在客户端发码、登录、退出并重新登录，确认玩家 ID、昵称、永久房间保持一致。测试另一台设备登录和撤销设备。校验服务日志中没有明文验证码、登录令牌或邮件内容。健康检查通过仍需实测邮件投递。
+5. 从外网检查 `/healthz` 返回 204。用受控邮箱注册并退出，再用邮箱和密码登录，确认无需收码，玩家 ID、昵称和永久房间保持一致。测试另一台设备登录、撤销设备和重设密码后其他设备下线。校验服务日志中没有密码、验证码、登录令牌或邮件内容。健康检查通过仍需实测邮件投递。
 
 ### 使用 Resend 发送验证码
 
@@ -46,7 +48,7 @@ WEAVORA_SMTP_FROM=noreply@example.org
 
 用户名固定为 `resend`。把 `PASSWORD` 的整个值换成完整 API Key，`FROM` 换成已验证域名下的发件地址。若验证的是子域名，发件地址也要用该子域名。使用 [Resend 默认测试地址](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) `onboarding@resend.dev` 时只能向自己的 Resend 账号邮箱发信。让队友收码前，先验证自己的发件域名。联机地址可以临时使用 IP，发件域名验证仍然需要完成。
 
-保存后执行 `sudo weavora reload-accounts`。请用测试账号发起一次登录，在 Resend 的邮件记录和收件箱里核对结果。
+保存后执行 `sudo weavora reload-accounts`。用测试邮箱在「注册账号」里点「获取验证码」，在 Resend 的邮件记录和收件箱里核对结果。
 
 ### SMTP 排障与重试
 
@@ -67,26 +69,29 @@ WEAVORA_SMTP_FROM=noreply@example.org
 
 - 安装器将 `/etc/weavora/credentials/` 设为 root 私有目录（0700）。systemd 使用 `LoadCredential` 读取 0600 文件。Docker 将该目录下的单个 0640 文件只读挂载给容器组 65532，宿主机上仅 root 能进入父目录。使用宿主机 UID 映射时请核对容器组映射。不要将密码写进 Compose 文件、环境展示、命令行或 Git 仓库。
 - 手工启动可令 `WEAVORA_ACCOUNT_FILE` 指向进程可读的私有配置文件，也可逐项传入同名环境变量。文件值优先。配置文件最多 16 KiB，不能含未知或重复字段。配置和备份均须限制读取权限。
-- 主站单进程持有私有的 `-registry` 目录。systemd 下默认为 `/var/lib/weavora`，托管 Docker 下为项目的 `_state` 数据卷。SQLite 文件 `accounts.sqlite3` 存储账号、会话摘要、房间归属、成员、长期申请和好友等关系。临时主持资格、当前联机入口、验证码、在线状态和短期消息仅存内存。房间音视频、文件与游戏数据不进入数据库。
-- 升级前按[房间与备份说明](ROOMS.md)使用随包的 `rooms_backup.py` 离线备份。若还需保留原始副本，请在停服状态备份私有目录，包含 `nodes.json`、数据库及其日志文件。恢复旧备份会使撤销、转让和删除记录回到备份时间，恢复前评估影响，必要时清除恢复库的 `sessions` 表以要求重新登录。卸载保留凭据和数据。
+- 主站单进程持有私有的 `-registry` 目录。systemd 下默认为 `/var/lib/weavora`，托管 Docker 下为项目的 `_state` 数据卷。SQLite 文件 `accounts.sqlite3` 存储账号、密码哈希、会话摘要、房间归属、成员、长期申请和好友等关系。临时主持资格、当前联机入口、验证码、在线状态和短期消息仅存内存。房间音视频、文件与游戏数据不进入数据库。
+- 升级前按[房间与备份说明](ROOMS.md)使用随包的 `rooms_backup.py` 离线备份。若还需保留原始副本，请在停服状态备份私有目录，包含 `nodes.json`、数据库及其日志文件。恢复旧备份可能会使旧密码重新生效，或撤销备份后的转让和删除操作。恢复前请核查这些变更。若使用原始副本恢复，必要时清空恢复库的 `sessions` 表以要求重新登录。卸载保留凭据和数据。
 
 ## IP 测试账号
 
-[IP 测试模式](INSTALL.md#临时开启-ip-测试模式)默认关闭。它允许桌面端临时通过明文 HTTP 测试邮箱登录、好友和保存的房间。**只使用测试邮箱和带有 `[IP TEST]` 标记的测试验证码。** 邮件投递仍要求加密 SMTP，不能使用本机测试收件箱。
+[IP 测试模式](INSTALL.md#临时开启-ip-测试模式)默认关闭。它允许桌面端临时通过明文 HTTP 测试邮箱登录、好友和保存的房间。**只使用测试邮箱和带有 `[IP TEST]` 标记的测试验证码，切勿输入账号密码。** 邮件投递仍要求加密 SMTP，不能使用本机测试收件箱。
 
 - `WEAVORA_IP_TEST_CENTER` 只接受一个与中心主入口或官方副入口完全一致的公网 IP 地址，格式为 `ws://IP[:端口]/ws`，默认 80 端口省略。域名、内网地址和其他节点不适用。停用时请注释整行，空值或非法配置会阻止主站启动。
 - 测试账号、房间和好友单独存放在 `accounts-ip-test.sqlite3`。测试登录不会保持 30 天，最长 24 小时，连续 30 分钟无活动或主站重启后失效。两套登录凭据和验证码互不通用。在同一主站修改测试 IP 或关闭再开启仍会使用原测试库。
 - 只有专用的 `/v1/ip-test/account/`、`/v1/ip-test/rooms/`、`/v1/ip-test/social/` 接口接收测试请求。反向代理须提供含实际端口的 `Host`，覆盖 `X-Forwarded-Proto` 为真实的 `http`，覆盖 `X-Forwarded-For` 为单个客户端 IP。仅信任指定的本机代理。不要转发明文请求到常规账号接口。
+- 仅此模式允许 `POST /v1/ip-test/account/code` 使用 `purpose: "login"`，再向 `/v1/ip-test/account/login` 提交 `{email,code,name?,device?}`。首次验证成功时创建测试账号。此入口不接受密码，不提供密码注册或重设。
 - 收到 `ip_test_disabled` 时检查主站是否已加载开关。收到 `tls_required` 时核对端口、代理头和请求路径。收到 `mail_unavailable` 时按[SMTP 排障](#smtp-排障与重试)检查发信配置。
 
 ## 协议
 
-日常登录只向选定的可信主站直发 HTTPS 请求，不把令牌交给邀请中的信令节点。反向代理覆盖 `X-Forwarded-For` 为客户端单个 IP，覆盖 `X-Forwarded-Proto` 为实际协议。中心需设置可信回环代理。客户端使用 `POST /v1/account/<操作>`、`Content-Type: application/json`。除了登录发码和登录，均需 `Authorization: Bearer <token>`。请求体最大 32 KiB，时间戳均为 Unix 毫秒。
+日常登录只向选定的可信主站直发 HTTPS 请求，不把令牌交给邀请中的信令节点。反向代理覆盖 `X-Forwarded-For` 为客户端单个 IP，覆盖 `X-Forwarded-Proto` 为实际协议。中心需设置可信回环代理。客户端使用 `POST /v1/account/<操作>`、`Content-Type: application/json`。除了注册、重设密码、这两项的发码和密码登录，均需 `Authorization: Bearer <token>`。请求体最大 32 KiB，时间戳均为 Unix 毫秒。
 
 | 操作 | 请求 | 成功结果 |
 | --- | --- | --- |
-| `code` | `{email,purpose}` | `{ok:true}`。用途为 `login`、`change`、`new`、`delete` |
-| `login` | `{email,code,name?,device?,remember?}` | `{user,token,expiresAt}`。首次验证成功时创建账号，后续登录不覆盖昵称 |
+| `login` | `{email,password,device?,remember?}` | `{user,token,expiresAt}`。仅校验已有账号的密码 |
+| `code` | `{email,purpose}` | `{ok:true}`。用途为 `register`、`reset`、`change`、`new`、`delete` |
+| `register` | `{email,password,code,name?,device?,remember?}` | `{user,token,expiresAt}`。用 `register` 验证码创建账号并登录 |
+| `reset` | `{email,password,code,device?,remember?}` | `{user,token,expiresAt}`。用 `reset` 验证码为已有账号设置密码，撤销全部旧会话并登录 |
 | `me` | `{}` | `{user}` |
 | `profile` | `{name}` | `{user}` |
 | `sessions` | `{}` | `{sessions:[{id,device,current,createdAt,expiresAt}]}` |
@@ -96,15 +101,17 @@ WEAVORA_SMTP_FROM=noreply@example.org
 | `delete` | `{code}` | `{ok:true}`。以当前邮箱 `delete` 验证码注销，永久删除好友关系及名下房间。保留房间需先转让 |
 | `turn` | `{roomId,epoch}` | `{iceServers,expiresAt}`。仅允许当前联机房间成员获取临时凭据，未配置时列表为空 |
 
+密码长度为 8 至 128 个 Unicode 标量值，保留首尾空格，不能全为空白。主站使用 Argon2id（19 MiB、2 次迭代、1 条并行通道），每次设置密码生成独立的 16 字节随机盐。登录时邮箱不存在、尚未设置密码或密码不符均返回 `invalid_credentials`。只有验证码通过后，注册才会提示 `email_taken`，重设密码才会提示 `not_found`。
+
 `user` 为 `{id,name,email}`。ID 是随机的 32 位小写十六进制值，不随昵称或邮箱变化。邮箱使用 ASCII 裸地址并统一转成小写。昵称 1 至 20 个字符，设备名 1 至 48 个字符。每个账号保留最近 16 个登录会话。用户退出登录、撤销设备或旧会话被淘汰时，该登录会话的主持资格、入口和未使用的入房凭证立即失效，永久房间与成员关系保留。服务端只保存 256 位随机令牌的 SHA-256 摘要。
 
 仅当 `remember` 明确为布尔值 `true` 时，会话有效期为 30 天。省略该字段或传 `false` 将创建临时会话，有效期最长 24 小时，连续 30 分钟没有成功的已登录请求也会失效。`expiresAt` 表示绝对到期时间。好友列表、收件箱和联机心跳等后台请求也计入活动。关闭程序时若退出请求未送达，服务器仍按上述时间限制处理。在共享电脑上请主动退出，必要时从另一设备撤销会话。
 
 主站用内存记录临时会话的活动时间，同一会话最多每 2 分钟更新一次 SQLite 空闲期限。主站重启后按最后一次已写入的期限判断，临近超时时最多提前 2 分钟要求重新验证。各项时间限制都以服务器时钟为准。
 
-验证码为六位数字字符串，5 分钟内有效，最多 5 次校验，成功后即失效。同一邮箱、同一用途成功发码后 60 秒才可重发。每 15 分钟每个邮箱最多 8 次发码尝试，每个 IPv4 或 IPv6 /64 最多 30 次且最多涉及 15 个不同邮箱，整个服务最多 300 次。同一出口的匿名请求每分钟最多 480 次，验证码校验类操作每分钟最多 30 次。已登录请求按账号每分钟最多 150 次，且同一出口合计每分钟最多 1800 次。超过限制返回 `busy`。
+验证码为六位数字字符串，5 分钟内有效，最多 5 次校验，成功后即失效。同一邮箱、同一用途成功发码后 60 秒才可重发。每 15 分钟每个邮箱最多 8 次发码尝试，每个 IPv4 或 IPv6 /64 最多 30 次且最多涉及 15 个不同邮箱，整个服务最多 300 次。同一出口的匿名请求每分钟最多 480 次，凭据校验类操作每分钟最多 30 次。同一邮箱每分钟最多连续尝试 8 次密码登录，成功登录、注册或重设密码后清零。已登录请求按账号每分钟最多 150 次，且同一出口合计每分钟最多 1800 次。超过限制返回 `busy`。
 
-返回 `{error:错误码}`，例如 `invalid_request`、`invalid_email`、`invalid_name`、`invalid_code`、`email_taken`、`unauthorized`、`forbidden`、`tls_required`、`busy`、`mail_unavailable`、`turn_unavailable`、`internal`。
+返回 `{error:错误码}`，例如 `invalid_request`、`invalid_email`、`invalid_name`、`invalid_password`、`invalid_credentials`、`invalid_code`、`email_taken`、`unauthorized`、`forbidden`、`tls_required`、`busy`、`mail_unavailable`、`turn_unavailable`、`internal`。
 
 ## 本机测试
 

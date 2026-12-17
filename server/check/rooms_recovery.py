@@ -56,17 +56,17 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(response.getheader("Cache-Control"), "no-store")
                 return json.load(response)
 
-    def test_simultaneous_redemption_issues_one_login(self):
+    def test_simultaneous_registration_issues_one_login(self):
         with self.center.server(test=True):
             email = "single@example.test"
-            code_request = {"email": email, "purpose": "login"}
+            code_request = {"email": email, "purpose": "register"}
             self.request("account/code", code_request)
             mail = json.loads((self.center.state / "test-mail.jsonl").read_text().strip())
-            payload = {"email": email, "code": mail["code"]}
+            payload = {"email": email, "code": mail["code"], "password": self.center.password}
             replies = together(range(12), lambda _: self.request(
-                "account/login", payload, statuses=(200, 400)))
+                "account/register", payload, statuses=(200, 400, 429)))
             self.assertEqual(sum("token" in r for r in replies), 1)
-            self.assertEqual(sum(r.get("error") == "invalid_code" for r in replies), 11)
+            self.assertEqual(sum(r.get("error") in ("invalid_code", "busy") for r in replies), 11)
             winner = next(r for r in replies if "token" in r)
             self.assertEqual(len(self.request("account/sessions", {}, winner)["sessions"]), 1)
             self.request("account/code", code_request, statuses=(429,))
@@ -79,7 +79,7 @@ class Recovery(unittest.TestCase):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         started = perf_counter()
         with self.center.server(test=True) as process:
-            owner, *guests = [self.center.login(f"player{n}@example.test") for n in range(13)]
+            owner, *guests = [self.center.register(f"player{n}@example.test") for n in range(13)]
             room = self.request("rooms/create", {"name": "十二人", "max": 12}, owner)["room"]
             base = {"roomId": room["id"]}
             links = together(range(8), lambda _: self.request("rooms/invite", base, owner))
@@ -147,11 +147,11 @@ class Recovery(unittest.TestCase):
         api = self.center
         # Two valid logins of the same account, obtained across a restart.
         with api.server(test=True):
-            other_device = api.login("successor@example.test")
+            other_device = api.register("successor@example.test")
         with api.server(test=True):
-            owner = api.login("owner@example.test")
+            owner = api.register("owner@example.test")
             successor = api.login("successor@example.test")
-            peer = api.login("peer@example.test")
+            peer = api.register("peer@example.test")
             self.assertEqual(other_device["user"]["id"], successor["user"]["id"])
             room = self.request("rooms/create", {"name": "交接"}, owner)["room"]
             base = {"roomId": room["id"]}
@@ -212,9 +212,9 @@ class Recovery(unittest.TestCase):
         backup = api.root / "backup"
         restored = api.root / "restored"
         with api.server(test=True):
-            owner = api.login("owner@example.test")
-            member = api.login("member@example.test")
-            applicant = api.login("pending@example.test")
+            owner = api.register("owner@example.test")
+            member = api.register("member@example.test")
+            applicant = api.register("pending@example.test")
             room = self.request("rooms/create", {"name": "恢复测试"}, owner)["room"]
             base = {"roomId": room["id"]}
             invite = self.request("rooms/invite", base, owner)

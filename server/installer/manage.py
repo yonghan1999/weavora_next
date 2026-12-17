@@ -580,7 +580,7 @@ def deploy(cfg, email, arch, folder, build):
         raise
     print(f"安装完成。信令地址 {primary(cfg)}，以后运行 sudo weavora 管理。")
     if role == "center":
-        print(f"日常登录需 HTTPS 和 SMTP，请用 sudoedit {credentials} 配置，保存后运行 sudo weavora reload-accounts。")
+        print(f"日常登录需 HTTPS，注册和重设密码还需 SMTP，请用 sudoedit {credentials} 配置，保存后运行 sudo weavora reload-accounts。")
     if nginx:
         print("在宿主机对应的 Nginx server 块内按需添加以下配置。HTTP 与 HTTPS 应使用不同的 server 块。")
         print(f"  include {ETC}/nginx-wss.conf;  # HTTPS，含邀请页")

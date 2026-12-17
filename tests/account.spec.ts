@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { test } from './clubServer'
+import { test, testPassword } from './clubServer'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const mail = 'taylor@example.test'
@@ -12,24 +12,24 @@ const hasLogin = (page: Page) =>
     return !!(await (await import(path)).loadLogin())
   })
 
-test('one-time email verification and sign-in without storage on a shared computer', async ({
+test('registration verifies the mailbox once without storing credentials on a shared computer', async ({
   club,
   page,
 }) => {
-  const auth = page.waitForResponse('**/v1/account/login')
-  await club.login(page, mail, player)
+  const auth = page.waitForResponse('**/v1/account/register')
+  await club.register(page, mail, player)
   const otp = await club.code(mail)
   const { token } = await (await auth).json()
   const codeWasUsed = await page.evaluate(
-    async ({ email, code, url }) => {
-      const response = await fetch(url + '/v1/account/login', {
+    async ({ email, code, url, password }) => {
+      const response = await fetch(url + '/v1/account/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify({ email, code, password }),
       })
       return (await response.json()).error === 'invalid_code'
     },
-    { email: mail, code: otp, url: center },
+    { email: mail, code: otp, url: center, password: testPassword },
   )
   expect(codeWasUsed).toBe(true)
   expect(await hasLogin(page)).toBe(false)
@@ -42,19 +42,146 @@ test('one-time email verification and sign-in without storage on a shared comput
               text.includes(word),
             ),
         ),
-      [mail, player, otp, token],
+      [mail, player, otp, token, testPassword],
     ),
   ).toBe(true)
   await page.reload()
-  await expect(button(page, '邮箱登录')).toBeVisible()
-  await expect(page.getByPlaceholder('输入你的昵称')).toHaveValue('')
+  await expect(button(page, '登录')).toBeVisible()
+  await expect(page.getByLabel('邮箱', { exact: true })).toHaveValue('')
+  await expect(page.getByLabel('密码', { exact: true })).toHaveValue('')
+})
+
+async function signIn(page: Page, email: string, password: string) {
+  await page.getByLabel('邮箱', { exact: true }).fill(email)
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await button(page, '登录').click()
+}
+
+test('everyday sign-in needs only email and password, including after a restart', async ({ club, page }) => {
+  await club.register(page, mail, player)
+  await loggedIn(page).click()
+  const logout = page.waitForResponse('**/v1/account/logout')
+  await button(page, '退出登录').click()
+  expect((await logout).ok()).toBe(true)
+  await expect(button(page, '登录')).toBeVisible()
+  await club.restart(async () => {})
+  const paths: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/v1/account/')) paths.push(path)
+  })
+  const password = page.getByLabel('密码', { exact: true })
+  await expect(password).toHaveAttribute('type', 'password')
+  // This fixture points at a private center, not the default service.
+  await expect(password).toHaveAttribute('autocomplete', 'off')
+  await expect(page.getByLabel('邮箱验证码')).toHaveCount(0)
+  await expect(button(page, '获取验证码')).toHaveCount(0)
+  await signIn(page, mail, 'Incorrect password')
+  await expect(page.getByRole('alert')).toContainText('邮箱或密码不正确')
+  await expect(password).toBeFocused()
+  await expect(password).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.getByLabel('邮箱', { exact: true })).toHaveValue(mail)
+  await password.fill(testPassword)
+  const request = page.waitForRequest('**/v1/account/login')
+  await password.press('Enter')
+  expect(Object.keys((await request).postDataJSON()).sort()).toEqual([
+    'device',
+    'email',
+    'password',
+    'remember',
+  ])
+  await expect(loggedIn(page)).toContainText(player)
+  expect(paths).toEqual(['/v1/account/login', '/v1/account/login'])
+  expect(await hasLogin(page)).toBe(false)
+})
+
+test('verified password reset keeps the player, revokes the old device and replaces the password', async ({
+  page,
+  browser,
+  club,
+}) => {
+  await club.register(page, mail, player, true)
+  await loggedIn(page).click()
+  const uid = await page.locator('.id-card code').innerText()
+  await page.keyboard.press('Escape')
+  const other = await browser.newPage({ locale: 'zh-CN' })
+  try {
+    await club.attach(other)
+    await other.goto('/')
+    const email = other.getByLabel('邮箱', { exact: true })
+    await email.fill(mail)
+    await other.getByLabel('密码', { exact: true }).fill('Old draft')
+    await button(other, '忘记密码？').click()
+    await expect(email).toHaveValue(mail)
+    const password = other.locator('input[autocomplete="new-password"]')
+    await expect(password).toHaveValue('')
+    const next = 'Replacement 密码 42!'
+    await password.fill(next)
+    await button(other, '获取验证码').click()
+    await other.getByLabel('邮箱验证码').fill(await club.code(mail, 'reset'))
+    await button(other, '重设密码并登录').click()
+    await expect(loggedIn(other)).toContainText(player)
+    await loggedIn(other).click()
+    await expect(other.locator('.id-card code')).toHaveText(uid)
+    await expect(other.locator('.account-device')).toHaveCount(1)
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(button(page, '登录')).toBeVisible()
+    await expect.poll(() => hasLogin(page)).toBe(false)
+    await signIn(page, mail, testPassword)
+    await expect(page.getByRole('alert')).toContainText('邮箱或密码不正确')
+    await signIn(page, mail, next)
+    await expect(loggedIn(page)).toContainText(player)
+  } finally {
+    await other.close()
+  }
+})
+
+test('first password help verifies the mailbox before offering signup and never carries a password or code over', async ({
+  page,
+  club,
+}) => {
+  await club.attach(page)
+  await page.goto('/')
+  const password = page.getByLabel('密码', { exact: true })
+  const email = page.getByLabel('邮箱', { exact: true })
+  const otp = page.getByLabel('邮箱验证码')
+  await email.fill(mail)
+  await password.fill(testPassword)
+  await button(page, '显示密码').click()
+  await expect(password).toHaveAttribute('type', 'text')
+  await button(page, '隐藏密码').click()
+  await expect(password).toHaveAttribute('type', 'password')
+  await button(page, '登录').click()
+  await expect(page.getByRole('alert')).toContainText('邮箱或密码不正确')
+  await button(page, '首次设置密码').click()
+  await expect(email).toHaveValue(mail)
+  await expect(password).toHaveValue('')
+  await button(page, '获取验证码').click()
+  await otp.fill(await club.code(mail, 'reset'))
+  await password.fill(testPassword)
+  await button(page, '重设密码并登录').click()
+  await expect(page.getByRole('alert')).toContainText('这个邮箱尚未注册')
+  await button(page, '注册账号').click()
+  await expect(email).toHaveValue(mail)
+  await expect(otp).toHaveValue('')
+  await expect(password).toHaveValue('')
+  await expect(button(page, '获取验证码')).toBeEnabled()
+  await button(page, '获取验证码').click()
+  await otp.fill(await club.code(mail))
+  await password.fill('short')
+  await button(page, '注册并登录').click()
+  await expect(page.getByRole('alert')).toContainText('8 到 128')
+  await expect(password).toBeFocused()
+  await password.fill(testPassword)
+  await button(page, '注册并登录').click()
+  await expect(loggedIn(page)).toContainText('Player-')
 })
 
 test('remembered login is encrypted, pinned to one server and can be removed offline', async ({
   club,
   page,
 }) => {
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   expect(await hasLogin(page)).toBe(true)
   const vault = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -73,7 +200,8 @@ test('remembered login is encrypted, pinned to one server and can be removed off
       record.key instanceof CryptoKey &&
       !record.key.extractable &&
       !Object.hasOwn(record, 'token') &&
-      !Object.hasOwn(record, 'email')
+      !Object.hasOwn(record, 'email') &&
+      !Object.hasOwn(record, 'password')
     )
   })
   expect(vault).toBe(true)
@@ -92,7 +220,7 @@ test('remembered login is encrypted, pinned to one server and can be removed off
     await page.reload()
   }
   await switchSite('other.example.org')
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
   expect(otherRequests).toHaveLength(0)
   await switchSite('join.example.org')
   await expect(loggedIn(page)).toContainText(player)
@@ -101,7 +229,7 @@ test('remembered login is encrypted, pinned to one server and can be removed off
   await button(page, '退出登录').click()
   await expect.poll(() => hasLogin(page)).toBe(false)
   await page.reload()
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
 })
 
 test('two email checks keep the player ID, old devices can be revoked, deletion requires confirmation', async ({
@@ -111,7 +239,7 @@ test('two email checks keep the player ID, old devices can be revoked, deletion 
 }) => {
   const other = await browser.newPage({ locale: 'zh-CN' })
   const next = 'river@example.test'
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   await loggedIn(page).click()
   const uid = await page.locator('.id-card code').innerText()
   await button(page, '更换邮箱').click()
@@ -123,7 +251,9 @@ test('two email checks keep the player ID, old devices can be revoked, deletion 
   await button(page, '确认更换').click()
   await expect(page.locator('.id-card code')).toHaveText(uid)
   await expect(page.locator('.account-header')).toContainText(next)
-  await club.login(other, next, '另一个昵称')
+  await club.attach(other)
+  await other.goto('/')
+  await signIn(other, next, testPassword)
   await expect(loggedIn(other)).toContainText(player)
   await other.locator('.club-profile').click()
   await expect(other.locator('.id-card code')).toHaveText(uid)
@@ -132,7 +262,7 @@ test('two email checks keep the player ID, old devices can be revoked, deletion 
   await expect(other.locator('.account-device')).toHaveCount(1)
   await page.keyboard.press('Escape')
   await page.getByTitle('刷新房间').click()
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
   await expect.poll(() => hasLogin(page)).toBe(false)
   await button(other, '注销账号').click()
   await button(other, '获取验证码').click()
@@ -140,7 +270,7 @@ test('two email checks keep the player ID, old devices can be revoked, deletion 
   await expect(button(other, '永久注销')).toBeDisabled()
   await other.getByRole('checkbox', { name: '我了解此操作无法撤销' }).check()
   await button(other, '永久注销').click()
-  await expect(button(other, '邮箱登录')).toBeVisible()
+  await expect(button(other, '登录')).toBeVisible()
   await other.close()
 })
 
@@ -153,7 +283,7 @@ test('an invite from another server does not switch the account or send network 
     calls++
     return route.abort()
   })
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   await button(page, '加入房间').click()
   await page.getByLabel('房间号或邀请').fill('https://other.example.org/#room=' + 'a'.repeat(32))
   await expect(page.getByRole('alert')).toContainText('其他主站')
@@ -165,7 +295,7 @@ test('an invite from another server does not switch the account or send network 
 })
 
 test('a late create response cannot open a room after dismissal', async ({ club, page }) => {
-  await club.login(page, mail, player)
+  await club.register(page, mail, player)
   let release: () => void = () => {}
   const gate = new Promise<void>((resolve) => {
     release = resolve
@@ -195,22 +325,6 @@ function hold() {
   })
   return { release, gate }
 }
-async function fillLogin(
-  page: Page,
-  codeFor: (address: string) => Promise<string>,
-  address: string,
-  name: string,
-  remember = true,
-) {
-  await page.getByLabel('邮箱地址').fill(address)
-  await button(page, '获取验证码').click()
-  await expect(page.getByRole('button', { name: /秒后重发/ })).toBeVisible()
-  await page.getByLabel('邮箱验证码').fill(await codeFor(address))
-  await page.getByLabel('首次使用的昵称').fill(name)
-  if (remember) await page.getByRole('checkbox', { name: /保持登录/ }).check()
-  await button(page, '登录并进入大厅').click()
-}
-
 test('private sign-in locks the destination and restores the guest LAN settings at sign-out', async ({
   club,
   page,
@@ -230,14 +344,16 @@ test('private sign-in locks the destination and restores the guest LAN settings 
   const host = page.getByLabel('主站域名')
   await host.fill('join.example.org')
   const slow = hold()
-  await page.route('**/v1/account/login', async (route) => {
+  await page.route('**/v1/account/register', async (route) => {
     await slow.gate
     await route.fallback()
   })
-  const sent = page.waitForRequest('**/v1/account/login')
-  await fillLogin(page, club.code, mail, player)
+  const sent = page.waitForRequest('**/v1/account/register')
+  await club.submitRegistration(page, mail, player, true)
   expect((await sent).postDataJSON().remember).toBe(true)
-  await expect(host).toBeDisabled()
+  await expect(host).toHaveCount(0)
+  await expect(page.locator('.login-server')).toContainText('join.example.org')
+  await expect(button(page, '返回登录')).toBeDisabled()
   await expect(page.getByRole('checkbox', { name: /保持登录/ })).toBeDisabled()
   slow.release()
   await expect(loggedIn(page)).toContainText(player)
@@ -264,8 +380,11 @@ test('temporary mic permission never spills from a signed-in player to the next 
       return get(opts)
     }
   })
-  const request = page.waitForRequest('**/v1/account/login')
-  await club.login(page, mail, player)
+  await club.attach(page)
+  await page.goto('/')
+  await button(page, '邮箱登录').click()
+  const request = page.waitForRequest('**/v1/account/register')
+  await club.submitRegistration(page, mail, player)
   expect((await request).postDataJSON().remember).toBe(false)
   await button(page, '临时组队').click()
   const create = async () => {
@@ -289,7 +408,7 @@ test('temporary mic permission never spills from a signed-in player to the next 
 })
 
 test('failed IndexedDB deletion plus an offline logout still blocks restore', async ({ club, page }) => {
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   await page.route('**/v1/account/logout', (route) => route.abort())
   await loggedIn(page).click()
   await page.evaluate(() => {
@@ -306,12 +425,17 @@ test('failed IndexedDB deletion plus an offline logout still blocks restore', as
     if (req.url().endsWith('/v1/account/me')) restoreAttempts++
   })
   await page.reload()
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
   expect(restoreAttempts).toBe(0)
 })
 
 test('cancelled encryption cannot overwrite a later sign-in on the same device', async ({ club, page }) => {
   await club.attach(page)
+  // Open the modal from the guest lobby so Escape cancels the pending login.
+  await page.goto('/mark.svg')
+  await page.evaluate(() => {
+    localStorage.weavora = JSON.stringify({ ...JSON.parse(localStorage.weavora), name: 'Guest' })
+  })
   await page.goto('/')
   await page.evaluate(() => {
     const generate = crypto.subtle.generateKey.bind(crypto.subtle)
@@ -327,11 +451,11 @@ test('cancelled encryption cannot overwrite a later sign-in on the same device',
     }) as SubtleCrypto['generateKey']
   })
   await button(page, '邮箱登录').click()
-  await fillLogin(page, club.code, mail, player)
+  await club.submitRegistration(page, mail, player, true)
   await expect(page.locator('body')).toHaveAttribute('data-busy', 'yes')
   await page.keyboard.press('Escape')
   await button(page, '邮箱登录').click()
-  await fillLogin(page, club.code, 'cam@example.test', 'Cam')
+  await club.submitRegistration(page, 'cam@example.test', 'Cam', true)
   await expect(loggedIn(page)).toContainText('Cam')
   const revoked = page.waitForResponse('**/v1/account/logout')
   await page.evaluate(() => window.dispatchEvent(new Event('unblock-secret')))
@@ -354,8 +478,7 @@ test('hiding keeps all logins active and quitting revokes only temporary session
   await page.route('**/desktop/**', (r) => r.fulfill({ status: 204 }))
   for (const remember of [false, true]) {
     await page.goto('/?quit=1#native=' + 'b'.repeat(64))
-    await button(page, '邮箱登录').click()
-    await fillLogin(page, club.code, remember ? 'cam@example.test' : mail, player, remember)
+    await club.submitRegistration(page, remember ? 'cam@example.test' : mail, player, remember)
     await expect(loggedIn(page)).toContainText(player)
     order.length = 0
     const hidden = page.waitForResponse('**/desktop/hide')
@@ -385,7 +508,7 @@ test('incomplete room data from a custom site offers retry without a blank scree
       route.fulfill({ json: { rooms: [{ name: null }] }, headers: { 'Access-Control-Allow-Origin': '*' } }),
     { times: 1 },
   )
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   await expect(page.getByRole('alert')).toContainText('主站返回的内容不完整')
   await button(page, '重试').click()
   await expect(page.locator('.club-empty')).toBeVisible()
@@ -395,7 +518,7 @@ test('revocation observed before the account deletion response still clears loca
   club,
   page,
 }) => {
-  await club.login(page, mail, player, true)
+  await club.register(page, mail, player, true)
   await loggedIn(page).click()
   const accountId = await page.locator('.id-card code').innerText()
   const history = (write = false) =>
@@ -441,7 +564,7 @@ test('revocation observed before the account deletion response still clears loca
   await polled
   await expect(button(page, '永久注销')).toBeDisabled()
   slow.release()
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
   await expect.poll(() => history()).toBe(0)
   await expect(page.locator('.toast')).toContainText('账号已注销')
 })
@@ -452,7 +575,7 @@ test('a private saved invite asks for its origin before collecting mail and neve
   page,
 }) => {
   const owner = await browser.newPage({ locale: 'zh-CN' })
-  await club.login(owner, 'lead@example.test', 'Leader')
+  await club.register(owner, 'lead@example.test', 'Leader')
   await button(owner, '创建房间').click()
   await button(owner, '创建并进入').click()
   await button(owner, '邀请队友').click()
@@ -474,7 +597,7 @@ test('a private saved invite asks for its origin before collecting mail and neve
     await paste.fill(invite)
     await paste.press('Enter')
     await expect(page.getByRole('dialog', { name: '确认邀请来源' })).toContainText('join.example.org')
-    await expect(page.getByLabel('邮箱地址')).toHaveCount(0)
+    await expect(page.getByLabel('邮箱', { exact: true })).toHaveCount(0)
   }
   await open()
   await button(page, '取消').click()
@@ -483,7 +606,7 @@ test('a private saved invite asks for its origin before collecting mail and neve
   await button(page, '地址正确，继续登录').click()
   await expect(page.locator('.login-server')).toContainText('join.example.org')
   await expect(page.locator('.account-host')).toHaveCount(0)
-  await fillLogin(page, club.code, mail, player, false)
+  await club.submitRegistration(page, mail, player)
   await expect(page.getByRole('dialog').getByLabel('房间号或邀请')).toHaveValue(invite)
   await button(page, '申请加入').click()
   await expect(page.getByText('已提交申请')).toBeVisible()
@@ -498,20 +621,23 @@ test('a nickname draft is not published as a local guest identity after email si
 }) => {
   await club.attach(page)
   await page.goto('/')
+  await button(page, '匿名登录').click()
   await page.getByPlaceholder('输入你的昵称').fill('Unconfirmed')
-  await button(page, '邮箱登录').click()
-  await fillLogin(page, club.code, mail, player, false)
+  await button(page, '返回登录').click()
+  await club.submitRegistration(page, mail, player)
   await loggedIn(page).click()
   await button(page, '退出登录').click()
-  await expect(page.getByPlaceholder('输入你的昵称')).toHaveValue('')
+  await expect(page.getByLabel('邮箱', { exact: true })).toHaveValue('')
+  await expect(page.getByLabel('密码', { exact: true })).toHaveValue('')
   expect(await page.evaluate(() => localStorage.weavora)).not.toContain('Unconfirmed')
 })
 
 test('a delayed code receipt preserves autofill and the next focused field', async ({ club, page }) => {
   await club.attach(page)
   await page.goto('/')
-  await button(page, '邮箱登录').click()
-  await page.getByLabel('邮箱地址').fill(mail)
+  await button(page, '注册账号').click()
+  await page.getByLabel('邮箱', { exact: true }).fill(mail)
+  await page.getByLabel('密码', { exact: true }).fill(testPassword)
   const receipt = await page.evaluateHandle(() => {
     const original = window.fetch.bind(window)
     let release!: () => void
@@ -531,13 +657,13 @@ test('a delayed code receipt preserves autofill and the next focused field', asy
   await button(page, '获取验证码').click()
   const otp = await club.code(mail)
   const code = page.getByLabel('邮箱验证码')
-  const nickname = page.getByLabel('首次使用的昵称')
+  const nickname = page.getByLabel('昵称（可选）')
   await code.fill(otp)
   await nickname.fill(player)
   await receipt.evaluate((deliver) => deliver())
   await expect(page.getByRole('button', { name: /秒后重发/ })).toBeVisible()
   await expect(code).toHaveValue(otp)
   await expect(nickname).toBeFocused()
-  await button(page, '登录并进入大厅').click()
+  await button(page, '注册并登录').click()
   await expect(loggedIn(page)).toContainText(player)
 })

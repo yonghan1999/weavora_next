@@ -3,10 +3,11 @@
 ## 本次交接 · 2026-12-17
 
 - **当前阶段为 Alpha**。用户明确宣布发布正式版前，开发和验收无需兼容旧版本。正式版发布后，以该正式版为后续兼容基线。详见[协作规则](../AGENTS.md#版本兼容策略)。
-- **当前工作为 1.3.0 交付候选**。IP 测试与临时文件清理已推送 main 至 `a73249c`，[GitHub Actions 第 26 次构建](https://github.com/yonghan1999/weavora_next/actions/runs/49971768063)通过。其后的托盘改动在本地，单独更新 Windows 客户端即可。房间上限仍为 12，默认入口 `wss://api.weavora.nullptr.work/ws`。未发布正式版。
+- **当前工作为 1.3.0 交付候选**。基于 `5d59712` 改为[邮箱密码登录](../src/Login.tsx)，旁边可选「匿名登录」。[主站](../server/src/account_password.rs)用 Argon2id 校验密码。注册和重设密码分别验证邮箱，旧账号从「忘记密码？」设置首个密码，保留玩家 ID、好友和房间。明文 IP 测试仅用独立测试验证码。尚未部署，升级前[停服备份](../server/ROOMS.md#主站备份和恢复)，同时更新主站和客户端，确认 SMTP 可用。
+- **登录验证**。前端构建、语言和测试类型检查、Go 单测、Rust 格式和 Clippy、56 项 Rust 测试、14 项账号接口、4 项房间恢复和 64 项安装与反代测试通过。受管 Chromium 通过 39 项账号、语言、设置、IP、好友与房间专项，另验匿名登录和邀请打断保护。真实邮件、Windows WebView2 仍待验。云端浏览器无直连 ICE 候选，手动邀请和内嵌联机测试超时，外部协议和本地文件访问受限，完整联机与离线指南需在支持的环境复测。
 - **关闭主窗口**。Windows 默认点 × 或按 Alt+F4 收起到托盘，保持房间、语音、共享和登录。单击图标或再次运行同一路径程序可恢复。托盘或设置里的「退出织界」才会走交接与退出流程。[使用说明](../README.md#收起窗口和退出织界)列出两个独立的托盘开关。
 - **托盘验证**。Go 竞态检查、Windows 交叉编译和静态检查通过。Wine 下 14 项桌面单测通过，另测普通和最大化窗口收起恢复 12 轮，覆盖托盘图标丢失与任务栏回退。Playwright 的 account、desktop-locale、invite-link、languages、preferences、sharing 共 50 项通过，重点场景另复测 12 次。双端媒体测试使用模拟桌面桥和采集设备。上线前需在真实 Windows 以 `WEAVORA_DESKTOP_TEST=1` 运行 `go test -count=1 ./internal/desktop`，并实测 WebView2 后台长通话、游戏联机、通知区和资源管理器重启。
-- **临时 IP 测试**。客户端和主站需同时更新到带开关的构建。按[宝塔部署步骤](../server/INSTALL.md#临时开启-ip-测试模式)配置指定的公网 IP 和端口、专用 Nginx 片段和[第三方 SMTP](../server/ACCOUNTS.md#开通邮箱登录)，客户端在「邮箱登录」单次勾选。测试账号、房间和好友单独保存，退出后重新验证。只用测试邮箱，主站重启后需重新登录。
+- **临时 IP 测试**。客户端和主站需同时更新到带开关的构建。按[宝塔部署步骤](../server/INSTALL.md#临时开启-ip-测试模式)配置指定的公网 IP 和端口、专用 Nginx 片段和[第三方 SMTP](../server/ACCOUNTS.md#开通邮箱登录)，客户端在登录页单次勾选。测试账号、房间和好友单独保存，退出后重新验证。只用测试邮箱，主站重启后需重新登录。
 - **IP 测试验证**。Rust 51 项、安装器与反代 64 项、打包后账号 12 项和恢复 4 项通过，另有 Go 竞态和内嵌页面检查。用本地模拟邮件服务验证两种加密发信方式。浏览器专项见 `tests/ip-test-mode.spec.ts` 和 `tests/ip-room-routing.spec.ts`，覆盖两人登录、加好友、申请入房、聊天、关闭与地址切换。回归时发现取消接收后临时文件可能被占用，已在 `23e6eec` 修复并复测。公网测试入口已验证预检和空请求响应，真实邮件投递待验。
 - **手机热点和家宽**。基于 `c39fab7` 改进自动换向、迟到地址补发、Windows 临时 IPv6 辅助查找、网络恢复和备用线路释放。临时组队继续直连，只有已授权的固定房间可用服务器中转。已进房成员可让队友转发游戏、语音和消息。见[专项说明和双机记录](hotspot.md)。
 - **账号**。新增[邮箱登录与设备管理](../server/ACCOUNTS.md)、[保存房间与好友关系](../server/ROOMS.md)。只有主站保存业务数据，普通节点负责连接发现。已检查验证码并发使用、主站重启、离线备份和恢复。临时收件箱仅限回环测试，外部邮件服务需要另行配置。登录凭证按主站隔离，仅在勾选后加密留在本机。
@@ -28,7 +29,7 @@
 | 版本变化与当时的设计理由 | [版本记录](../CHANGELOG.md) · [决策记录](DECISIONS.md) · [1.1.0 原计划](plan-1.1.0.md) |
 | 构建、测试与交付 | [开发说明](../README.md#开发与验证) · [工作流](../.github/workflows/windows.yml) · [服务资源实测](../server/bench/README.md) |
 | 默认配置、STUN 和邀请 | [默认值](../src/shared.tsx) · [候选过滤](../src/stun.ts) · [链接校验](../src/inviteLink.ts) · [Windows 转交](../internal/desktop/invite.go) |
-| 主站与登录 | [主站账号](../server/src/account.rs) · [房间](../server/src/rooms.rs) · [交接](../server/src/rooms_session.rs) · [好友](../server/src/social.rs) · [登录](../src/account.ts) · [本机凭证](../src/loginVault.ts) |
+| 主站与登录 | [主站账号](../server/src/account.rs) · [房间](../server/src/rooms.rs) · [交接](../server/src/rooms_session.rs) · [好友](../server/src/social.rs) · [登录页](../src/Login.tsx) · [账号接口](../src/account.ts) · [本机凭证](../src/loginVault.ts) |
 | 玩家界面与房间 | [邮件登录](../src/AccountPanel.tsx) · [我的房间](../src/ClubLobby.tsx) · [房间管理](../src/ClubRooms.tsx) · [联机入口](../src/roomLease.ts) · [语言](../src/i18n.ts) |
 | 节点目录与入房审批 | [客户端选路](../src/directory.ts) · [加密审批](../src/roomNumber.ts) · [目录服务](../server/src/registry.rs) · [房间号服务](../server/src/numbers.rs) · [节点管理](../server/REGISTRY.md) |
 | 建房、换向与双栈回退 | [房间逻辑](../src/rtc.ts) · [连接选路](../src/rtcLink.ts) · [跨网测试](../tests/wan.spec.ts) |

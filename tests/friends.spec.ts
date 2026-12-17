@@ -21,8 +21,8 @@ test('friends require consent and support status, temporary messages, invitation
   browser,
 }) => {
   const other = await browser.newPage({ locale: 'zh-CN', viewport: { width: 600, height: 480 } })
-  await club.login(page, 'alice@example.test', '小月')
-  await club.login(other, 'bob@example.test', '小鱼')
+  await club.register(page, 'alice@example.test', '小月')
+  await club.register(other, 'bob@example.test', '小鱼')
   const alice = await open(page)
   const bob = await open(other)
   const uid = await bob.locator('.friend-own code').innerText()
@@ -79,7 +79,7 @@ test('friends require consent and support status, temporary messages, invitation
 })
 
 test('friends validates UID locally and adapts to a narrow English window', async ({ club, page }) => {
-  await club.login(page, 'kai@example.test', '小开')
+  await club.register(page, 'kai@example.test', '小开')
   const panel = await open(page)
   const uid = await panel.locator('.friend-own code').innerText()
   await panel.getByRole('button', { name: '添加好友' }).click()
@@ -112,7 +112,7 @@ test('the saved room roster adds a namesake by account, opens the right chat and
   const other = await browser.newPage({ locale: 'zh-CN', viewport: { width: 760, height: 520 } })
   const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
   async function login(p: Page, email: string) {
-    await club.login(p, email, '同名队友')
+    await club.register(p, email, '同名队友')
     const panel = await open(p)
     const id = await panel.locator('.friend-own code').innerText()
     await panel.press('Escape')

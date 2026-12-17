@@ -40,7 +40,7 @@ import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, localIPv6, native, post } from './platform'
-import { Avatar, err, Modal, ProfileField, readSettings, type Settings, Title, Toggle } from './shared'
+import { Avatar, err, Modal, readSettings, type Settings, Title, Toggle } from './shared'
 import {
   type AccountClient,
   LocalSignOutError,
@@ -48,7 +48,8 @@ import {
   restoreLogin,
   type SavedRoom,
 } from './account'
-import { Language, Login, ManageAccount } from './AccountPanel'
+import { Login } from './Login'
+import { Language, ManageAccount } from './AccountPanel'
 import { ClubLobby } from './ClubLobby'
 import { JoinClub, NewRoom, RoomManager } from './ClubRooms'
 import { FriendsPanel, useFriends } from './Friends'
@@ -58,6 +59,7 @@ import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
 import './style.css'
 import './account.css'
 import './light.css'
+import './login.css'
 
 void cleanFileCache()
 
@@ -86,7 +88,6 @@ type Session = { room: Room; voice: Voice; broadcast: boolean; lease?: RoomLease
 function App() {
   const language = useSyncExternalStore(onLanguageChange, languageSnapshot)
   const [local, save] = useState(readSettings)
-  const [guestDraft, draft] = useState(() => ({ name: local.name, avatar: local.avatar }))
   const [client, setClient] = useState<AccountClient>()
   const [accountMuted, setAccountMuted] = useState(true)
   const [avatar, setAvatar] = useState('')
@@ -119,6 +120,7 @@ function App() {
       }
     : local
   const [first, setFirst] = useState(!p.name)
+  const [editingLogin, setEditingLogin] = useState(false)
   const [panel, open] = useState<Panel>(''),
     [page, tab] = useState(0)
   const [problem, setProblem] = useState<ConnectionIssue>()
@@ -282,7 +284,6 @@ function App() {
     activeAccount.current?.dispose()
     activeAccount.current = next
     setClient(next)
-    draft({ name: local.name, avatar: local.avatar })
     setAccountMuted(true)
     setToast('')
     setQuick(false)
@@ -523,7 +524,8 @@ function App() {
       return notice(t('邀请链接无效，请让房主重新发送'))
     if (current.current) return notice(t('你已在房间或正在加入。切换房间前请先退出当前会话。'))
     if (panel === 'join' && joinText === incoming) return
-    if (panel && !(panel === 'join' && !joinText)) return notice(t('请先完成当前操作，再打开邀请链接'))
+    if ((first && editingLogin) || (panel && !(panel === 'join' && !joinText)))
+      return notice(t('请先完成当前操作，再打开邀请链接'))
     setProblem(undefined)
     pwd('')
     join(incoming)
@@ -784,44 +786,21 @@ function App() {
               </h1>
             </div>
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!guestDraft.name.trim() || /[\u202a-\u202e\u2066-\u2069]/.test(guestDraft.name))
-                return notice(t('请填写有效昵称'))
-              patch({ name: guestDraft.name.trim(), avatar: guestDraft.avatar })
-              setFirst(false)
-            }}
-          >
-            <h1>{t('欢迎来到织界')}</h1>
-            <p>{t('登录就能保存房间，和好友随时开黑。')}</p>
-            <button
-              type="button"
-              className="btn primary full large email-start"
-              onClick={() => {
-                setPendingClub('')
-                open('login')
-              }}
-            >
-              <Mail />
-              {t('邮箱登录')}
-              <ArrowRight />
-            </button>
-            <div className="row guest-start">{t('或用昵称临时组队')}</div>
-            <ProfileField
-              value={guestDraft}
-              patch={(v) => draft((prev) => ({ ...prev, ...v }))}
-              notice={notice}
-            />
-            <button className="btn full large as-guest" disabled={!guestDraft.name.trim()}>
-              {t('进入大厅')}
-              <ArrowRight />
-            </button>
-            <small className="row">
-              <ShieldCheck size={15} />
-              {t('游客的房间不会保存')}
-            </small>
-          </form>
+          <div className="auth-pane">
+            {panel !== 'login' && (
+              <Login
+                center={p.center}
+                accept={accept}
+                close={close}
+                notice={notice}
+                onEditing={setEditingLogin}
+                enterGuest={(profile) => {
+                  patch(profile)
+                  setFirst(false)
+                }}
+              />
+            )}
+          </div>
         </div>
       ) : inside ? (
         <RoomView
@@ -995,7 +974,7 @@ function App() {
           key={pendingClub}
           center={p.center}
           invitedCenter={parseRoomInvite(pendingClub)?.center}
-          nickname={first ? guestDraft.name : p.name}
+          nickname={p.name}
           close={() => {
             setPendingClub('')
             close()

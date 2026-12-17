@@ -5,15 +5,17 @@
 ## 第一次打开
 
 1. 使用 Windows 10 或 11 的 64 位版本，确保已安装 Microsoft Edge WebView2。便携版请先完整解压，保留所有文件，再打开 `WeavoraLite.exe`。安装版可从开始菜单启动。两版请勿同时运行。
-2. 点击顶栏的地球切换语言，点击问号随时查看离线指南。邮箱登录能保留房间和好友。请和队友使用同一版客户端、同一主站。主站还没有开通邮件时，可用昵称临时组队。
-3. 在「创建房间」里创建并进入，点击「邀请队友」。保存的房间用链接申请加入，房主或管理员在「管理房间」里审核。临时组队可以用九位房间号或完整邀请。保持邮箱验证码私密。
+2. 点击顶栏的地球切换语言，点击问号随时查看离线指南。请和队友使用同一版客户端、同一主站。用邮箱和密码登录可保留房间和好友。只玩一局可选「匿名登录」，确认或修改昵称后点「进入大厅」。
+3. 在「创建房间」里创建并进入，点击「邀请队友」。保存的房间用链接申请加入，房主或管理员在「管理房间」里审核。临时组队可以用九位房间号或完整邀请。请勿分享密码或邮箱验证码。
 4. 戴上耳机试麦。语音和文字聊天使用普通权限即可。想一起玩游戏，双方点「游戏联机」并允许 Windows 授权，再点开服队友的头像，选「测试联机」。在游戏里用这位队友的游戏地址和游戏端口直接连接。
+
+**第一次登录**。点「注册账号」，用邮箱验证码完成注册并设置密码。以前用验证码登录的老玩家请点「忘记密码？」，验证原邮箱后设置密码。重设密码后其他设备会退出登录。以后直接用邮箱和密码登录即可。
 
 **收起窗口继续玩**。点主窗口的 × 或按 `Alt+F4`，默认收起到系统托盘。你仍保持登录，语音和游戏联机继续。**麦克风和屏幕共享不会自动关闭。** 单击时钟旁的织界图标或再次打开同一个 `WeavoraLite.exe` 即可回来。托盘不可用时，窗口会最小化到任务栏。
 
 **结束运行**。右键托盘图标选「退出织界」，也可以点设置窗口左下角的「退出织界」。想让 × 直接退出，在「通用设置」里关闭「关闭主窗口时收起到托盘」。最小化按钮可以单独设置。
 
-**受邀参加 IP 测试时**，先确认这是可信的测试主站。打开「邮箱登录」，选择「使用其他主站 → 登录自己部署的主站」，填写公网 IP 和端口，核对后勾选「IP 测试模式」。已在网络设置里选择明文 IP 中心的玩家可直接勾选。连接未加密，只用测试邮箱和带 `[IP TEST]` 的验证码。请把完整邀请粘贴到织界，退出后不会保持登录。
+**受邀参加 IP 测试时**，先确认这是可信的测试主站。在登录页选择「使用其他主站 → 登录自己部署的主站」，填写公网 IP 和端口，核对后勾选「IP 测试模式」。已在网络设置里选择明文 IP 中心的玩家可直接勾选。连接未加密，只用测试邮箱和带 `[IP TEST]` 的验证码，切勿输入账号密码。请把完整邀请粘贴到织界，退出后不会保持登录。
 
 **用手机热点时**，打开邀请，等待织界自动从两边尝试。不用换人建房或关闭 IPv6。点队友头像，在「连接详情」里看是否「已直连」。直连也会消耗手机流量。临时组队不使用服务器中转。固定房间需要主站开通这条备用线路。
 
@@ -26,13 +28,17 @@
 ## Getting started
 
 1. Use 64-bit Windows 10 or 11 with Microsoft Edge WebView2. For the portable version, extract all files into one folder and open `WeavoraLite.exe`. For the installed version, use the Start menu. Run one copy at a time.
-2. Use the globe to change language and the question mark to open the offline guide. Email sign-in keeps your rooms and friends on the main server you choose. Use the same app version and main server as your teammates. If email is unavailable, enter a nickname to play as a guest.
-3. Select **Create room**, then **Invite players**. For a saved room, send the link to your friends. The room owner or an admin reviews requests under **Manage room**. Quick games also support a nine-digit room number or a full invite. Keep your email code private.
+2. Use the globe to change language and the question mark to open the offline guide. Use the same app version and main server as your teammates. Sign in with your email and password to keep rooms and friends. For a quick game, choose **Continue as guest**, keep or edit your nickname, then select **Enter lobby**.
+3. Select **Create room**, then **Invite players**. For a saved room, send the link to your friends. The room owner or an admin reviews requests under **Manage room**. Quick games also support a nine-digit room number or a full invite. Keep your password and email codes private.
 4. Put on headphones and test your mic. Chat and voice work without administrator rights. To play a game, both players enable **Game link** and approve the Windows prompt. Click the avatar of the person hosting the game and select **Test link**. In the game, connect to their **Game address** and the port shown by the game.
+
+**First sign-in.** Choose **Create account** to verify your email with a code and set a password. If you used to sign in with codes, choose **Forgot password?** to set your first password using your original email. A reset signs out your other devices. Next time, use your email and password.
 
 **Keep playing in the background.** By default, clicking × on the main window or pressing `Alt+F4` hides Weavora in the system tray. You stay signed in and connected to voice chat and Game link. **An active mic or screen share stays on.** Click the Weavora icon by the clock or open the same `WeavoraLite.exe` again to return. If the tray is unavailable, the window minimizes to the taskbar.
 
 **Quit the app.** Right-click the tray icon and select **Quit Weavora Lite**, or click the same button at the bottom left of Settings. To make × quit the app, turn off **Hide to the system tray when closing the main window** under **General**. The Minimize button has its own setting.
+
+**Invited to an IP test?** Verify the server address and port before enabling **IP test mode**. This connection is unencrypted. Use a test email and only codes marked `[IP TEST]`. Never enter your account password here.
 
 **Using a mobile hotspot?** Open the invite and let Weavora try connecting from both sides. You can keep the same host and leave IPv6 on. Click your teammate’s avatar and look for **Direct** under **Connection details**. A direct connection still uses mobile data. Server relay is available only in saved rooms when the main server offers it.
 

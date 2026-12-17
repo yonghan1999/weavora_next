@@ -996,7 +996,7 @@ test('revoking one login drops its direct and teammate routes but keeps another 
       player(club, oldPage, 'Bob'),
       player(club, third, 'Carol'),
     ])
-    const current = await player(club, newPage, await changeLoginMailbox(oldPlayer, club.code))
+    const current = await player(club, newPage, await changeLoginMailbox(oldPlayer, club.code), 'login')
     const roomId = await setup(owner, oldPlayer, peer)
     const a = await enter(owner, roomId)
     const b = await enter(oldPlayer, roomId, 'mesh')
@@ -1190,7 +1190,7 @@ async function changeLoginMailbox(
   oldPlayer: Player,
   code: (email: string, purpose?: string) => Promise<string>,
 ) {
-  // Two real logins of one account without waiting for a resend interval.
+  // A new login uses the same password at the new email address.
   // The original session survives this mailbox change.
   const email = 'bob@example.test'
   const next = 'river@example.test'
@@ -1226,7 +1226,7 @@ for (const delayed of [false, true]) {
           player(club, oldPage, 'Bob'),
         ])
         const next = await changeLoginMailbox(oldPlayer, club.code)
-        const current = await player(club, await context.newPage(), next)
+        const current = await player(club, await context.newPage(), next, 'login')
         const roomId = await setup(owner, oldPlayer)
         const a = await enter(owner, roomId)
         const gate = await a.evaluateHandle(({ lease }, delayed) => {

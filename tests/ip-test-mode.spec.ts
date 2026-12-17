@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { test } from './clubServer'
+import { test, testPassword } from './clubServer'
 import { audit } from './uiAudit'
 
 const host = '101.42.1.164:18080'
@@ -32,8 +32,13 @@ test('only a canonical public numeric server can be used for a test login or pas
   const checks = await page.evaluate(
     async ({ center, host, email }) => {
       const module = '/src/account.ts'
-      const { loginCode, ipTestServer, parseRoomInvite, ServiceError }: typeof import('../src/account') =
-        await import(module)
+      const {
+        login,
+        loginCode,
+        ipTestServer,
+        parseRoomInvite,
+        ServiceError,
+      }: typeof import('../src/account') = await import(module)
       const invalid = [
         'ws://localhost:8080/ws',
         'ws://127.0.0.1/ws',
@@ -51,15 +56,36 @@ test('only a canonical public numeric server can be used for a test login or pas
       const rejected = await Promise.all(
         [center, ...invalid.map((ipTest) => ({ ipTest }))].map(async (server) => {
           try {
-            await loginCode(server, email)
+            await loginCode(server, email, typeof server === 'string' ? 'register' : 'login')
             return false
           } catch (error) {
             return error instanceof ServiceError && error.code === 'tls_required'
           }
         }),
       )
+      const unsafe = [
+        login({ ipTest: center }, email, { action: 'login', password: 'This must stay local' }),
+        login({ ipTest: center }, email, {
+          action: 'register',
+          password: 'This must stay local',
+          name: '',
+          code: '000000',
+        }),
+        login({ ipTest: center }, email, {
+          action: 'reset',
+          password: 'This must stay local',
+          code: '000000',
+        }),
+      ]
+      const blocked = await Promise.allSettled(unsafe)
       return {
         rejected: rejected.every(Boolean),
+        noPlaintextPasswords: blocked.every(
+          (result) =>
+            result.status === 'rejected' &&
+            result.reason instanceof ServiceError &&
+            result.reason.code === 'tls_required',
+        ),
         invalid: invalid.some((value) => ipTestServer(value) || parseRoomInvite(value + invite)),
         parsed: [host, center, 'http://' + host].map(ipTestServer),
         ipv6: ipTestServer('[2606:4700:4700::1111]:18080'),
@@ -71,6 +97,7 @@ test('only a canonical public numeric server can be used for a test login or pas
   )
   expect(checks).toEqual({
     rejected: true,
+    noPlaintextPasswords: true,
     invalid: false,
     parsed: [center, center, center],
     ipv6: 'ws://[2606:4700:4700::1111]:18080/ws',
@@ -85,30 +112,42 @@ test('changing the test destination or turning the switch off clears consent and
 }) => {
   const unexpected = await isolate(page)
   await page.goto('/')
-  await button(page, '邮箱登录').click()
+  const password = page.getByLabel('密码', { exact: true })
+  await expect(password).toHaveAttribute('autocomplete', 'current-password')
+  await password.fill(testPassword)
   await page.getByText('使用其他主站', { exact: true }).click()
   await page.getByRole('checkbox', { name: '登录自己部署的主站' }).check()
   const destination = page.getByLabel(/主站域名/)
   await destination.fill('join.example.org')
   await expect(mode(page)).toHaveCount(0)
+  await expect(password).toHaveValue('')
+  await expect(password).toHaveAttribute('autocomplete', 'off')
+  await password.fill(testPassword)
   await destination.fill(center)
-  await expect(page.getByLabel('邮箱地址')).toBeDisabled()
+  await expect(page.getByLabel('邮箱', { exact: true })).toBeDisabled()
+  await expect(password).toHaveCount(0)
+  await expect(button(page, '登录并进入大厅')).toBeDisabled()
   await destination.fill(host)
+  await expect(password).toHaveValue('')
   await expect(mode(page)).not.toBeChecked()
   await mode(page).check()
-  await page.getByLabel('邮箱地址').fill(email)
+  await expect(password).toHaveCount(0)
+  await page.getByLabel('邮箱', { exact: true }).fill(email)
   await page.getByLabel('邮箱验证码').fill('123456')
   await mode(page).uncheck()
-  await expect(page.getByLabel('邮箱地址')).toHaveValue('')
-  await expect(page.getByLabel('邮箱验证码')).toHaveValue('')
+  await expect(page.getByLabel('邮箱', { exact: true })).toHaveValue('')
+  await expect(page.getByLabel('邮箱验证码')).toHaveCount(0)
+  await expect(password).toHaveValue('')
   await mode(page).check()
-  await page.getByLabel('邮箱地址').fill(email)
+  await page.getByLabel('邮箱', { exact: true }).fill(email)
   await page.getByLabel('邮箱验证码').fill('123456')
   await destination.fill('101.42.1.164:18081')
   await expect(mode(page)).not.toBeChecked()
-  await expect(page.getByLabel('邮箱地址')).toHaveValue('')
-  await expect(page.getByLabel('邮箱验证码')).toHaveValue('')
-  await expect(button(page, '登录并进入大厅')).toBeDisabled()
+  await expect(page.getByLabel('邮箱', { exact: true })).toHaveValue('')
+  await expect(page.getByLabel('邮箱验证码')).toHaveCount(0)
+  await expect(password).toHaveValue('')
+  await button(page, '登录').click()
+  await expect(page.getByRole('alert')).toContainText('请检查邮箱地址')
   expect(unexpected).toEqual([])
 })
 
@@ -122,19 +161,20 @@ test('English IP testing warns about plaintext on a compact screen and never dow
   }, center)
   await page.goto('/')
   await page.locator('header select').selectOption('en')
-  await button(page, 'Sign in with email').click()
   const option = page.getByRole('checkbox', { name: 'IP test mode' })
   await expect(option).not.toBeChecked()
   await expect(option).toHaveAccessibleDescription(/intercepted/)
-  await page.route('https://api.weavora.nullptr.work/v1/account/code', (r) => r.abort())
-  const secured = page.waitForRequest('https://api.weavora.nullptr.work/v1/account/code')
+  await page.route('https://api.weavora.nullptr.work/v1/account/login', (r) => r.abort())
+  const secured = page.waitForRequest('https://api.weavora.nullptr.work/v1/account/login')
   await page.getByPlaceholder('name@example.com').fill(email)
-  await button(page, 'Send code').click()
+  await page.getByLabel('Password', { exact: true }).fill(testPassword)
+  await button(page, 'Sign in').click()
   await secured
   await expect(page.getByRole('alert')).toBeVisible()
   await expect(option).not.toBeChecked()
   await option.check()
   await expect(page.getByPlaceholder('name@example.com')).toHaveValue('')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Unencrypted', { exact: true })).toBeVisible()
   await audit(page, 'ip-login-en')
   expect(unexpected).toEqual([])
@@ -159,10 +199,9 @@ test('the guest IP setting cannot opt in and a disabled server cannot redirect v
         })
   })
   await page.goto('/')
-  await button(page, '邮箱登录').click()
   await expect(mode(page)).not.toBeChecked()
   await mode(page).check()
-  await page.getByLabel('邮箱地址').fill(email)
+  await page.getByLabel('邮箱', { exact: true }).fill(email)
   await button(page, '获取验证码').click()
   await expect(page.getByRole('alert')).toContainText('主站未开启 IP 测试模式')
   await button(page, '获取验证码').click()
@@ -173,7 +212,7 @@ test('the guest IP setting cannot opt in and a disabled server cannot redirect v
 
 test('a saved HTTPS session never sends credentials to a pasted test invitation', async ({ page, club }) => {
   const unexpected = await isolate(page)
-  await club.login(page, email, '蓝天', true)
+  await club.register(page, email, '蓝天', true)
   await button(page, '加入房间').click()
   await page.getByLabel('房间号或邀请').fill(center + '#room=' + 'a'.repeat(32))
   await expect(page.getByRole('alert')).toContainText('其他主站')
@@ -186,6 +225,26 @@ test('a saved HTTPS session never sends credentials to a pasted test invitation'
   await expect(page.locator('.club-profile')).toContainText('蓝天')
   expect(unexpected).toEqual([])
 })
+
+async function signIn(p: Page, code: (email: string) => Promise<string>, address: string, nickname: string) {
+  await expect(mode(p)).not.toBeChecked()
+  await mode(p).check()
+  await expect(p.getByLabel('密码', { exact: true })).toHaveCount(0)
+  await expect(p.getByRole('checkbox', { name: /保持登录/, disabled: false })).toHaveCount(0)
+  await p.getByLabel('邮箱', { exact: true }).fill(address)
+  await button(p, '获取验证码').click()
+  await expect(p.getByRole('button', { name: /秒后重发/ })).toBeVisible()
+  await p.getByLabel('邮箱验证码').fill(await code(address))
+  await p.getByLabel('昵称（可选）').fill(nickname)
+  const request = p.waitForRequest(api + 'account/login')
+  await button(p, '登录并进入大厅').click()
+  const payload = (await request).postDataJSON()
+  expect(payload.remember).toBe(false)
+  expect(payload).not.toHaveProperty('password')
+  await expect(p.locator('.club-profile')).toContainText(nickname)
+  await expect(p.locator('.ip-test-badge')).toBeVisible()
+  expect(await p.evaluate(() => localStorage.getItem('weavora.remember'))).toBeNull()
+}
 
 test('test logins on the selected IP support friends, room approval and WebRTC without persisting credentials', async ({
   page,
@@ -201,24 +260,7 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
       await p.goto('/')
     }),
   )
-  async function signIn(p: Page, address: string, nickname: string) {
-    await expect(mode(p)).not.toBeChecked()
-    await mode(p).check()
-    await expect(p.getByRole('checkbox', { name: /保持登录/, disabled: false })).toHaveCount(0)
-    await p.getByLabel('邮箱地址').fill(address)
-    await button(p, '获取验证码').click()
-    await expect(p.getByRole('button', { name: /秒后重发/ })).toBeVisible()
-    await p.getByLabel('邮箱验证码').fill(await club.code(address))
-    await p.getByLabel('首次使用的昵称').fill(nickname)
-    const request = p.waitForRequest(api + 'account/login')
-    await button(p, '登录并进入大厅').click()
-    expect((await request).postDataJSON().remember).toBe(false)
-    await expect(p.locator('.club-profile')).toContainText(nickname)
-    await expect(p.locator('.ip-test-badge')).toBeVisible()
-    expect(await p.evaluate(() => localStorage.getItem('weavora.remember'))).toBeNull()
-  }
-  await button(page, '邮箱登录').click()
-  await signIn(page, email, '夏夜')
+  await signIn(page, club.code, email, '夏夜')
   await button(page, '加入房间').click()
   await page.getByLabel('房间号或邀请').fill(center.replace('18080', '18081') + '#room=' + 'b'.repeat(32))
   await expect(page.getByRole('alert')).toContainText('其他主站')
@@ -236,13 +278,14 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await expect(link).toHaveValue(/^ws:\/\/101\.42\.1\.164:18080\/ws#room=[0-9a-f]{32}$/)
   const invite = await link.inputValue()
   await page.keyboard.press('Escape')
+  await button(guest, '匿名登录').click()
   await guest.getByPlaceholder('输入你的昵称').fill('青山')
   await button(guest, '进入大厅').click()
   await guest.getByLabel('房间号或邀请').fill(invite)
   await button(guest, '加入').click()
-  await expect(guest.getByLabel('邮箱地址')).toBeDisabled()
+  await expect(guest.getByLabel('邮箱', { exact: true })).toBeDisabled()
   await expect(button(guest, '获取验证码')).toBeDisabled()
-  await signIn(guest, 'other@example.test', '青山')
+  await signIn(guest, club.code, 'other@example.test', '青山')
   await button(guest, '申请加入').click()
   await expect(guest.getByText('已提交申请')).toBeVisible()
   await page.locator('.club-manage').click()
@@ -267,10 +310,30 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   const revoke = page.waitForResponse(api + 'account/logout')
   await button(page, '退出登录').click()
   expect((await revoke).ok()).toBe(true)
-  await button(page, '邮箱登录').click()
   await expect(mode(page)).not.toBeChecked()
   await guest.reload()
   await expect(button(guest, '邮箱登录')).toBeVisible()
   expect(unexpected.flat()).toEqual([])
   await guest.close()
+})
+
+test('isolated IP sign-in clears a draft password and returns to HTTPS after logout', async ({
+  page,
+  club,
+}) => {
+  const unexpected = await isolate(page)
+  await club.attach(page, center)
+  await page.goto('/')
+  const password = page.getByLabel('密码', { exact: true })
+  await password.fill(testPassword)
+  await signIn(page, club.code, email, '山海')
+  await page.locator('.club-profile').click()
+  const revoke = page.waitForResponse(api + 'account/logout')
+  await button(page, '退出登录').click()
+  expect((await revoke).ok()).toBe(true)
+  await expect(mode(page)).not.toBeChecked()
+  await expect(password).toHaveValue('')
+  await expect(button(page, '登录')).toBeVisible()
+  await expect(page.getByLabel('邮箱验证码')).toHaveCount(0)
+  expect(unexpected).toEqual([])
 })

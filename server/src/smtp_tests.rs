@@ -27,6 +27,8 @@ async fn encrypted_loopback_mail() {
         ("starttls", "change", true),
         ("tls", "new", true),
         ("starttls", "delete", true),
+        ("tls", "register", true),
+        ("starttls", "reset", true),
         ("plaintext", "login", false),
         ("untrusted", "login", false),
     ] {

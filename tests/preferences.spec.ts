@@ -6,8 +6,8 @@ test('signed-in players can clear all their local rooms only after confirming fr
   club,
 }) => {
   await page.setViewportSize({ width: 760, height: 520 })
-  const login = page.waitForResponse('**/v1/account/login')
-  await club.login(page, 'settings@example.test', '雨夜')
+  const login = page.waitForResponse('**/v1/account/register')
+  await club.register(page, 'settings@example.test', '雨夜')
   const accountId: string = (await (await login).json()).user.id
   const history = (seed = false) =>
     page.evaluate(
@@ -181,7 +181,7 @@ for (const remember of [false, true]) {
     page,
     club,
   }) => {
-    await club.login(page, 'profile@example.test', '秋叶', remember)
+    await club.register(page, 'profile@example.test', '秋叶', remember)
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const prefs = page.locator('.prefs')
     const history = prefs.getByRole('switch', { name: '在本机保存房间文字消息' })
@@ -232,7 +232,7 @@ for (const remember of [false, true]) {
     const signedOut = page.waitForResponse('**/v1/account/logout')
     await button('退出登录').click()
     expect((await signedOut).status()).toBe(200)
-    await expect(button('邮箱登录')).toBeVisible()
+    await expect(button('登录')).toBeVisible()
     await expect.poll(vault).toBeNull()
   })
 }

@@ -40,6 +40,7 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   })
   await page.goto('/')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('匿名登录').click()
   await page.getByPlaceholder('输入你的昵称').fill('雨音')
   await button('进入大厅').click()
   await expect(page.getByRole('heading', { name: '在线联机' })).toBeVisible()
@@ -250,6 +251,7 @@ test('private invitation addresses are distinguished from public signaling and m
   page,
 }) => {
   await page.goto('/')
+  await page.getByRole('button', { name: '匿名登录', exact: true }).click()
   await page.getByPlaceholder('输入你的昵称').fill('晴空')
   await page.getByRole('button', { name: '进入大厅' }).click()
   const invite = 'ws://192.168.1.12:4567/ws#abcdefghijklmnopqrstuv'

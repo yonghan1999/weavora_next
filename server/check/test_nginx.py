@@ -159,6 +159,9 @@ class NginxTest(ProxyCase):
             self.assertEqual([n["url"] for n in nodes if n["official"]], [PUBLIC, ALIAS])
         for path in ("/v1/register", "/v1/heartbeat"):
             self.assertEqual(self.request(self.http, path, 200, post=""), b"Original site")
+        for path in ("/v1/account/login", "/v1/account/register", "/v1/account/reset"):
+            self.assertEqual(self.request(self.http, path, 200, post="{}"), b"Original site")
+            self.request(self.https, path, 400, post="{}")
         for path in ("/v1/account/me", "/v1/rooms/list", "/v1/social/list"):
             self.assertEqual(self.request(self.http, path, 200, post="{}"), b"Original site")
             self.assertEqual(json.loads(self.request(self.https, path, 401, post="{}"))["error"], "unauthorized")
@@ -171,6 +174,7 @@ class NginxTest(ProxyCase):
         self.check_shared_paths()
         for port in (self.http, self.https):
             for path in ("/numbers", "/v1/nodes", "/v1/register", "/v1/heartbeat",
+                         "/v1/account/login", "/v1/account/register", "/v1/account/reset",
                          "/v1/account/me", "/v1/rooms/list", "/v1/social/list"):
                 self.assertEqual(self.request(port, path, 200), b"Original site")
 

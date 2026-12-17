@@ -1,6 +1,6 @@
 //! Browser bindings, proxy trust and backpressure. Neither SQLite nor SMTP
 //! runs under a signaling lock, and SMTP never holds a database transaction.
-use super::{Accounts, Api, BAD, INTERNAL, IpTest, Mail, Reply, digest, now_ms};
+use super::{Accounts, Api, BAD, INTERNAL, IpTest, Mail, Reply, Work, digest, now_ms, password};
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, uri::Authority},
@@ -244,6 +244,19 @@ impl Accounts {
         } else {
             None
         };
+        // Admit a party logging in together. Do not tie up the general
+        // request slots while waiting for memory-hard password work.
+        let hash_slot = if test.is_none() && password::route(&path) {
+            let _waiting = self.pending_hashes.try_acquire().map_err(|_| "busy")?;
+            Some(
+                timeout(Duration::from_secs(3), self.hashes.clone().acquire_owned())
+                    .await
+                    .map_err(|_| "busy")?
+                    .map_err(|_| INTERNAL)?,
+            )
+        } else {
+            None
+        };
         let slot = self
             .requests
             .clone()
@@ -252,9 +265,19 @@ impl Accounts {
         let db = Arc::clone(state);
         let reply = spawn_blocking(move || {
             let _slot = slot;
-            db.lock()
-                .map_err(|_| INTERNAL)?
-                .dispatch(&path, &token, &body, ip, now_ms())
+            let _hash_slot = hash_slot;
+            let work =
+                db.lock()
+                    .map_err(|_| INTERNAL)?
+                    .begin(&path, &token, &body, ip, now_ms())?;
+            match work {
+                Work::Ready(reply) => Ok(reply),
+                Work::Password(attempt) => {
+                    let verified = attempt.compute()?;
+                    let mut state = db.lock().map_err(|_| INTERNAL)?;
+                    verified.finish(&mut state, now_ms())
+                }
+            }
         })
         .await
         .map_err(|_| INTERNAL)??;

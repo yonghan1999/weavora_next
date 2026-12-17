@@ -7,8 +7,6 @@ export default {
   确认邀请来源: 'Check the invite',
   '这个房间在另一个主站。请先和队友核对上方地址。':
     'This room is on another server. Check the address above with your teammate.',
-  '继续后，邮箱和验证码只会发送到这个主站，原来的账号和房间不会转过去。':
-    'If you continue, only this server will receive your email and code. Your existing account and rooms will stay where they are.',
   '地址正确，继续登录': 'Trust this server and sign in',
   '主站返回的内容不完整，请重试或检查主站版本。':
     'The server sent an incomplete response. Retry or check the server version.',
@@ -58,11 +56,39 @@ export default {
   同一网络内公开的房间会显示在这里: 'Public rooms on your network will appear here.',
   '声入其境，': 'Get together.',
   '一起开黑。': 'Play together.',
-  欢迎来到织界: 'Welcome to Weavora',
-  '登录就能保存房间，和好友随时开黑。': 'Sign in to save rooms and play with friends anytime.',
-  或用昵称临时组队: 'Or use a nickname for a quick game',
+  欢迎回来: 'Welcome back',
+  '还没有账号？': 'New here?',
+  注册账号: 'Create account',
+  登录: 'Sign in',
+  匿名登录: 'Continue as guest',
+  '玩家{n}': 'Player{n}',
+  '用昵称即可组队，房间不会保存。': 'Play with a nickname. Guest rooms aren’t saved.',
+  返回登录: 'Back to sign in',
+  邮箱: 'Email',
+  密码: 'Password',
+  请输入密码: 'Enter your password',
+  显示密码: 'Show password',
+  隐藏密码: 'Hide password',
+  '邮箱或密码不正确，请重试。': 'Incorrect email or password. Try again.',
+  '密码需要 8 到 128 个字符，不能全是空格。':
+    'Use 8 to 128 characters, including at least one non-space character.',
+  '8 到 128 个字符': '8 to 128 characters',
+  '昵称（可选）': 'Nickname (optional)',
+  留空自动生成: 'Leave blank for a suggested name',
+  '保持登录 30 天': 'Stay signed in for 30 days',
+  '仅在私人电脑上勾选。': 'Only use this on a private computer.',
+  '忘记密码？': 'Forgot password?',
+  重设密码: 'Reset password',
+  首次设置密码: 'Set your first password',
+  '这个邮箱尚未注册。': 'This email isn’t registered yet.',
+  注册并登录: 'Register and sign in',
+  重设密码并登录: 'Reset password and sign in',
+  '验证一次邮箱，下次用密码登录。': 'Verify your email once, then sign in with your password.',
+  '以前用验证码登录？在这里设置密码。重设后，其他设备将退出登录。':
+    'Previously used email codes? Set your first password here too. This signs you out on other devices.',
+  '登录信息将发送到这个主站。请勿在不同主站使用相同的密码。':
+    'This server will receive your sign-in details. Use a different password for each server.',
   进入大厅: 'Enter lobby',
-  游客的房间不会保存: 'Guest rooms aren’t saved.',
   请填写有效昵称: 'Enter a valid nickname.',
   '正在打开大厅…': 'Opening lobby…',
   '正在连接队友，请稍候…': 'Connecting to your team…',
@@ -240,16 +266,8 @@ export default {
   重新发送: 'Resend',
   '{n} 秒后重发': 'Resend in {n}s',
   '本机无法记住登录，下次请重新验证。': 'This device couldn’t save your sign-in. Verify again next time.',
-  '登录后可以保存房间、添加好友，换台电脑也能继续玩。首次验证会自动创建账号。':
-    'Save rooms, add friends and play on another PC. Your first sign-in creates your account.',
-  邮箱地址: 'Email address',
   邮箱验证码: 'Email code',
-  '首次使用的昵称（可选）': 'First-time nickname (optional)',
   已有账号会沿用原昵称: 'Existing accounts keep their nickname',
-  '关闭客户端后退出，临时登录最长 24 小时。': 'Sign out on exit. Temporary sessions last up to 24 hours.',
-  '临时登录最长 24 小时。收起到托盘后仍在线，公共电脑请手动退出登录。':
-    'You stay signed in for up to 24 hours, even in the tray. Sign out on shared PCs.',
-  '保持登录 30 天，公共电脑请勿勾选': 'Stay signed in for 30 days on this private device',
   登录并进入大厅: 'Sign in and enter lobby',
   使用其他主站: 'Use another server',
   私人主站: 'Private server',
@@ -270,8 +288,6 @@ export default {
   '主站未开启 IP 测试模式，请联系管理员。': 'IP test mode is off on this server. Contact the administrator.',
   '连不上测试主站，请检查 IP、端口和服务器的测试开关。':
     'Cannot reach the test server. Check the IP and port, and make sure IP test mode is on at the server.',
-  '邮箱和验证码会发送至此主站。仅使用可信的站点，账号和房间在不同主站之间独立。':
-    'Only use a server you trust. It receives your email and code. Each server has its own accounts and rooms.',
   '请分别验证原邮箱和新邮箱。更换成功后，其他设备会退出登录。':
     'Verify both your current and new addresses. Other devices will be signed out.',
   '注销会永久删除你的账号、好友关系和你创建的房间。想保留房间，请先转让房主。':

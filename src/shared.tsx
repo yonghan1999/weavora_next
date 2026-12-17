@@ -274,11 +274,13 @@ export function ProfileField({
   patch,
   notice,
   maxLength = 32,
+  selectName = false,
 }: {
   value: Profile
   patch: Patch
   notice: Notice
   maxLength?: number
+  selectName?: boolean
 }) {
   async function pick(file?: File) {
     if (!file) return
@@ -330,6 +332,7 @@ export function ProfileField({
         {t('昵称')}
         <input
           autoFocus
+          onFocus={selectName ? (e) => e.target.select() : undefined}
           placeholder={t('输入你的昵称')}
           maxLength={maxLength}
           required

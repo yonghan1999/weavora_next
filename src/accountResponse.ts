@@ -28,6 +28,16 @@ const room = (r: Row) =>
 export function validResponse(path: string, data: Row) {
   switch (path) {
     case 'account/login':
+    case 'account/register':
+    case 'account/reset':
+      return (
+        row(data.user) &&
+        user(data.user) &&
+        text(data.user.email) &&
+        typeof data.token === 'string' &&
+        /^[a-f0-9]{64}$/.test(data.token) &&
+        count(data.expiresAt)
+      )
     case 'account/me':
     case 'account/profile':
     case 'account/email':

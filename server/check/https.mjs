@@ -312,6 +312,7 @@ async function client(name, server, dual, invite, signalMode, preferredCenter) {
   })
   await p.goto(app.resolvedUrls.local[0] + '#native=' + 'c'.repeat(64))
   if (server === undefined) {
+    await button(p, '匿名登录').click()
     await p.getByPlaceholder('输入你的昵称').fill(name)
     await button(p, '进入大厅').click()
     assert.deepEqual(connections, [])
@@ -606,6 +607,9 @@ try {
     '/v1/register',
     '/v1/heartbeat',
     '/v1/account/code',
+    '/v1/account/login',
+    '/v1/account/register',
+    '/v1/account/reset',
     '/v1/rooms/list',
     '/v1/social/list',
   ]) {
@@ -623,12 +627,23 @@ try {
     localStorage.weavora = JSON.stringify({ center: service.replace(/^https:/, 'wss:') + '/ws', stun: '' })
   }, trustedService)
   await account.goto(app.resolvedUrls.local[0])
-  await button(account, 'Sign in with email').click()
-  await account.getByLabel('Email address', { exact: true }).fill('loopback-mail@example.test')
+  const email = account.getByLabel('Email', { exact: true })
+  await email.fill('loopback-mail@example.test')
+  await account.getByLabel('Password', { exact: true }).fill('example-login-password')
+  const login = account.waitForResponse(
+    (response) =>
+      response.url() === trustedService + '/v1/account/login' && response.request().method() === 'POST',
+  )
+  await button(account, 'Sign in').click()
+  const rejected = await login
+  assert.equal(rejected.status(), 400)
+  assert.equal((await rejected.json()).error, 'invalid_credentials')
+  await button(account, 'Create account').click()
+  await email.fill('loopback-mail@example.test')
   const sent = account.waitForResponse(trustedService + '/v1/account/code')
   await button(account, 'Send code').click()
   assert.equal((await sent).status(), 503)
-  await expect(account.getByRole('dialog').getByRole('alert')).toContainText('send email')
+  await expect(account.getByRole('alert')).toContainText('send email')
   const statuses = await account.evaluate(async (service) => {
     const result = []
     for (const path of ['account/me', 'rooms/list', 'social/list']) {
@@ -648,7 +663,9 @@ try {
     Array.from({ length: 3 }, () => [401, 'unauthorized', 'no-store']),
   )
   await account.close()
-  console.log('PASS verified HTTPS mail-unavailable status and authenticated desktop CORS preflight')
+  console.log(
+    'PASS verified HTTPS password rejection, mail-unavailable status and authenticated desktop CORS preflight',
+  )
   const a = await client('甲', 'wss://' + authority + '/ws', true, undefined, 'custom')
   await button(a.p, '创建房间').click()
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
@@ -792,6 +809,7 @@ try {
     password,
     'incorrect-passphrase',
     'loopback-mail@example.test',
+    'example-login-password',
     'b'.repeat(64),
     fragment.slice(1),
     officialCode,

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { audit } from './uiAudit'
 
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
 async function start(page: Page, nickname: string) {
@@ -9,6 +10,7 @@ async function start(page: Page, nickname: string) {
       localStorage.setItem('weavora', JSON.stringify({ lanMode: true, stun: '' }))
   })
   await page.goto('/')
+  await click(page, '匿名登录')
   await page.getByPlaceholder('输入你的昵称').fill(nickname)
   await click(page, '进入大厅')
   await expect(page.getByText('房间大厅')).toBeVisible()
@@ -17,6 +19,48 @@ async function start(page: Page, nickname: string) {
     stun: '',
   })
 }
+
+test('a guest can go back, then join with a suggested nickname without contacting the account service', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  const requests: string[] = []
+  await page.route(/\/v1\/(?:ip-test\/)?account\//, (route) => {
+    requests.push(new URL(route.request().url()).pathname)
+    return route.abort()
+  })
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const nickname = page.getByPlaceholder('输入你的昵称')
+  const guest = button('匿名登录')
+  await expect(button('登录')).toBeInViewport({ ratio: 1 })
+  await expect(guest).toBeInViewport({ ratio: 1 })
+  await expect(nickname).toBeHidden()
+  const password = page.getByLabel('密码', { exact: true })
+  await password.fill('unsent-draft')
+  await guest.click()
+  await expect(nickname).toHaveValue(/\S/)
+  await expect(nickname).toBeFocused()
+  await expect(button('进入大厅')).toBeInViewport({ ratio: 1 })
+  await audit(page, 'guest-profile')
+  await nickname.fill('尚未确认')
+  await button('返回登录').click()
+  await expect(button('登录')).toBeVisible()
+  await expect(password).toHaveValue('')
+  await expect(nickname).toBeHidden()
+  await page.reload()
+  await guest.click()
+  await expect(nickname).toHaveValue(/\S/)
+  const suggested = await nickname.inputValue()
+  expect(suggested).not.toBe('尚未确认')
+  await nickname.press('Enter')
+  await expect(page.getByText('房间大厅')).toBeVisible()
+  await expect(page.locator('header .user')).toContainText(suggested)
+  await expect(button('邮箱登录')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('header .user')).toContainText(suggested)
+  expect(requests).toEqual([])
+})
 
 test('a guest stays in the room with chat, audio and invitation controls when the host leaves', async ({
   browser,
@@ -204,6 +248,7 @@ test('invalid saved voice options restore the default quality and processing', a
 test('player controls and trust prompts are visible in a compact online lobby', async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 520 })
   await page.goto('/')
+  await click(page, '匿名登录')
   await page.getByPlaceholder('输入你的昵称').fill('星野')
   await click(page, '进入大厅')
   const technical = /STUN|WebRTC|P2P|UDP|NAT|公网|候选|信令|IPv[46]/

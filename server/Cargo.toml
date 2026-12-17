@@ -19,8 +19,13 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
 
 [profile.release]
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# Keep the full password KDF cost practical in local development and tests.
+[profile.dev.package.argon2]
+opt-level = 3

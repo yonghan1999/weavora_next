@@ -25,6 +25,8 @@ use tokio::sync::Semaphore;
 #[path = "account_http.rs"]
 mod http;
 pub use http::route;
+#[path = "account_password.rs"]
+mod password;
 #[cfg(test)]
 #[path = "account_tests.rs"]
 mod tests;
@@ -153,6 +155,8 @@ pub struct Accounts {
     requests: Arc<Semaphore>,
     deliveries: Arc<Semaphore>,
     pending_mail: Semaphore,
+    hashes: Arc<Semaphore>,
+    pending_hashes: Semaphore,
 }
 impl Accounts {
     pub fn open(
@@ -201,6 +205,8 @@ impl Accounts {
             origins,
             requests: Arc::new(Semaphore::new(48)),
             pending_mail: Semaphore::new(24),
+            hashes: Arc::new(Semaphore::new(2)),
+            pending_hashes: Semaphore::new(12),
             deliveries: Arc::new(Semaphore::new(4)),
         })
     }
@@ -210,6 +216,11 @@ struct State {
     conn: Connection,
     codes: Codes,
     ip_test: bool,
+}
+
+enum Work<'a> {
+    Ready(Reply),
+    Password(password::Attempt<'a>),
 }
 
 enum Reply {
@@ -344,6 +355,9 @@ impl State {
             CREATE TABLE IF NOT EXISTS users(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
                 created_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS passwords(
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                hash TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(
                 id TEXT PRIMARY KEY, token_hash BLOB UNIQUE NOT NULL,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -373,6 +387,7 @@ impl State {
         })
     }
 
+    #[cfg(test)]
     fn dispatch(
         &mut self,
         path: &str,
@@ -381,11 +396,25 @@ impl State {
         ip: IpAddr,
         now: i64,
     ) -> Api<Reply> {
+        match self.begin(path, token, body, ip, now)? {
+            Work::Ready(reply) => Ok(reply),
+            Work::Password(attempt) => attempt.compute()?.finish(self, now),
+        }
+    }
+
+    fn begin<'a>(
+        &mut self,
+        path: &str,
+        token: &str,
+        body: &'a Value,
+        ip: IpAddr,
+        now: i64,
+    ) -> Api<Work<'a>> {
         let (section, action) = path
             .strip_prefix("/v1/")
             .and_then(|s| s.split_once('/'))
             .ok_or(BAD)?;
-        if !body.is_object() {
+        if !body.is_object() || (self.ip_test && body.get("password").is_some()) {
             return Err(BAD);
         }
         let Self {
@@ -394,13 +423,18 @@ impl State {
             ip_test,
         } = self;
         let tx = db(conn.transaction())?;
-        let public = section == "account"
-            && (action == "login" || (action == "code" && body["purpose"] == "login"));
+        let signing_in = password::route(path);
+        let public = signing_in
+            || (path == "/v1/account/code"
+                && matches!(
+                    body["purpose"].as_str(),
+                    Some("login" | "register" | "reset")
+                ));
         let auth = (!public).then(|| session(&tx, token, now));
         codes.admit(
             ip,
             auth.as_ref().and_then(|a| a.as_ref().ok()),
-            section == "account" && matches!(action, "login" | "email" | "delete"),
+            signing_in || (section == "account" && matches!(action, "email" | "delete")),
             now,
         )?;
         let reply = match (section, action) {
@@ -408,7 +442,8 @@ impl State {
                 let address = email(&body["email"])?;
                 let purpose = body["purpose"].as_str().ok_or(BAD)?;
                 let scope = match purpose {
-                    "login" => String::new(),
+                    "login" if *ip_test => String::new(),
+                    "register" | "reset" if !*ip_test => String::new(),
                     "change" | "delete" | "new" => {
                         let auth = auth.ok_or(AUTH)??;
                         if (purpose == "new") == (address == auth.email) {
@@ -420,7 +455,14 @@ impl State {
                 };
                 Reply::Email(codes.issue(ip, address, purpose, scope, now)?)
             }
-            ("account", "login") => Reply::Json(login(&tx, codes, body, now, !*ip_test)?),
+            ("account", "login") if *ip_test => Reply::Json(test_login(&tx, codes, body, now)?),
+            _ if signing_in => {
+                if *ip_test {
+                    return Err(BAD);
+                }
+                return password::Attempt::prepare(&tx, codes, action, body, now)
+                    .map(Work::Password);
+            }
             _ => {
                 let auth = auth.ok_or(AUTH)??;
                 let me = &auth.user;
@@ -438,50 +480,70 @@ impl State {
             }
         };
         db(tx.commit())?;
-        Ok(reply)
+        Ok(Work::Ready(reply))
     }
 }
 
-fn login(
-    tx: &Transaction<'_>,
-    codes: &mut Codes,
-    body: &Value,
-    now: i64,
-    allow_remember: bool,
-) -> Api<Value> {
+fn test_login(tx: &Transaction<'_>, codes: &mut Codes, body: &Value, now: i64) -> Api<Value> {
     let address = email(&body["email"])?;
-    let remember = allow_remember
-        && body
-            .get("remember")
-            .map(|v| v.as_bool().ok_or(BAD))
-            .transpose()?
-            .unwrap_or(false);
-    let device = match body.get("device") {
-        Some(d) => label(d, 48)?,
-        None => "Weavora",
-    };
+    let options = SessionOptions::parse(body, false)?;
     let name = body.get("name").map(|n| label(n, 20)).transpose()?;
     codes.verify(&address, "login", "", &body["code"], now)?;
     codes.consume(&address, "login");
-    let existing = db(tx
-        .query_row("SELECT id FROM users WHERE email=?", [&address], |row| {
+    let user_id = match find_user(tx, &address)? {
+        Some(uid) => uid,
+        None => create_user(tx, &address, name, now)?,
+    };
+    start_session(tx, &user_id, options, now)
+}
+
+fn find_user(tx: &Transaction<'_>, address: &str) -> Api<Option<String>> {
+    db(tx
+        .query_row("SELECT id FROM users WHERE email=?", [address], |row| {
             row.get(0)
         })
-        .optional())?;
-    let user_id = match existing {
-        Some(uid) => uid,
-        None => {
-            let uid = id()?;
-            let name = name
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("Player-{}", &uid[..6]));
-            db(tx.execute(
-                "INSERT INTO users(id,name,email,created_at) VALUES(?,?,?,?)",
-                params![uid, name, address, now],
-            ))?;
-            uid
-        }
-    };
+        .optional())
+}
+
+fn create_user(tx: &Transaction<'_>, address: &str, name: Option<&str>, now: i64) -> Api<String> {
+    let uid = id()?;
+    let name = name
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Player-{}", &uid[..6]));
+    db(tx.execute(
+        "INSERT INTO users(id,name,email,created_at) VALUES(?,?,?,?)",
+        params![uid, name, address, now],
+    ))?;
+    Ok(uid)
+}
+
+struct SessionOptions<'a> {
+    remember: bool,
+    device: &'a str,
+}
+
+impl<'a> SessionOptions<'a> {
+    fn parse(body: &'a Value, allow_remember: bool) -> Api<Self> {
+        let remember = allow_remember
+            && body
+                .get("remember")
+                .map(|v| v.as_bool().ok_or(BAD))
+                .transpose()?
+                .unwrap_or(false);
+        let device = match body.get("device") {
+            Some(d) => label(d, 48)?,
+            None => "Weavora",
+        };
+        Ok(Self { remember, device })
+    }
+}
+
+fn start_session(
+    tx: &Transaction<'_>,
+    user_id: &str,
+    SessionOptions { remember, device }: SessionOptions<'_>,
+    now: i64,
+) -> Api<Value> {
     let token = random::<32>()?;
     let expires = now + if remember { SESSION } else { TEMPORARY };
     let idle = (!remember).then_some(now + IDLE);
@@ -491,13 +553,13 @@ fn login(
         [now],
     ))?;
     db(tx.execute("DELETE FROM sessions WHERE id IN
-        (SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 15)",[&user_id]))?;
+        (SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 15)",[user_id]))?;
     db(tx.execute(
         "INSERT INTO sessions(id,token_hash,user_id,device,created_at,expires_at,idle_until)
         VALUES(?,?,?,?,?,?,?)",
         params![id()?, digest(&token), user_id, device, now, expires, idle],
     ))?;
-    Ok(json!({"token":token,"expiresAt":expires,"user":user(tx,&user_id)?}))
+    Ok(json!({"token":token,"expiresAt":expires,"user":user(tx,user_id)?}))
 }
 
 fn manage(
@@ -625,7 +687,8 @@ struct Codes {
     players: HashMap<String, Window>,
     global: Window,
     mailboxes: HashMap<String, Window>,
-    // A successful login or a mailbox change invalidates the challenge,
+    signins: HashMap<[u8; 32], Window>,
+    // Consuming a challenge or changing a mailbox invalidates codes,
     // but must not release that recipient's one-minute resend limit.
     cooldowns: HashMap<(String, String), i64>,
     pending: HashMap<(String, String), Challenge>,
@@ -653,6 +716,7 @@ impl Codes {
                     > now
             });
             self.players.retain(|_, w| w.reset > now);
+            self.signins.retain(|_, w| w.reset > now);
             self.mailboxes.retain(|_, w| w.reset > now);
             self.cooldowns.retain(|_, until| *until > now);
             self.pending.retain(|_, code| code.sent + MINUTE > now);
@@ -774,10 +838,12 @@ impl Codes {
         if slot.remaining == 0 || now >= slot.sent + 5 * MINUTE || slot.scope != scope {
             return Err(WRONG);
         }
-        slot.remaining -= 1;
+        // Count wrong guesses only. A valid code is rechecked after password
+        // hashing, then consumed atomically with the account mutation.
         if slot.hash.ct_eq(&digest(code)).into() {
             Ok(())
         } else {
+            slot.remaining -= 1;
             Err(WRONG)
         }
     }

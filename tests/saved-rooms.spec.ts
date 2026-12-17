@@ -48,7 +48,7 @@ test('saved rooms persist after logout, reload and explicit exit. Dissolve requi
   page,
   club,
 }) => {
-  await club.login(page, 'keeper@example.test', '青鸟', true)
+  await club.register(page, 'keeper@example.test', '青鸟', true)
   await create(page, '夜行小队')
   await leave(page)
   await page.reload()
@@ -66,7 +66,7 @@ test('saved rooms persist after logout, reload and explicit exit. Dissolve requi
   await page.locator('.club-profile').click()
   await button(page, '退出登录').click()
   await page.reload()
-  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(button(page, '登录')).toBeVisible()
 })
 
 test('the host can approve, mute, promote and leave while peers retain their role and can return', async ({
@@ -77,8 +77,8 @@ test('the host can approve, mute, promote and leave while peers retain their rol
   test.setTimeout(95000)
   const other = await browser.newPage({ locale: 'zh-CN', viewport: { width: 760, height: 520 } })
   await Promise.all([
-    club.login(page, 'alice@example.test', '凌霄'),
-    club.login(other, 'bob@example.test', '如风'),
+    club.register(page, 'alice@example.test', '凌霄'),
+    club.register(other, 'bob@example.test', '如风'),
   ])
   await create(page, '双排')
   await request(other, await invite(page))
@@ -121,7 +121,7 @@ test('a submitted invitation stays fixed until completion and dismissal cancels 
   club,
   page,
 }) => {
-  await club.login(page, 'queue@example.test', '准备中')
+  await club.register(page, 'queue@example.test', '准备中')
   await create(page, '晚班')
   const text = await invite(page)
   await leave(page)
@@ -162,8 +162,8 @@ test('a sent request survives reload and withdrawal never removes a newly approv
   test.setTimeout(80000)
   const guest = await browser.newPage({ locale: 'zh-CN', viewport: { width: 760, height: 520 } })
   await Promise.all([
-    club.login(page, 'willow@example.test', '柳树'),
-    club.login(guest, 'winter@example.test', '初雪', true),
+    club.register(page, 'willow@example.test', '柳树'),
+    club.register(guest, 'winter@example.test', '初雪', true),
   ])
   const name = '青空小队'.repeat(10)
   await create(page, name)
@@ -221,8 +221,8 @@ test('a declined application ends the waiting dialog without starting peer conne
 }) => {
   const other = await browser.newPage({ locale: 'zh-CN' })
   await Promise.all([
-    club.login(page, 'dawn@example.test', '晨'),
-    club.login(other, 'dusk@example.test', '暮'),
+    club.register(page, 'dawn@example.test', '晨'),
+    club.register(other, 'dusk@example.test', '暮'),
   ])
   await create(page, '周末')
   await request(other, await invite(page))

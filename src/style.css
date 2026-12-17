@@ -331,9 +331,9 @@ header .user {
 }
 .onboard {
   display: grid;
-  grid-template-columns: 51% 49%;
-  height: 100%;
-  overflow: auto;
+  grid-template-columns: minmax(0, 1fr) max(49%, 380px);
+  min-height: 0;
+  flex: 1;
 }
 .cover {
   background:
@@ -357,18 +357,6 @@ header .user {
   margin-top: 14px;
   letter-spacing: 2px;
 }
-.onboard form {
-  place-self: center;
-  width: min(318px, 78%);
-  padding: 64px 0 44px;
-}
-.onboard form h1 {
-  font-size: 27px;
-}
-.onboard form p {
-  margin-bottom: 28px;
-  font-size: 14px;
-}
 .profile {
   margin: 15px 0 20px;
 }
@@ -387,17 +375,6 @@ header .user {
   border: 2px solid var(--layer);
   display: grid;
   place-items: center;
-}
-.onboard input {
-  background: var(--layer);
-  height: 46px;
-}
-.onboard .primary {
-  margin: 24px 0 19px;
-}
-.onboard small {
-  gap: 6px;
-  justify-content: center;
 }
 .home {
   width: min(1120px, 100%);
