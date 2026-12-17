@@ -46,7 +46,21 @@ async function temporaryFile(id: string) {
       handle,
       remove: async () => {
         try {
-          await dir.removeEntry(id)
+          // Chromium can resolve abort() just before releasing its exclusive
+          // writer. Keep our Web Lock across a few asynchronous removal attempts.
+          for (let attempt = 1; ; attempt++) {
+            try {
+              await dir.removeEntry(id)
+              return
+            } catch (error) {
+              if (
+                attempt >= 4 ||
+                !(error instanceof DOMException) ||
+                error.name !== 'NoModificationAllowedError'
+              )
+                throw error
+            }
+          }
         } finally {
           unlock()
         }
@@ -65,6 +79,7 @@ export async function openDestination(id: string, name: string, stillWanted: () 
   if (!stillWanted()) return
   const temp = chosen ? undefined : await temporaryFile(id)
   const handle = chosen ?? temp!.handle
+  // Persistent failures are retried by cleanFileCache on the next startup.
   const remove = () => temp?.remove().catch(() => {})
   try {
     // Chromium writes to a swap file. Only close() publishes the new bytes.

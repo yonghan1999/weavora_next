@@ -261,6 +261,60 @@ test('incomplete, oversized, misordered or corrupted data cannot produce a saved
   await expect.poll(() => cachedFiles(page)).toEqual([])
 })
 
+test('cancelling retries only transient disk contention while holding the temporary file lock', async ({
+  page,
+}) => {
+  const p = await fixture(page)
+  const result = await p.evaluate(async ({ b, owner, files, offer }) => {
+    const original = FileSystemDirectoryHandle.prototype.removeEntry
+    const attempts = [0, 0, 0]
+    let held = true
+    try {
+      FileSystemDirectoryHandle.prototype.removeEntry = async function (name, options) {
+        const index = files.findIndex((f) => f.id === name)
+        if (index >= 0) {
+          attempts[index]++
+          const locks = await navigator.locks.query()
+          if (!locks.held?.some((lock) => lock.name === 'weavora-incoming/' + name)) held = false
+          if (index === 2) throw new DOMException('Denied', 'NotAllowedError')
+          if (index === 1 || attempts[index] === 1)
+            throw new DOMException('Busy', 'NoModificationAllowedError')
+        }
+        return original.call(this, name, options)
+      }
+      for (const index of attempts.keys()) {
+        b.packet({ ...offer, id: String(index).repeat(22) })
+        const id = files[index].id
+        await owner.accept(id)
+        owner.cancel(id)
+        // Wait for discard to finish without advancing the paused transfer clock.
+        await navigator.locks.request('weavora-incoming/' + id, () => {})
+      }
+    } finally {
+      FileSystemDirectoryHandle.prototype.removeEntry = original
+    }
+    return {
+      attempts,
+      held,
+      remaining: files
+        .slice(1)
+        .map((f) => f.id)
+        .sort(),
+      cancelled: files.every((f) => f.status === 'cancelled' && !f.blob),
+    }
+  })
+  expect(result.held && result.cancelled).toBe(true)
+  expect(result.attempts[0]).toBeGreaterThan(1)
+  expect(result.attempts.slice(1)).toEqual([4, 1])
+  expect(await cachedFiles(page)).toEqual(result.remaining)
+  await page.evaluate(async () => {
+    const path = '/src/fileStorage.ts'
+    const { cleanFileCache }: typeof import('../src/fileStorage') = await import(path)
+    await cleanFileCache()
+  })
+  expect(await cachedFiles(page)).toEqual([])
+})
+
 test('a peer ignoring the disk write window cannot enqueue unbounded frames', async ({ page }) => {
   const p = await fixture(page)
   const result = await p.evaluate(async ({ owner, b, offer, files }) => {
