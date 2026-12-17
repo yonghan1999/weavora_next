@@ -447,6 +447,9 @@ def account_file(docker):
 # WEAVORA_TURN_URLS=turn:relay.example.org:3478?transport=udp
 # WEAVORA_TURN_SECRET=
 # WEAVORA_ACCOUNT_ORIGINS=https://play.example.org
+# Optional isolated IP test. Requires nginx-ip-test.conf on the matching HTTP site.
+# Plain HTTP can expose email codes and session tokens. Use test accounts only.
+# WEAVORA_IP_TEST_CENTER=ws://<public-ip>:18080/ws
 """, 0o600)
     info = path.lstat()
     if (path.is_symlink() or not path.is_file() or info.st_nlink != 1
@@ -470,6 +473,33 @@ def nginx_snippets(role):
         elif bundle.read_file(path, 65536) != text.encode():
             raise RuntimeError(f"已有不同配置 {path}，请先检查并备份，不会覆盖。")
     return missing
+
+
+def prepare_ip_test_snippet():
+    # Leave both existing server blocks untouched. Administrators must opt in
+    # separately in accounts.env and in the matching IP site's server block.
+    path = ETC / "nginx-ip-test.conf"
+    text = containers.ip_test_snippet()
+    if not os.path.lexists(path):
+        write(path, text)
+        print(f"已生成可选的 IP 测试片段 {path}，未修改站点。明文可能泄露验证码和登录凭据。")
+    elif bundle.read_file(path, 65536) != text.encode():
+        print(f"保留自定义片段 {path}，如需 IP 测试请手动核对。")
+
+
+def check_ip_test_center(path, command):
+    # Reject typos before recreating a working container. Compare against the
+    # actual Compose entries, including any previously configured port alias.
+    key = b"WEAVORA_IP_TEST_CENTER"
+    lines = [line.strip() for line in bundle.read_file(path, 16384).splitlines()
+             if line.strip().startswith(key)]
+    if not lines:
+        return
+    allowed = [key + b"=" + url.encode() for flag, url in zip(command, command[1:])
+               if flag in ("-public", "-alias")
+               and re.fullmatch(r"ws://(?:[0-9.]+|\[[0-9a-f:]+\])(?::[0-9]+)?/ws", url)]
+    if len(lines) != 1 or lines[0] not in allowed:
+        raise RuntimeError("WEAVORA_IP_TEST_CENTER 只能设置一次，且必须匹配已声明的公网 WS IP 入口及端口。")
 
 
 def install(host, role, email, arch, source, docker=False, *, nginx=False, insecure=False, alias=None):
@@ -509,6 +539,8 @@ def deploy(cfg, email, arch, folder, build):
                 write(APP / "Caddyfile", containers.caddyfile(host, email))
             spec = containers.spec(APP, primary(cfg) if role == "center" else None,
                                    nginx, cfg.get("alias"), project=cfg["project"], credentials=credentials)
+            if credentials:
+                check_ip_test_center(credentials, spec["services"]["signal"]["command"])
             spec["name"] = cfg["project"]
             write(APP / "compose.yaml", json.dumps(spec, indent=2) + "\n", 0o600)
             containers.Stack(APP, cfg).start()
@@ -516,6 +548,8 @@ def deploy(cfg, email, arch, folder, build):
                 health(cfg, 12)
                 for path, text in snippets.items():
                     write(path, text)
+                if role == "center":
+                    prepare_ip_test_snippet()
             else:
                 print("等待 Caddy 获取证书并验证 HTTPS，首次签发可能需要几分钟。", flush=True)
                 health(cfg, 120)
@@ -546,11 +580,13 @@ def deploy(cfg, email, arch, folder, build):
         raise
     print(f"安装完成。信令地址 {primary(cfg)}，以后运行 sudo weavora 管理。")
     if role == "center":
-        print(f"启用账号需 HTTPS 和 SMTP，请用 sudoedit {credentials} 配置，保存后运行 sudo weavora reload-accounts。")
+        print(f"日常登录需 HTTPS 和 SMTP，请用 sudoedit {credentials} 配置，保存后运行 sudo weavora reload-accounts。")
     if nginx:
         print("在宿主机对应的 Nginx server 块内按需添加以下配置。HTTP 与 HTTPS 应使用不同的 server 块。")
         print(f"  include {ETC}/nginx-wss.conf;  # HTTPS，含邀请页")
         print(f"  include {ETC}/nginx-ws.conf;   # HTTP，保留原站首页")
+        if role == "center":
+            print("临时 IP 测试需额外设置 WEAVORA_IP_TEST_CENTER 和引用 nginx-ip-test.conf。仅限测试账号。")
         print("请检查路径冲突，运行 sudo nginx -t，通过后重载 Nginx 并运行 sudo weavora status。")
     if role == "node":
         print("如需加入公共目录，请执行 sudo weavora register。管理员批准后才会上线。")
@@ -623,11 +659,13 @@ def refresh_center(cfg):
         spec = json.loads(original)
         if spec.get("name") != cfg["project"]:
             raise RuntimeError("Docker 项目与安装记录不符")
+        check_ip_test_center(path, spec["services"]["signal"]["command"])
         containers.attach_credentials(spec["services"]["signal"], path)
         if spec != json.loads(original):
             write(compose, json.dumps(spec, indent=2) + "\n", 0o600)
             changed = True
         if cfg.get("proxy") == "host-nginx":
+            prepare_ip_test_snippet()
             conf = ETC / "nginx-wss.conf"
             previous = containers.snippet(True, False, accounts=False)
             current = containers.snippet(True, False)

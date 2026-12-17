@@ -16,7 +16,14 @@ import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
 import { relayServers } from './rtcTurn'
 import { chatImage, validImage } from './chatImage'
-import { chooseNode, numberCenter, OFFICIAL, permittedNode, publicNode } from './directory'
+import {
+  chooseNode,
+  isIpTestCenter,
+  numberCenter,
+  OFFICIAL,
+  permittedNode,
+  permittedRoomNode,
+} from './directory'
 import { publishNumber } from './roomNumber'
 export { deviceId } from './rtcIdentity'
 
@@ -171,6 +178,20 @@ export class Room implements RoomEngine {
     private onAudio: (id: string, track: MediaStreamTrack | null) => void,
     private onGame: (id: string, packet: Uint8Array) => void,
   ) {
+    // A test lease pins the exact IP and port. Never consult a public
+    // directory or inherit another signal node from guest preferences.
+    const pinned = options.admission?.ipTestCenter
+    if (pinned !== undefined) {
+      if (!isIpTestCenter(pinned)) throw Error(t('邀请服务地址无法用于在线联机，请在网络设置中重新选择'))
+      this.options = {
+        ...options,
+        server: pinned,
+        center: pinned,
+        directory: undefined,
+        allowLocal: false,
+        lan: '',
+      }
+    }
     this.me = { ...profile(user), ...defaultFlags }
     this.relay = new PeerRelay({
       state: () => this.state,
@@ -192,6 +213,9 @@ export class Room implements RoomEngine {
 
   private get owner() {
     return this.offlineHost?.id ?? this.state.host
+  }
+  private permittedEntry(url: string) {
+    return permittedRoomNode(this.options.center, url, this.options.admission?.ipTestCenter !== undefined)
   }
   private listen(id: string, track: MediaStreamTrack | null) {
     if (!track) this.tracks.delete(id)
@@ -516,6 +540,8 @@ export class Room implements RoomEngine {
         if (guestFirst) throw Error(t('请粘贴房主发来的完整手动邀请'))
         const route = parseSignalInvite(invite, this.options.allowLocal)
         if (typeof route === 'string') throw Error(route)
+        if (this.options.admission && !this.options.allowLocal && !this.permittedEntry(route.url))
+          throw Error(t('请从固定房间列表加入'))
         this.route = route
         this.connect()
       }
@@ -1335,7 +1361,7 @@ export class Room implements RoomEngine {
     return this.succession.choose()
   }
 
-  // Only RoomLease invokes this after the HTTPS center confirms the epoch,
+  // Only RoomLease invokes this after the center confirms the epoch,
   // signed-in device, successor key, and surviving membership. An offline
   // peer may receive the new lease before the old host's bye or after it.
   follow(a: Assignment) {
@@ -1346,7 +1372,7 @@ export class Room implements RoomEngine {
     if (!members) return false
     const [next, ...others] = members
     const route = a.invite ? parseSignalInvite(a.invite) : { url: this.route.url, code: '' }
-    if (typeof route === 'string' || !route.url.startsWith('wss:') || !publicNode(route.url)) return false
+    if (typeof route === 'string' || !this.permittedEntry(route.url)) return false
     const keep = new Set(members.map((m) => m.id))
     this.meshEpoch++
     this.survey = undefined
@@ -2150,6 +2176,8 @@ export class Room implements RoomEngine {
   private async publish(route: Route, url: string, salt = nonce()) {
     const generation = this.generation
     try {
+      if (this.options.admission && !this.options.allowLocal && !this.permittedEntry(url))
+        throw Error(t('邀请服务地址无法用于在线联机，请在网络设置中重新选择'))
       const code = await codeFor(salt)
       if (this.done || generation !== this.generation) return
       const attempts = new Map<string, HostAttempt>()
@@ -2249,8 +2277,7 @@ export class Room implements RoomEngine {
     const route = parseSignalInvite(invite)
     if (
       typeof route === 'string' ||
-      !route.url.startsWith('wss:') ||
-      !publicNode(route.url) ||
+      !this.permittedEntry(route.url) ||
       (this.route?.url === route.url && this.route.code === route.code)
     )
       return

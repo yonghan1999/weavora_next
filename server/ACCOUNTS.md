@@ -4,9 +4,11 @@
 
 ## 开通邮箱登录
 
-1. 为主站准备可信的 HTTPS 和 WSS 地址，配置用户可访问的 DNS 与证书。按[部署说明](INSTALL.md)安装或升级中心。
+1. 为主站准备可信的 HTTPS 和 WSS 地址，证书须匹配域名或 IP。按[部署说明](INSTALL.md)安装或升级中心。临时使用已有 HTTP 端口时，按[IP 测试步骤](INSTALL.md#临时开启-ip-测试模式)配置入口，并完成下面的 SMTP 设置。
 2. 在邮件服务商处启用加密 SMTP，配置发件人及所需的域名验证。请使用独立授权码，按服务商要求完成 SPF、DKIM 和 DMARC。放通服务器到邮件服务商的出站连接。
-3. 执行 `sudoedit /etc/weavora/credentials/accounts.env`。取消需要的行前的注释，填入真实值。每行一个值，逐字读取，勿加引号，不执行 shell 展开。未配置 SMTP 时停止发码，保留已有会话。证书联系邮箱与发信配置相互独立。
+3. 在 Linux **宿主机**执行 `sudoedit /etc/weavora/credentials/accounts.env`，Docker 安装也使用这个文件。早期版本尚未生成此文件时，先[用新版安装包升级中心](INSTALL.md#启用中心账号与升级)。取消需要的行前的注释，填入真实值。每行一个值，逐字读取，勿加引号，不执行 shell 展开。未配置 SMTP 时停止发码，保留已有会话。证书联系邮箱与发信配置相互独立。
+
+   在第三方服务商的「客户端设置」或「SMTP 发信」里查找发信服务器和凭据。下面的配置使用常见的 SSL/TLS 端口。把示例值替换为服务商分配的值。`HOST` 只填服务器名，`USER` 填 SMTP 用户名（有时与邮箱不同），`PASSWORD` 填专用 SMTP 密码或应用授权码，`FROM` 填服务商已验证的发件地址。仅支持 OAuth 登录或网页 API 的服务需要另外开通支持账号和授权码的 SMTP 服务。
 
 ```ini
 WEAVORA_SMTP_HOST=smtp.example.org
@@ -17,9 +19,16 @@ WEAVORA_SMTP_PASSWORD=请填写服务商发放的专用授权码
 WEAVORA_SMTP_FROM=mailer@example.org
 ```
 
-默认 `tls` 使用 465 端口建立加密连接。使用 587 端口时将模式切到 `starttls`，服务器必须支持升级加密。两种方式都验证证书，失败时不会改用明文。邮件包含中英文操作说明和验证码。可选的 `WEAVORA_TURN_URLS` 和 `WEAVORA_TURN_SECRET` 见 [TURN 说明](TURN.md)。桌面端来源固定为 `http://127.0.0.1:38261`。独立部署浏览器前端时通过 `WEAVORA_ACCOUNT_ORIGINS` 添加逗号分隔的完整 HTTPS 来源，例如 `https://play.example.org`，不带路径、通配符或结尾斜杠。
+服务商指定 587 和 STARTTLS 时，**替换**上面的两行，避免重复配置。
 
-4. 在维护窗口运行 `sudo weavora reload-accounts`，然后 `sudo weavora status`。这会重启中心，清空在线会话的临时入房凭证，保留登录会话和永久房间。手工安装的 systemd 服务使用 `sudo systemctl restart weavora-center`。
+```ini
+WEAVORA_SMTP_PORT=587
+WEAVORA_SMTP_TLS=starttls
+```
+
+按服务商说明选择端口和加密方式。默认 `tls` 使用 465 端口建立加密连接。`starttls` 要求服务器支持升级加密。两种方式都验证证书，失败时不会改用明文。只需允许主站**向外**连接服务商，不需要给主站开放 465 或 587 入站端口。邮件包含中英文操作说明和验证码。可选的 `WEAVORA_TURN_URLS` 和 `WEAVORA_TURN_SECRET` 见 [TURN 说明](TURN.md)。桌面端来源固定为 `http://127.0.0.1:38261`。独立部署浏览器前端时通过 `WEAVORA_ACCOUNT_ORIGINS` 添加逗号分隔的完整 HTTPS 来源，例如 `https://play.example.org`，不带路径、通配符或结尾斜杠。
+
+4. 在维护窗口运行 `sudo weavora reload-accounts`，然后 `sudo weavora status`。这会重启中心，清空临时入房凭证和 IP 测试登录，保留日常登录会话和永久房间。手工安装的 systemd 服务使用 `sudo systemctl restart weavora-center`。
 5. 从外网检查 `/healthz` 返回 204。用受控邮箱在客户端发码、登录、退出并重新登录，确认玩家 ID、昵称、永久房间保持一致。测试另一台设备登录和撤销设备。校验服务日志中没有明文验证码、登录令牌或邮件内容。健康检查通过仍需实测邮件投递。
 
 ### SMTP 排障与重试
@@ -44,9 +53,18 @@ WEAVORA_SMTP_FROM=mailer@example.org
 - 主站单进程持有私有的 `-registry` 目录。systemd 下默认为 `/var/lib/weavora`，托管 Docker 下为项目的 `_state` 数据卷。SQLite 文件 `accounts.sqlite3` 存储账号、会话摘要、房间归属、成员、长期申请和好友等关系。临时主持资格、当前联机入口、验证码、在线状态和短期消息仅存内存。房间音视频、文件与游戏数据不进入数据库。
 - 升级前按[房间与备份说明](ROOMS.md)使用随包的 `rooms_backup.py` 离线备份。若还需保留原始副本，请在停服状态备份私有目录，包含 `nodes.json`、数据库及其日志文件。恢复旧备份会使撤销、转让和删除记录回到备份时间，恢复前评估影响，必要时清除恢复库的 `sessions` 表以要求重新登录。卸载保留凭据和数据。
 
+## IP 测试账号
+
+[IP 测试模式](INSTALL.md#临时开启-ip-测试模式)默认关闭。它允许桌面端临时通过明文 HTTP 测试邮箱登录、好友和保存的房间。**只使用测试邮箱和带有 `[IP TEST]` 标记的测试验证码。** 邮件投递仍要求加密 SMTP，不能使用本机测试收件箱。
+
+- `WEAVORA_IP_TEST_CENTER` 只接受一个与中心主入口或官方副入口完全一致的公网 IP 地址，格式为 `ws://IP[:端口]/ws`，默认 80 端口省略。域名、内网地址和其他节点不适用。停用时请注释整行，空值或非法配置会阻止主站启动。
+- 测试账号、房间和好友单独存放在 `accounts-ip-test.sqlite3`。测试登录不会保持 30 天，最长 24 小时，连续 30 分钟无活动或主站重启后失效。两套登录凭据和验证码互不通用。在同一主站修改测试 IP 或关闭再开启仍会使用原测试库。
+- 只有专用的 `/v1/ip-test/account/`、`/v1/ip-test/rooms/`、`/v1/ip-test/social/` 接口接收测试请求。反向代理须提供含实际端口的 `Host`，覆盖 `X-Forwarded-Proto` 为真实的 `http`，覆盖 `X-Forwarded-For` 为单个客户端 IP。仅信任指定的本机代理。不要转发明文请求到常规账号接口。
+- 收到 `ip_test_disabled` 时检查主站是否已加载开关。收到 `tls_required` 时核对端口、代理头和请求路径。收到 `mail_unavailable` 时按[SMTP 排障](#smtp-排障与重试)检查发信配置。
+
 ## 协议
 
-客户端只向登录时选定的可信主站直发 HTTPS 请求，不把令牌交给邀请中的信令节点。反向代理覆盖 `X-Forwarded-For` 为客户端单个 IP，覆盖 `X-Forwarded-Proto` 为实际协议。中心需设置可信回环代理。客户端使用 `POST /v1/account/<操作>`、`Content-Type: application/json`。除了登录发码和登录，均需 `Authorization: Bearer <token>`。请求体最大 32 KiB，时间戳均为 Unix 毫秒。
+日常登录只向选定的可信主站直发 HTTPS 请求，不把令牌交给邀请中的信令节点。反向代理覆盖 `X-Forwarded-For` 为客户端单个 IP，覆盖 `X-Forwarded-Proto` 为实际协议。中心需设置可信回环代理。客户端使用 `POST /v1/account/<操作>`、`Content-Type: application/json`。除了登录发码和登录，均需 `Authorization: Bearer <token>`。请求体最大 32 KiB，时间戳均为 Unix 毫秒。
 
 | 操作 | 请求 | 成功结果 |
 | --- | --- | --- |

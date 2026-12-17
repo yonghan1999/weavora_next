@@ -1,19 +1,25 @@
 //! Browser bindings, proxy trust and backpressure. Neither SQLite nor SMTP
 //! runs under a signaling lock, and SMTP never holds a database transaction.
-use super::{Accounts, Api, BAD, INTERNAL, Mail, Reply, digest, now_ms};
+use super::{Accounts, Api, BAD, INTERNAL, IpTest, Mail, Reply, digest, now_ms};
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, uri::Authority},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{io, net::IpAddr, time::Duration};
+use std::{io, net::IpAddr, sync::Arc, time::Duration};
 use tokio::{task::spawn_blocking, time::timeout};
 
+const IP_TEST_PREFIX: &str = "/v1/ip-test/";
+
 pub fn route(path: &str) -> bool {
-    ["/v1/account/", "/v1/rooms/", "/v1/social/"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
+    path.strip_prefix(IP_TEST_PREFIX)
+        .or_else(|| path.strip_prefix("/v1/"))
+        .is_some_and(|op| {
+            ["account/", "rooms/", "social/"]
+                .iter()
+                .any(|p| op.starts_with(p))
+        })
 }
 
 pub(super) fn origins() -> io::Result<Vec<String>> {
@@ -72,13 +78,31 @@ fn source(headers: &HeaderMap, peer: IpAddr, proxy: Option<IpAddr>, local: bool)
     Err("tls_required")
 }
 
+// The test API is a separate namespace, available only at the configured
+// IP and port. Never infer it from an insecure request to a private route.
+fn ip_test_source(
+    headers: &HeaderMap,
+    peer: IpAddr,
+    proxy: Option<IpAddr>,
+    center: &str,
+) -> Api<IpAddr> {
+    let authority = crate::registry::ip_test_authority(center).ok_or("tls_required")?;
+    if proxy != Some(peer)
+        || single(headers, "x-forwarded-proto")? != Some("http")
+        || single(headers, "host")? != Some(authority)
+    {
+        return Err("tls_required");
+    }
+    crate::client_ip(peer, proxy, headers).ok_or(BAD)
+}
+
 fn response(result: Api<Value>) -> Response {
     let (status, body) = match result {
         Ok(value) => (StatusCode::OK, value),
         Err(error) => {
             let status = match error {
                 "unauthorized" => StatusCode::UNAUTHORIZED,
-                "forbidden" | "tls_required" => StatusCode::FORBIDDEN,
+                "forbidden" | "tls_required" | "ip_test_disabled" => StatusCode::FORBIDDEN,
                 "not_found" => StatusCode::NOT_FOUND,
                 "busy" => StatusCode::TOO_MANY_REQUESTS,
                 "mail_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
@@ -118,7 +142,18 @@ impl Accounts {
             }
             _ => return response(Err("forbidden")),
         };
-        let mut res = match source(req.headers(), peer, proxy, local) {
+        let target = if req.uri().path().starts_with(IP_TEST_PREFIX) {
+            self.ip_test
+                .as_ref()
+                .ok_or("ip_test_disabled")
+                .and_then(|test| {
+                    ip_test_source(req.headers(), peer, proxy, &test.center)
+                        .map(|ip| (ip, Some(test)))
+                })
+        } else {
+            source(req.headers(), peer, proxy, local).map(|ip| (ip, None))
+        };
+        let mut res = match target {
             Err(e) => response(Err(e)),
             Ok(_) if req.method() == Method::OPTIONS => (
                 StatusCode::NO_CONTENT,
@@ -132,7 +167,7 @@ impl Accounts {
                 ],
             )
                 .into_response(),
-            Ok(ip) => response(self.handle(ip, req).await),
+            Ok((ip, test)) => response(self.handle(ip, test, req).await),
         };
         res.headers_mut()
             .insert("vary", HeaderValue::from_static("Origin"));
@@ -143,7 +178,12 @@ impl Accounts {
         res
     }
 
-    async fn handle(&self, ip: IpAddr, req: Request<hyper::body::Incoming>) -> Api<Value> {
+    async fn handle(
+        &self,
+        ip: IpAddr,
+        test: Option<&IpTest>,
+        req: Request<hyper::body::Incoming>,
+    ) -> Api<Value> {
         if req.method() != Method::POST
             || req.uri().query().is_some()
             || !single(req.headers(), "content-type")?.is_some_and(|s| {
@@ -158,7 +198,13 @@ impl Accounts {
             .and_then(|s| s.strip_prefix("Bearer "))
             .unwrap_or("")
             .to_owned();
-        let path = req.uri().path().to_string();
+        let (path, state) = match test {
+            Some(test) => {
+                let op = req.uri().path().strip_prefix(IP_TEST_PREFIX).ok_or(BAD)?;
+                (format!("/v1/{op}"), &test.state)
+            }
+            None => (req.uri().path().to_owned(), &self.state),
+        };
         let raw = timeout(
             Duration::from_secs(5),
             to_bytes(Body::new(req.into_body()), 32 * 1024),
@@ -168,9 +214,14 @@ impl Accounts {
         .map_err(|_| BAD)?;
         let body: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
         let allowed = |invite: &str| {
-            crate::rooms::validate_publish(invite, |url| {
-                matches!(self.mail, Mail::Local(_))
-                    || (url.starts_with("wss://") && self.registry.lease(url).is_some())
+            crate::rooms::validate_publish(invite, |url| match test {
+                Some(test) => url == test.center,
+                None if matches!(self.mail, Mail::Local(_)) => {
+                    url.starts_with("wss://")
+                        || url == "ws://127.0.0.1/ws"
+                        || url.starts_with("ws://127.0.0.1:")
+                }
+                None => url.starts_with("wss://") && self.registry.lease(url).is_some(),
             })
         };
         if path == "/v1/rooms/publish" && !body["invite"].as_str().is_some_and(allowed) {
@@ -198,11 +249,10 @@ impl Accounts {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "busy")?;
-        let state = self.state.clone();
+        let db = Arc::clone(state);
         let reply = spawn_blocking(move || {
             let _slot = slot;
-            state
-                .lock()
+            db.lock()
                 .map_err(|_| INTERNAL)?
                 .dispatch(&path, &token, &body, ip, now_ms())
         })
@@ -223,8 +273,8 @@ impl Accounts {
                 let email = delivery.email.clone();
                 let purpose = delivery.purpose.clone();
                 let hash = digest(&delivery.code);
-                let result = self.mail.send(delivery).await;
-                let state = self.state.clone();
+                let result = self.mail.send(delivery, test.is_some()).await;
+                let state = Arc::clone(state);
                 spawn_blocking(move || {
                     let mut state = state.lock().map_err(|_| INTERNAL)?;
                     if let Err(error) = result {
@@ -244,6 +294,42 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ip_test_needs_a_trusted_proxy_and_exact_plain_http_authority() {
+        let proxy: IpAddr = "127.0.0.1".parse().unwrap();
+        let other = "127.0.0.2".parse().unwrap();
+        let client = "192.0.2.1".parse().unwrap();
+        let center = "ws://101.42.1.164:18080/ws";
+        let check = |h: &HeaderMap| ip_test_source(h, proxy, Some(proxy), center);
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("101.42.1.164:18080"));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert_eq!(check(&headers), Ok(client));
+        assert_eq!(
+            source(&headers, proxy, Some(proxy), false),
+            Err("tls_required")
+        );
+        assert!(ip_test_source(&headers, proxy, None, center).is_err());
+        assert!(ip_test_source(&headers, other, Some(proxy), center).is_err());
+        for (key, bad) in [
+            ("host", "101.42.1.164"),
+            ("host", "101.42.1.164:18081"),
+            ("host", "other.example.org:18080"),
+            ("x-forwarded-for", "192.0.2.1, 192.0.2.2"),
+            ("x-forwarded-proto", "https"),
+        ] {
+            let mut changed = headers.clone();
+            changed.remove(key);
+            assert!(check(&changed).is_err());
+            changed.insert(key, HeaderValue::from_static(bad));
+            assert!(check(&changed).is_err());
+            let mut duplicate = headers.clone();
+            duplicate.append(key, headers[key].clone());
+            assert!(check(&duplicate).is_err());
+        }
+    }
+
     #[test]
     fn only_a_trusted_proxy_can_assert_tls_and_the_local_test_mode_rejects_forwarding() {
         let peer = "127.0.0.1".parse().unwrap();

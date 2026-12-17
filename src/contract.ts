@@ -86,6 +86,7 @@ export interface Network {
     userId: string
     hostId: string
     invite: string // exact current entry from the center, empty on the session coordinator
+    readonly ipTestCenter?: string // pinned by the signed-in client, never supplied by an invite
     muted?: boolean
     proof: () => Promise<string>
     verify: (deviceKey: string, proof: string) => Promise<{ userId: string; muted: boolean }>

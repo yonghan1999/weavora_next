@@ -2,7 +2,7 @@ import { AccountClient, type Membership, type RoomDetails, ServiceError } from '
 import type { Network } from './contract'
 import type { Room } from './rtc'
 import type { BoundDevice } from './rtcCoordinator'
-import { publicNode } from './directory'
+import { permittedRoomNode } from './directory'
 import { t } from './i18n'
 import { deviceKey } from './rtcIdentity'
 import { parseSignalInvite } from './inviteLink'
@@ -53,6 +53,9 @@ export class RoomLease {
   get center() {
     return this.client.center
   }
+  get ipTest() {
+    return this.client.ipTest
+  }
   get roomId() {
     return this.details.room.id
   }
@@ -87,7 +90,7 @@ export class RoomLease {
       }
       if (claim.invite) {
         const target = parseSignalInvite(claim.invite)
-        if (typeof target === 'string' || !publicNode(target.url) || !target.url.startsWith('wss:'))
+        if (typeof target === 'string' || !permittedRoomNode(client.center, target.url, client.ipTest))
           throw new ServiceError('invalid_request')
         return new RoomLease(client, details, claim)
       }
@@ -116,6 +119,7 @@ export class RoomLease {
   network(): Pick<Network, 'admission' | 'turn'> {
     const admission = {
       invite: this.invite,
+      ipTestCenter: this.ipTest ? this.center : undefined,
       userId: this.userId,
       hostId: this.claim.hostId,
       muted: this.mine?.muted,
@@ -175,6 +179,7 @@ export class RoomLease {
     this.detachedAt = 0
     clearTimeout(this.retry)
     if (!this.claim.hosting || !s.signalUrl || !s.code || this.publication || this.renewing) return
+    if (!permittedRoomNode(this.center, s.signalUrl, this.ipTest)) return
     const invite = s.signalUrl + '#' + s.code
     if (invite === this.lastEntry || invite === this.lastRotate) return
     this.publication = this.client
@@ -262,7 +267,7 @@ export class RoomLease {
       return true
     } finally {
       // Do not strand a newly allocated lease if local validation failed
-      // or the player left while the HTTPS request was in flight.
+      // or the player left while the request was in flight.
       if (!retained && next.hosting) await this.release(next.lease)
     }
   }

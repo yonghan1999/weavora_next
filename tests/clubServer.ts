@@ -11,7 +11,7 @@ import { testTurnUrl } from './turnConfig'
 
 const center = 'wss://join.example.org/ws'
 type Club = {
-  attach(page: Page): Promise<void>
+  attach(page: Page, testIp?: string): Promise<void>
   restart(offline: () => Promise<void>): Promise<void>
   login(page: Page, email: string, name: string, remember?: boolean): Promise<void>
   code(email: string, purpose?: string): Promise<string>
@@ -56,31 +56,50 @@ export const test = base.extend<{ club: Club }>({
       }
       const aliases = new Map<string, string>()
       const pages = new WeakSet<Page>()
-      async function attach(page: Page) {
+      async function attach(page: Page, testIp?: string) {
         if (pages.has(page)) return
         pages.add(page)
         await page.addInitScript((center) => {
           if (!localStorage.getItem('weavora'))
             localStorage.setItem('weavora', JSON.stringify({ center, stun: '' }))
-        }, center)
-        await simulateInternet([page], 'ws://' + addr + '/ws', center, aliases)
-        await page.route('https://join.example.org/v1/**', async (route) => {
+        }, testIp ?? center)
+        const signal = 'ws://' + addr + '/ws'
+        await simulateInternet([page], signal, testIp ?? center, aliases)
+        const origin = new URL(testIp ?? center).origin.replace(/^ws/, 'http')
+        const prefix = testIp ? '/v1/ip-test/' : '/v1/'
+        await page.route(origin + prefix + '**', async (route) => {
           if (child.exitCode !== null || child.signalCode !== null) return route.abort('connectionrefused')
           const request = route.request()
           const headers = request.headers()
-          const url = new URL(request.url())
-          const response = await fetch('http://' + addr + url.pathname, {
+          const path = new URL(request.url()).pathname.replace(prefix, '/v1/')
+          // The loopback mail fixture only accepts loopback WS entrances.
+          // Translate the test IP for the lease, never for generic account data.
+          let body = request.postData() ?? undefined
+          if (testIp && path === '/v1/rooms/publish') {
+            const data = request.postDataJSON()
+            expect(data.invite.startsWith(testIp + '#')).toBe(true)
+            body = JSON.stringify({ ...data, invite: signal + data.invite.slice(testIp.length) })
+          }
+          const response = await fetch('http://' + addr + path, {
             method: request.method(),
-            body: request.postData() ?? undefined,
+            body,
             headers: {
               'Content-Type': 'application/json',
               ...(headers.authorization && { Authorization: headers.authorization }),
             },
             redirect: 'error',
           })
+          let payload = Buffer.from(await response.arrayBuffer())
+          if (testIp && (path === '/v1/rooms/claim' || path === '/v1/rooms/follow') && response.ok) {
+            const data = JSON.parse(payload.toString())
+            if (data.invite?.startsWith(signal + '#')) {
+              data.invite = testIp + data.invite.slice(signal.length)
+              payload = Buffer.from(JSON.stringify(data))
+            }
+          }
           await route.fulfill({
             status: response.status,
-            body: Buffer.from(await response.arrayBuffer()),
+            body: payload,
             headers: {
               'Content-Type': 'application/json',
               'Access-Control-Allow-Origin': '*',

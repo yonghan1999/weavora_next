@@ -1,4 +1,4 @@
-import { OFFICIAL, publicNode } from './directory'
+import { isIpTestCenter, OFFICIAL, publicNode } from './directory'
 import { locale, t } from './i18n'
 import { validResponse } from './accountResponse'
 import { native } from './platform'
@@ -45,6 +45,8 @@ const messages: Record<string, string> = {
   busy: '操作太频繁，请稍后再试。',
   mail_unavailable: '暂时无法发送邮件，请稍后再试或先以游客身份进入。',
   tls_required: '登录需要安全连接，请检查主站地址。',
+  ip_test_disabled: '主站未开启 IP 测试模式，请联系管理员。',
+  ip_test_unavailable: '连不上测试主站，请检查 IP、端口和服务器的测试开关。',
   invalid_request: '请检查填写的内容。',
   invalid_response: '主站返回的内容不完整，请重试或检查主站版本。',
   room_full: '房间已满或人数上限过低。',
@@ -80,7 +82,30 @@ export function secureOrigin(center: string) {
   return new URL(center).origin.replace(/^wss:/, 'https:')
 }
 
+// Merely typing a WS address or receiving an invite never grants permission
+// to send credentials over HTTP. Only the sign-in form can opt in.
+export type LoginServer = string | { readonly ipTest: string }
+
+export function ipTestServer(input: string): string | undefined {
+  const match = /^(?:(?:http|ws):\/\/)?(\[[a-f\d:]+\]|[\d.]+)(?::([1-9]\d{0,4}))?(?:\/ws|\/)?$/i.exec(
+    input.trim(),
+  )
+  if (!match) return
+  const port = match[2] && match[2] !== '80' ? ':' + match[2] : ''
+  const center = 'ws://' + match[1].toLowerCase() + port + '/ws'
+  if (isIpTestCenter(center)) return center
+}
+
+function apiBase(server: LoginServer) {
+  if (typeof server === 'string') return secureOrigin(server) + '/v1/'
+  if (!isIpTestCenter(server.ipTest)) throw new ServiceError('tls_required')
+  return 'http://' + new URL(server.ipTest).host + '/v1/ip-test/'
+}
+
 export function parseRoomInvite(text: string) {
+  // Test invites are pasted into the app, never opened as an HTTP webpage.
+  const test = /^(ws:\/\/[^#]+\/ws)#room=([0-9a-f]{32})$/.exec(text.trim())
+  if (test && isIpTestCenter(test[1])) return { center: test[1], invite: test[2] }
   const match = /^https:\/\/([^/?#\\@\s]+)\/#room=([0-9a-f]{32})$/.exec(text.trim())
   if (!match) return
   try {
@@ -93,13 +118,13 @@ export function parseRoomInvite(text: string) {
 }
 
 async function request<T>(
-  center: string,
+  server: LoginServer,
   path: string,
   body: object,
   token?: string,
   signal?: AbortSignal,
 ): Promise<T> {
-  const base = secureOrigin(center)
+  const base = apiBase(server)
   if (!/^(account|rooms|social)\/[a-z]+$/.test(path)) throw new ServiceError('invalid_request')
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -107,7 +132,7 @@ async function request<T>(
   if (signal?.aborted) abort()
   else signal?.addEventListener('abort', abort, { once: true })
   try {
-    const res = await fetch(base + '/v1/' + path, {
+    const res = await fetch(base + path, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -129,16 +154,21 @@ async function request<T>(
     return data
   } catch (err) {
     if (err instanceof ServiceError || signal?.aborted) throw err
-    throw new ServiceError('unavailable')
+    throw new ServiceError(typeof server === 'string' ? 'unavailable' : 'ip_test_unavailable')
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', abort)
   }
 }
 
-// Each account client is bound to exactly one verified HTTPS origin. Neither
-// invite links nor public discovery nodes can redirect account credentials.
+// Pin the chosen transport for the lifetime of this session. No redirects,
+// automatic downgrade or reuse of a saved HTTPS session for a test server.
 export class AccountClient {
+  readonly center: string
+  readonly #server: LoginServer
+  get ipTest() {
+    return typeof this.#server !== 'string'
+  }
   private closed = false
   private deleting = false
   private expiredWhileDeleting = false
@@ -149,15 +179,18 @@ export class AccountClient {
   profile: LocalProfile = { avatar: '', history: false }
   private readonly lifetime = new AbortController()
   constructor(
-    readonly center: string,
+    server: LoginServer,
     token: string,
     readonly user: Account,
     private readonly expiresAt: number,
     saved?: SavedLogin,
   ) {
-    secureOrigin(center)
+    this.#server = typeof server === 'string' ? server : { ipTest: server.ipTest }
+    apiBase(this.#server)
+    this.center = typeof this.#server === 'string' ? this.#server : this.#server.ipTest
+    if (this.ipTest && saved) throw new ServiceError('tls_required')
     this.#token = token
-    this.guestCenter = saved?.guestCenter ?? center
+    this.guestCenter = saved?.guestCenter ?? this.center
     if (saved) {
       this.vaultId = saved.id
       this.profile = { avatar: saved.avatar, history: saved.history, network: saved.network }
@@ -178,7 +211,7 @@ export class AccountClient {
     if (deleting && this.deleting) throw new ServiceError('busy')
     if (deleting) this.deleting = true
     try {
-      const result = await request<T>(this.center, path, body, this.#token, this.lifetime.signal)
+      const result = await request<T>(this.#server, path, body, this.#token, this.lifetime.signal)
       // A successful deletion revokes the session immediately. A concurrent
       // inbox or rooms poll must not preempt the local history cleanup.
       if (deleting) this.dispose()
@@ -214,6 +247,10 @@ export class AccountClient {
     return !!this.vaultId
   }
   async remember(enabled: boolean, guestCenter = this.center, signal?: AbortSignal) {
+    if (this.ipTest) {
+      if (enabled) throw new ServiceError('tls_required')
+      return
+    }
     this.guestCenter = guestCenter
     if (enabled) this.vaultId = await rememberLogin(this.credential(), undefined, signal)
     else await forgetLogin(undefined, signal)
@@ -243,7 +280,7 @@ export class AccountClient {
   async signOut() {
     const pending = this.closed
       ? Promise.resolve(true)
-      : request(this.center, 'account/logout', {}, this.#token).then(
+      : request(this.#server, 'account/logout', {}, this.#token).then(
           () => true,
           () => false,
         )
@@ -273,7 +310,7 @@ export class AccountClient {
   }
 }
 
-export function loginCode(center: string, email: string, signal?: AbortSignal) {
+export function loginCode(center: LoginServer, email: string, signal?: AbortSignal) {
   return request<{ ok: boolean }>(
     center,
     'account/code',
@@ -283,7 +320,7 @@ export function loginCode(center: string, email: string, signal?: AbortSignal) {
   )
 }
 export async function login(
-  center: string,
+  center: LoginServer,
   email: string,
   code: string,
   name: string,
@@ -291,14 +328,21 @@ export async function login(
   remember = false,
 ) {
   const device = native ? 'Weavora · Windows' : 'Weavora · Web'
+  const chosen = typeof center === 'string' ? center : { ipTest: center.ipTest }
   const result = await request<{ user: Account; token: string; expiresAt: number }>(
-    center,
+    chosen,
     'account/login',
-    { email, code, device, remember, ...(name.trim() && { name: name.trim() }) },
+    {
+      email,
+      code,
+      device,
+      remember: typeof chosen === 'string' && remember,
+      ...(name.trim() && { name: name.trim() }),
+    },
     undefined,
     signal,
   )
-  return new AccountClient(center, result.token, result.user, result.expiresAt)
+  return new AccountClient(chosen, result.token, result.user, result.expiresAt)
 }
 
 export async function restoreLogin(guestCenter: string = OFFICIAL, signal?: AbortSignal) {
@@ -307,6 +351,7 @@ export async function restoreLogin(guestCenter: string = OFFICIAL, signal?: Abor
   // automatically revive a different authority's login.
   if (!saved || saved.guestCenter !== guestCenter || signal?.aborted) return
   const center = saved.center
+  secureOrigin(center)
   if (saved.expiresAt <= Date.now()) {
     await forgetLogin(saved.id)
     return

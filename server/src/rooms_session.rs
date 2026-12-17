@@ -145,8 +145,9 @@ fn claim(tx: &Transaction<'_>, me: &str, session: &str, room: &str, body: &Value
     Ok(json!({"hosting":true,"epoch":epoch,"hostId":me,"lease":lease,"expiresAt":expires}))
 }
 
-// An account member can publish only a signaling invitation. In particular,
-// no HTML redirect, credentials, arbitrary URL or plaintext public endpoint.
+// Validate the shape at storage as well as at the HTTP boundary. The latter
+// also binds each invite to its deployment: HTTPS, local, or the exact
+// single public WS endpoint of a separately enabled IP test database.
 pub(crate) fn validate_publish(invite: &str, permitted: impl Fn(&str) -> bool) -> bool {
     let Some((url, code)) = invite.split_once('#') else {
         return false;
@@ -175,7 +176,7 @@ pub(crate) fn validate_publish(invite: &str, permitted: impl Fn(&str) -> bool) -
         return false;
     }
     let valid = match uri.scheme_str() {
-        Some("ws") => host == "127.0.0.1",
+        Some("ws") => host == "127.0.0.1" || crate::registry::ip_test_authority(url).is_some(),
         Some("wss") => {
             if let Some(v6) = host.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
                 v6.parse::<std::net::Ipv6Addr>().is_ok()

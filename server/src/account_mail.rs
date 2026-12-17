@@ -85,7 +85,7 @@ impl Mail {
         Ok(Self::Smtp(Box::new((transport, from))))
     }
 
-    pub async fn send(&self, delivery: Delivery) -> Result<(), &'static str> {
+    pub async fn send(&self, delivery: Delivery, ip_test: bool) -> Result<(), &'static str> {
         let Delivery {
             email,
             purpose,
@@ -112,13 +112,24 @@ impl Mail {
                     "delete" => ("永久注销账号", "permanently delete your account"),
                     _ => return Err(error),
                 };
+                let (tag, warning) = if ip_test {
+                    (
+                        "[IP TEST] ",
+                        "IP TEST · 仅供未加密的 IP 测试账号使用。\nOnly enter this code in IP test mode.\n\n",
+                    )
+                } else {
+                    (
+                        "",
+                        "请勿在 IP 测试模式中输入此验证码。\nNever enter this code in IP test mode.\n\n",
+                    )
+                };
                 let (transport, from) = settings.as_ref();
                 let message = Message::builder()
                     .from(from.clone())
                     .header(ContentType::TEXT_PLAIN)
                     .to(Mailbox::new(None, email.parse().map_err(|_| error)?))
-                    .subject(format!("Weavora · {what}验证码 / Code to {english}"))
-                    .body(format!("您正在申请{what}。\n\n验证码为 {code}，5 分钟内有效。\n\n请勿向任何人转发验证码。如非本人操作，请忽略此邮件。\n\nWeavora code to {english} is {code}. It expires in 5 minutes. Do not share the code. If you did not request it, ignore this email."))
+                    .subject(format!("{tag}Weavora · {what}验证码 / Code to {english}"))
+                    .body(format!("{warning}您正在申请{what}。\n\n验证码为 {code}，5 分钟内有效。\n\n请勿向任何人转发验证码。如非本人操作，请忽略此邮件。\n\nWeavora code to {english} is {code}. It expires in 5 minutes. Do not share the code. If you did not request it, ignore this email."))
                     .map_err(|_| error)?;
                 // SMTP replies can echo the recipient and diagnostic details.
                 // Log a fixed category only, never the raw response or credentials.

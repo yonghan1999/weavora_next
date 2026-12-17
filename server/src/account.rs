@@ -14,7 +14,7 @@ use std::{
     fs::OpenOptions,
     io,
     net::IpAddr,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -99,6 +99,7 @@ fn decode_settings(data: &str) -> io::Result<HashMap<String, String>> {
                 | "WEAVORA_TURN_URLS"
                 | "WEAVORA_TURN_SECRET"
                 | "WEAVORA_ACCOUNT_ORIGINS"
+                | "WEAVORA_IP_TEST_CENTER"
         ) || value.is_empty()
             || value.chars().any(char::is_control)
             || settings.insert(key.to_owned(), value.to_owned()).is_some()
@@ -117,8 +118,35 @@ pub(crate) fn setting(name: &str) -> Option<String> {
         .or_else(|| env::var(name).ok())
 }
 
+// This service, when explicitly enabled, owns a different SQLite connection,
+// login challenges and rate limits. A plaintext request cannot select the
+// normal account store even by supplying a real bearer token.
+struct IpTest {
+    center: String,
+    state: Arc<Mutex<State>>,
+}
+
+impl IpTest {
+    fn open(
+        dir: &Path,
+        center: String,
+        proxy: Option<IpAddr>,
+        registry: &crate::registry::Registry,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        if proxy.is_none()
+            || !registry.is_official(&center)
+            || crate::registry::ip_test_authority(&center).is_none()
+        {
+            return Err("WEAVORA_IP_TEST_CENTER needs a trusted proxy and an official ws://public-IP[:port]/ws entry".into());
+        }
+        let state = State::open(&dir.join("accounts-ip-test.sqlite3"), true)?;
+        Ok(Self { center, state })
+    }
+}
+
 pub struct Accounts {
     state: Arc<Mutex<State>>,
+    ip_test: Option<IpTest>,
     registry: Arc<crate::registry::Registry>,
     mail: Mail,
     origins: Vec<String>,
@@ -155,6 +183,9 @@ impl Accounts {
                 .set(values)
                 .map_err(|_| "central credentials already loaded")?;
         }
+        let ip_test = setting("WEAVORA_IP_TEST_CENTER")
+            .map(|center| IpTest::open(dir, center, proxy, &registry))
+            .transpose()?;
         let mail = Mail::load(dir, local)?;
         let origins = http::origins()?;
         let path = dir.join(if local {
@@ -162,20 +193,9 @@ impl Accounts {
         } else {
             "accounts.sqlite3"
         });
-        if !path.try_exists()? {
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)?;
-        }
-        check_private(&path)?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let state = State::new(Connection::open_with_flags(path, flags)?)?;
         Ok(Self {
-            state: Arc::new(Mutex::new(state)),
+            state: State::open(&path, false)?,
+            ip_test,
             registry,
             mail,
             origins,
@@ -189,6 +209,7 @@ impl Accounts {
 struct State {
     conn: Connection,
     codes: Codes,
+    ip_test: bool,
 }
 
 enum Reply {
@@ -291,6 +312,30 @@ fn label(value: &Value, max: usize) -> Api<&str> {
 }
 
 impl State {
+    fn open(path: &Path, ip_test: bool) -> Result<Arc<Mutex<Self>>, Box<dyn std::error::Error>> {
+        if !path.try_exists()? {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)?;
+        }
+        check_private(path)?;
+        if ip_test && path.symlink_metadata()?.nlink() != 1 {
+            return Err("expected an isolated IP test database".into());
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut state = Self::new(Connection::open_with_flags(path, flags)?)?;
+        if ip_test {
+            // Test identities survive a restart, test login sessions never do.
+            state.conn.execute("DELETE FROM sessions", [])?;
+            state.ip_test = true;
+        }
+        Ok(Arc::new(Mutex::new(state)))
+    }
+
     fn new(conn: Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(
             "PRAGMA foreign_keys=ON;
@@ -324,6 +369,7 @@ impl State {
         Ok(Self {
             conn,
             codes: Codes::default(),
+            ip_test: false,
         })
     }
 
@@ -342,7 +388,11 @@ impl State {
         if !body.is_object() {
             return Err(BAD);
         }
-        let Self { conn, codes } = self;
+        let Self {
+            conn,
+            codes,
+            ip_test,
+        } = self;
         let tx = db(conn.transaction())?;
         let public = section == "account"
             && (action == "login" || (action == "code" && body["purpose"] == "login"));
@@ -370,7 +420,7 @@ impl State {
                 };
                 Reply::Email(codes.issue(ip, address, purpose, scope, now)?)
             }
-            ("account", "login") => Reply::Json(login(&tx, codes, body, now)?),
+            ("account", "login") => Reply::Json(login(&tx, codes, body, now, !*ip_test)?),
             _ => {
                 let auth = auth.ok_or(AUTH)??;
                 let me = &auth.user;
@@ -392,13 +442,20 @@ impl State {
     }
 }
 
-fn login(tx: &Transaction<'_>, codes: &mut Codes, body: &Value, now: i64) -> Api<Value> {
+fn login(
+    tx: &Transaction<'_>,
+    codes: &mut Codes,
+    body: &Value,
+    now: i64,
+    allow_remember: bool,
+) -> Api<Value> {
     let address = email(&body["email"])?;
-    let remember = body
-        .get("remember")
-        .map(|v| v.as_bool().ok_or(BAD))
-        .transpose()?
-        .unwrap_or(false);
+    let remember = allow_remember
+        && body
+            .get("remember")
+            .map(|v| v.as_bool().ok_or(BAD))
+            .transpose()?
+            .unwrap_or(false);
     let device = match body.get("device") {
         Some(d) => label(d, 48)?,
         None => "Weavora",

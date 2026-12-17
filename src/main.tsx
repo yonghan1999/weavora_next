@@ -291,7 +291,13 @@ function App() {
     setFirst(false)
     setProblem(undefined)
     setJoin('')
-    if (!next.profile.network && (local.center !== next.center || local.lanMode)) {
+    if (next.ipTest) {
+      next.profile.network = {
+        server: next.center,
+        signalMode: 'node',
+        stun: local.lanMode ? defaultStun : local.stun,
+      }
+    } else if (!next.profile.network && (local.center !== next.center || local.lanMode)) {
       next.profile.network = {
         server: '',
         signalMode: 'auto',
@@ -411,6 +417,7 @@ function App() {
       if (!lease && !host && invalidInvite) return
       if (approved && p.lanMode) return
       const mute = !!lease || (!host && muteOnJoin)
+      const savedNode = !lease?.ipTest && p.signalMode === 'node' && server.startsWith('wss:')
       voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
         const active = current.current
         if (active?.voice === voice) active?.room.flags({ muted })
@@ -420,16 +427,14 @@ function App() {
         {
           stun: p.lanMode ? [] : servers(p.stun),
           localIPv6: native && p.discoverIPv6 && !p.lanMode ? localIPv6 : undefined,
-          server: lease
-            ? p.signalMode === 'node' && server.startsWith('wss:')
-              ? server
-              : lease.center
-            : server,
+          server: lease && !savedNode ? lease.center : server,
           center: lease?.center || p.center,
           directory: lease
-            ? p.signalMode === 'node' && server.startsWith('wss:')
-              ? 'node'
-              : 'auto'
+            ? lease.ipTest
+              ? undefined
+              : savedNode
+                ? 'node'
+                : 'auto'
             : publicSignals
               ? p.signalMode === 'node'
                 ? 'node'
@@ -694,6 +699,12 @@ function App() {
   return (
     <main className={p.theme + (first ? ' first' : '')}>
       <Title notice={notice} quit={quit}>
+        {client?.ipTest && (
+          <span className="ip-test-badge gold row" title={new URL(client.center).host}>
+            <ShieldAlert size={14} />
+            {t('IP 测试模式')}
+          </span>
+        )}
         <Language compact />
         <button title={t('组队指南')} aria-haspopup="dialog" onClick={() => open('guide')}>
           <CircleHelp size={17} />
@@ -979,6 +990,7 @@ function App() {
       )}
       {panel === 'login' && !client && (
         <Login
+          key={pendingClub}
           center={p.center}
           invitedCenter={parseRoomInvite(pendingClub)?.center}
           nickname={first ? guestDraft.name : p.name}

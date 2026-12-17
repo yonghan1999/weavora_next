@@ -94,6 +94,9 @@ def receive(context, peer, mode, purpose):
         assert str(mail["From"]) == "mail@example.test"
         assert "Weavora" in mail["Subject"] and purpose in mail["Subject"]
         text = mail.get_content()
+        test_login = purpose == "sign in or register"
+        assert ("IP TEST" in mail["Subject"]) == test_login
+        assert ("IP TEST" in text) == test_login
         assert mail.get_content_charset() == "utf-8", (mail.get_content_charset(), mail.get_content_type(), mail.get("Content-Transfer-Encoding"))
         assert "5 分钟" in text and "5 minutes" in text
         assert re.findall(r"\b[0-9]{6}\b", text) == ["025781", "025781"]

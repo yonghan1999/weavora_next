@@ -28,6 +28,16 @@ export function permittedNode(center: string, value: unknown): value is string {
   return publicNode(value) && (!center.startsWith('wss:') || value.startsWith('wss:'))
 }
 
+// Unlike guest discovery, a test login is bound to a single numeric host and port.
+export function isIpTestCenter(value: string): boolean {
+  return publicNode(value) && value.startsWith('ws:') && endpointScope(value) === 'public'
+}
+
+export function permittedRoomNode(center: string | undefined, url: unknown, ipTest = false): url is string {
+  if (ipTest) return !!center && isIpTestCenter(center) && url === center
+  return publicNode(url) && url.startsWith('wss:')
+}
+
 export function numberCenter(center = OFFICIAL) {
   if (!publicNode(center)) throw Error(t('请在网络设置中检查中心服务器地址'))
   return new URL('/numbers', center).href

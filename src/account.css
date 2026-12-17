@@ -570,6 +570,59 @@ main.light .code-label [role='alert'] {
   overflow-wrap: anywhere;
   font-weight: 500;
 }
+.ip-test-option {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: color-mix(in srgb, #f4b44f 9%, transparent);
+  border: 1px solid color-mix(in srgb, #f4b44f 38%, transparent);
+  border-radius: 10px;
+}
+.ip-test-option label,
+.login-server.ip-test-alert {
+  color: #faca78;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+}
+main.light .ip-test-option label,
+main.light .login-server.ip-test-alert {
+  color: #875200;
+}
+.ip-test-option b {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.ip-test-option small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.55;
+}
+.ip-test-badge {
+  font-size: 12px;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #f4b44f 10%, transparent);
+}
+.ip-code-note {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+}
+dialog:has(.ip-test-option) {
+  width: 456px;
+  padding: 18px 22px;
+}
+dialog:has(.ip-test-option) .dialogbar {
+  margin-bottom: 10px;
+}
+.account-login:has(.ip-test-option) .field {
+  margin: 10px 0;
+  gap: 5px;
+}
+.account-login:has(.ip-test-option) > .btn {
+  margin-top: 12px;
+}
 .account-login p {
   margin-top: 0;
 }

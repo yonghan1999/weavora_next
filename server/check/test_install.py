@@ -151,6 +151,58 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(m.refresh_center(cfg))
         self.assertEqual(conf.read_text(), "# keep my edits")
 
+    def test_ip_testing_uses_a_separate_opt_in_include_on_upgrade(self):
+        alias = "ws://101.42.1.164:18080/ws"
+        m.install("101.42.1.164", "center", None, "amd64", self.src, nginx=True,
+                  insecure=True, alias=alias)
+        cfg = m.config()
+        test_conf = m.ETC / "nginx-ip-test.conf"
+        expected = test_conf.read_text()
+        for name in ("nginx-ws.conf", "nginx-wss.conf"):
+            self.assertNotIn("ip-test", (m.ETC / name).read_text())
+        self.assertEqual(expected.count("location "), 3)
+        for name in ("account", "rooms", "social"):
+            self.assertIn(f"location ^~ /v1/ip-test/{name}/", expected)
+            self.assertNotIn(f"/v1/{name}/", expected)
+        for directive in ("proxy_set_header Host $http_host;", "client_max_body_size 32k;",
+                          "proxy_set_header Authorization $http_authorization;",
+                          "proxy_set_header X-Forwarded-For $remote_addr;",
+                          "proxy_set_header X-Forwarded-Proto $scheme;",
+                          "access_log off;", "proxy_cache off;"):
+            self.assertEqual(expected.count(directive), 3)
+        credentials = m.ETC / "credentials/accounts.env"
+        self.assertNotIn("\nWEAVORA_IP_TEST_CENTER=", credentials.read_text())
+        # An existing installation lacks this optional file. Update should
+        # provision it but must not activate the mode or touch site edits.
+        test_conf.unlink()
+        credentials.write_text("# existing settings\n")
+        self.make_build(b"test-mode")
+        with m.verified("amd64", self.src) as (folder, build):
+            m.update(cfg, folder, build)
+        self.assertEqual(test_conf.read_text(), expected)
+        self.assertEqual(credentials.read_text(), "# existing settings\n")
+        self.assertEqual(m.config()["alias"], alias)
+        test_conf.write_text("# operator edit")
+        self.assertFalse(m.refresh_center(m.config()))
+        self.assertEqual(test_conf.read_text(), "# operator edit")
+
+    def test_ip_test_endpoint_must_match_an_actual_public_ip_entry_before_restart(self):
+        alias = "ws://101.42.1.164:18080/ws"
+        m.install("example.org", "center", None, "amd64", self.src, nginx=True,
+                  insecure=True, alias=alias)
+        cfg = m.config()
+        credentials = m.ETC / "credentials/accounts.env"
+        line = "WEAVORA_IP_TEST_CENTER="
+        self.service.reset_mock()
+        for value in ("", "ws://example.org/ws", "ws://101.42.1.164/ws",
+                      "wss://101.42.1.164:18080/ws", alias + "\n" + line + alias):
+            credentials.write_text(line + value + "\n")
+            with self.assertRaisesRegex(RuntimeError, "WEAVORA_IP_TEST_CENTER"):
+                m.refresh_center(cfg)
+        credentials.write_text("# testing\n" + line + alias + "\n")
+        self.assertFalse(m.refresh_center(cfg))
+        self.service.assert_not_called()
+
     def test_node_register_opt_in_and_reuse(self):
         cfg = self.install("node")
         self.assertNotIn("-registry", (m.UNITS / m.SIGNAL).read_text())
@@ -421,6 +473,7 @@ class InstallTest(unittest.TestCase):
 
     def test_nginx_plain_node_uses_https_registration_and_keeps_existing_center(self):
         m.install("node.example.org", "node", None, "amd64", self.src, nginx=True, insecure=True)
+        self.assertFalse((m.ETC / "nginx-ip-test.conf").exists())
         self.assertNotIn("init", [c.args[0][-1] for c in self.service.call_args_list])
         spec = json.loads((m.APP / "compose.yaml").read_text())
         self.assertEqual(spec["services"]["signal"]["pull_policy"], "never")

@@ -23,7 +23,7 @@ async function connect(name, expectLaunch = false) {
     const path = new URL(request.url()).pathname
     if (path.startsWith('/lan/')) lanRequests.push(path)
   })
-  await p.goto(url)
+  const response = await p.goto(url)
   await p.getByPlaceholder('输入你的昵称').fill(name)
   if (!expectLaunch) {
     await p.getByTitle('组队指南').click()
@@ -47,29 +47,34 @@ async function connect(name, expectLaunch = false) {
   await p.getByTitle('网络设置').click()
   await p.getByText('高级网络设置', { exact: true }).click()
   if (expectLaunch) {
-    // The embedded WebView may contact all three private account API
-    // sections using HTTPS. Neither its local bridge token nor cookies
-    // belong to those origins. No network request leaves this fixture.
-    const target = 'https://app.weavora.test:9443/v1/'
-    const seen = []
-    await p.route(target + '**', (route) => {
-      assert.ok(!route.request().headers().authorization)
-      assert.ok(!route.request().headers().cookie)
-      seen.push(new URL(route.request().url()).pathname)
-      return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { ok: true } })
-    })
-    await p.evaluate(async (base) => {
-      for (const path of ['account/code', 'rooms/list', 'social/list']) {
-        const response = await fetch(base + path, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'omit',
-          body: '{}',
-        })
-        if (!(await response.json()).ok) throw Error('Account route missing')
-      }
-    }, target)
-    assert.deepEqual(seen, ['/v1/account/code', '/v1/rooms/list', '/v1/social/list'])
+    // Only the explicitly opted-in IP test API and node directory allow
+    // plain HTTP. Normal account traffic must continue to require HTTPS.
+    const policy = response.headers()['content-security-policy']
+    assert.deepEqual(
+      policy.split(' ').filter((part) => part.startsWith('http:')),
+      ['http://*:*/v1/nodes', 'http://*:*/v1/ip-test/'],
+    )
+    for (const target of ['https://app.weavora.test:9443/v1/', 'http://101.42.1.164:18080/v1/ip-test/']) {
+      const seen = []
+      await p.route(target + '**', (route) => {
+        assert.ok(!route.request().headers().authorization)
+        assert.ok(!route.request().headers().cookie)
+        seen.push(route.request().url().slice(target.length))
+        return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { ok: true } })
+      })
+      await p.evaluate(async (base) => {
+        for (const path of ['account/code', 'rooms/list', 'social/list']) {
+          const res = await fetch(base + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'omit',
+            body: '{}',
+          })
+          if (!(await res.json()).ok) throw Error('Account route missing')
+        }
+      }, target)
+      assert.deepEqual(seen, ['account/code', 'rooms/list', 'social/list'])
+    }
     // Exercise the production connect-src rules. Intercept all directory
     // requests before they leave the browser, including the default center.
     const calls = []

@@ -18,6 +18,11 @@ import unittest
 
 ORIGIN = "http://127.0.0.1:38261"
 PROXY = {"X-Forwarded-For": "192.0.2.5", "X-Forwarded-Proto": "https"}
+# Addresses below are request metadata. All sockets use loopback.
+TEST_AUTHORITY = "8.8.8.8:18080"
+TEST_CENTER = f"ws://{TEST_AUTHORITY}/ws"
+TEST_CONFIG = f"WEAVORA_IP_TEST_CENTER={TEST_CENTER}\n"
+TEST_PROXY = {**PROXY, "Host": TEST_AUTHORITY, "X-Forwarded-Proto": "http"}
 
 
 class Accounts(unittest.TestCase):
@@ -28,10 +33,13 @@ class Accounts(unittest.TestCase):
         self.state = self.root / "database"
 
     @contextmanager
-    def server(self, *, center=True, test=False, config=None, turn=None):
+    def server(self, *, center=True, test=False, config=None, turn=None, public="wss://api.weavora.test/ws",
+               alias=None):
         args = [self.binary, "-listen", "127.0.0.1:0"]
         if center:
-            args.extend(["-registry", self.state, "-public", "wss://api.weavora.test/ws"])
+            args.extend(["-registry", self.state, "-public", public])
+            if alias:
+                args.extend(["-alias", alias])
         env = {k: v for k, v in os.environ.items() if not k.startswith("WEAVORA_")}
         if test:
             env["WEAVORA_ACCOUNT_TEST"] = "1"
@@ -179,6 +187,8 @@ class Accounts(unittest.TestCase):
             self.call("rooms/approve", dict(body, userId=guest["user"]["id"]), token)
             host = self.call("rooms/claim", body, token)
             entry = "wss://api.weavora.test/ws#" + "Y" * 22
+            self.call("rooms/publish", dict(body, invite=TEST_CENTER + "#" + "Y" * 22,
+                                            lease=host["lease"]), token, status=400)
             self.call("rooms/publish", dict(body, invite=entry, lease=host["lease"]), token)
             self.assertTrue(self.call("rooms/claim", body, guest["token"])["invite"] == entry)
             self.call("account/logout", token=token)
@@ -223,6 +233,126 @@ class Accounts(unittest.TestCase):
                       headers=PROXY, status=400)
             self.assertEqual((self.state / "accounts.sqlite3").stat().st_mode & 0o777, 0o600)
             self.assertFalse((self.state / "test-mail.jsonl").exists())
+
+    def test_ip_mode_requires_explicit_opt_in_and_exact_proxy_authority(self):
+        path = "ip-test/account/me"
+        database = self.state / "accounts-ip-test.sqlite3"
+        with self.server(alias=TEST_CENTER):
+            for section in ("account/me", "rooms/list", "social/list"):
+                result = self.call("ip-test/" + section, headers=TEST_PROXY, status=403)
+                self.assertEqual(result["error"], "ip_test_disabled")
+            self.assertFalse(database.exists())
+        # The deployed test topology has two WS listeners on the same IP.
+        # Only the explicit port, not the other official entry, is eligible.
+        with self.server(public="ws://8.8.8.8/ws", alias=TEST_CENTER, config=TEST_CONFIG):
+            self.assertEqual(database.stat().st_mode & 0o777, 0o600)
+            self.call(path, headers=TEST_PROXY, method="OPTIONS", status=204)
+            self.call(path, headers=TEST_PROXY, status=401)
+            self.call("account/me", headers=TEST_PROXY, status=403)
+            self.call(path, headers={**PROXY, "Host": TEST_AUTHORITY}, status=403)
+            self.call(path, headers={**TEST_PROXY, "Origin": "http://foreign.example.test"}, status=403)
+            self.call(path, headers={"Host": TEST_AUTHORITY, "X-Forwarded-Proto": "http"}, status=400)
+            self.call(path, headers={**TEST_PROXY, "X-Forwarded-For": "192.0.2.1, 192.0.2.2"}, status=400)
+            for host in ("8.8.8.8", "8.8.8.8:18081", "8.8.8.8:018080", "api.weavora.test"):
+                self.call(path, headers={**TEST_PROXY, "Host": host, "X-Forwarded-Host": TEST_AUTHORITY},
+                          status=403)
+            # The public test path still requires an SMTP provider. It cannot
+            # write to the private loopback mailbox, or bypass verification.
+            self.call("ip-test/account/code", {"email": "test@example.test", "purpose": "login"},
+                      headers=TEST_PROXY, status=503)
+            self.call("ip-test/account/login", {"email": "test@example.test", "code": "000000"},
+                      headers=TEST_PROXY, status=400)
+            self.assertFalse((self.state / "test-mail.jsonl").exists())
+        for authority in ("8.8.8.8", "[2606:4700:4700::1111]:18080"):
+            endpoint = f"ws://{authority}/ws"
+            with self.server(public=endpoint, config=f"WEAVORA_IP_TEST_CENTER={endpoint}\n"):
+                self.call(path, headers={**TEST_PROXY, "Host": authority}, status=401)
+                self.call(path, headers=TEST_PROXY, status=403)
+
+    def test_ip_mode_rejects_bad_server_configuration(self):
+        args = [self.binary, "-listen", "127.0.0.1:0", "-registry", self.state]
+        safe = {k: v for k, v in os.environ.items() if not k.startswith("WEAVORA_")}
+        for official, center, proxied in (
+                (TEST_CENTER, "ws://8.8.8.8/ws", True),
+                ("ws://api.weavora.test/ws", "ws://api.weavora.test/ws", True),
+                ("wss://8.8.8.8/ws", "wss://8.8.8.8/ws", True),
+                (TEST_CENTER, TEST_CENTER, False)):
+            proxy = ["-trusted-proxy", "127.0.0.1"] if proxied else []
+            with self.subTest(official=official, configured=center, proxy=proxied):
+                result = subprocess.run(
+                    [*args, "-public", official, *proxy], env=dict(safe, WEAVORA_IP_TEST_CENTER=center),
+                    cwd=self.root, capture_output=True, timeout=4,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.state / "accounts-ip-test.sqlite3").exists())
+
+    def test_ip_mode_isolates_accounts_and_pins_live_room_address(self):
+        # Get real ephemeral users and session rows from the binary's isolated
+        # loopback fixture. The release binary never trusts a mock SMTP CA.
+        with self.server(test=True):
+            host = self.login("owner@example.test")
+            guest = self.login("player@example.test")
+            secure = self.login("secure@example.test")
+
+        def seed(database, *users):
+            with closing(sqlite3.connect(self.state / database)) as conn, conn:
+                conn.execute("ATTACH DATABASE ? AS fixture", (str(self.state / "accounts-test.sqlite3"),))
+                for user in users:
+                    uid = user["user"]["id"]
+                    conn.execute("INSERT INTO users SELECT * FROM fixture.users WHERE id=?", (uid,))
+                    conn.execute("INSERT INTO sessions SELECT * FROM fixture.sessions WHERE user_id=?", (uid,))
+
+        def ip(path, body=None, token=None, status=200):
+            return self.call("ip-test/" + path, body, token, headers=TEST_PROXY, status=status)
+
+        token, peer = host["token"], guest["token"]
+        target = {"userId": guest["user"]["id"]}
+        relay = "turn:relay.example.org:3478?transport=udp"
+        config = TEST_CONFIG + f"WEAVORA_TURN_URLS={relay}\nWEAVORA_TURN_SECRET={secrets.token_hex(32)}\n"
+        with self.server(alias=TEST_CENTER, config=config):
+            seed("accounts-ip-test.sqlite3", host, guest)
+            seed("accounts.sqlite3", secure)
+            self.call("account/me", token=token, headers=PROXY, status=401)
+            ip("account/me", token=secure["token"], status=401)
+            ip("social/request", target, token)
+            ip("social/accept", {"userId": host["user"]["id"]}, peer)
+            self.assertEqual(ip("social/list", {}, token)["friends"][0]["id"], target["userId"])
+            self.call("social/search", target, secure["token"], headers=PROXY, status=404)
+
+            room = ip("rooms/create", {"name": "IP test"}, token)["room"]
+            base = {"roomId": room["id"]}
+            ip("rooms/join", ip("rooms/invite", base, token), peer)
+            ip("rooms/approve", {**base, **target}, token)
+            claim = ip("rooms/claim", base, token)
+            auth = dict(base, lease=claim["lease"])
+            code = "#" + secrets.token_urlsafe(16)
+            for other in ("ws://8.8.8.8/ws", "ws://8.8.4.4:18080/ws", "wss://api.weavora.test/ws",
+                          "ws://127.0.0.1:18080/ws", "ws://8.8.8.8:18080/ws?other=1"):
+                ip("rooms/publish", dict(auth, invite=other + code), token, status=400)
+            ip("rooms/publish", dict(auth, invite=TEST_CENTER + code), token)
+            self.assertTrue(ip("rooms/claim", base, peer)["invite"] == TEST_CENTER + code)
+            turned = ip("account/turn", dict(base, epoch=claim["epoch"]), peer)
+            self.assertEqual(turned["iceServers"][0]["urls"], [relay])
+            self.assertEqual(self.call("rooms/list", token=secure["token"], headers=PROXY)["rooms"], [])
+            # The WS alias is in the public directory but cannot be published
+            # by a TLS account, even when the test service is enabled.
+            tls = secure["token"]
+            saved = self.call("rooms/create", {"name": "TLS"}, tls, headers=PROXY)["room"]
+            live = self.call("rooms/claim", {"roomId": saved["id"]}, tls, headers=PROXY)
+            publication = {"roomId": saved["id"], "lease": live["lease"], "invite": TEST_CENTER + code}
+            self.call("rooms/publish", publication, tls, headers=PROXY, status=400)
+            publication["invite"] = "wss://api.weavora.test/ws" + code
+            self.call("rooms/publish", publication, tls, headers=PROXY)
+
+        # Disabling the endpoint cannot unlock the regular APIs. Re-enabling
+        # must preserve the saved room but invalidate old test credentials.
+        with self.server(alias=TEST_CENTER):
+            ip("account/me", token=token, status=403)
+            self.call("account/me", token=secure["token"], headers=PROXY)
+        with self.server(alias=TEST_CENTER, config=TEST_CONFIG):
+            ip("account/me", token=token, status=401)
+            with closing(sqlite3.connect(self.state / "accounts-ip-test.sqlite3")) as conn:
+                self.assertEqual(conn.execute("SELECT id FROM rooms").fetchall(), [(room["id"],)])
 
     def test_publicly_readable_central_credentials_are_rejected(self):
         file = self.root / "accounts.env"
@@ -311,6 +441,7 @@ WEAVORA_SMTP_FROM=sender@example.test
         with self.server(center=False):
             for path in ("account/code", "rooms/list", "social/list"):
                 self.call(path, headers=PROXY, status=404)
+                self.call("ip-test/" + path, headers=TEST_PROXY, status=404)
             self.assertFalse(self.state.exists())
 
 

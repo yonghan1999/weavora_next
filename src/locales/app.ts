@@ -251,7 +251,22 @@ export default {
   使用其他主站: 'Use another server',
   私人主站: 'Private server',
   登录自己部署的主站: 'Sign in to a self-hosted server',
-  主站域名: 'Server domain',
+  '主站域名或 IP': 'Server domain or IP',
+  'IP 测试模式': 'IP test mode',
+  未加密: 'Unencrypted',
+  '连接未加密，邮箱、验证码和消息可能被截获。仅用测试邮箱，测试数据与正式账号分开。':
+    'Your email, codes and messages can be intercepted. Use a test email only. Test data stays separate from regular accounts.',
+  '这是测试房间。请先和队友核对地址，再开启 IP 测试模式。':
+    'This is a test room. Check the address with your teammate before enabling IP test mode.',
+  '只填标有 [IP TEST] 的邮件验证码。退出后需重新开启测试模式。':
+    'Only use codes from [IP TEST] emails. Test mode ends when you sign out.',
+  '测试模式需要公网 IP 和端口。使用域名时请开启加密连接。':
+    'Enter a public IP and port for testing. Use a secure connection for domains.',
+  '请让队友在织界里粘贴完整邀请，使用同一 IP 测试主站登录。':
+    'Ask your teammate to paste the full invite into Weavora and sign in to the same IP test server.',
+  '主站未开启 IP 测试模式，请联系管理员。': 'IP test mode is off on this server. Contact the administrator.',
+  '连不上测试主站，请检查 IP、端口和服务器的测试开关。':
+    'Cannot reach the test server. Check the IP and port, and make sure IP test mode is on at the server.',
   '邮箱和验证码会发送至此主站。仅使用可信的站点，账号和房间在不同主站之间独立。':
     'Only use a server you trust. It receives your email and code. Each server has its own accounts and rooms.',
   '请分别验证原邮箱和新邮箱。更换成功后，其他设备会退出登录。':
@@ -309,8 +324,8 @@ export default {
   '房主或管理员需要先同意你的申请。如果你已经是成员，可以直接进入。':
     'An owner or admin needs to approve new players. Existing members can enter right away.',
   '链接不完整，请让队友重新复制邀请。': 'This link is incomplete. Ask your teammate to copy it again.',
-  '这份邀请来自其他主站。请核对域名后，退出当前账号并在对应主站登录。':
-    'This invite is from a different server. Verify the domain, then sign out and sign in on that server.',
+  '这份邀请来自其他主站。请核对地址和端口后，退出当前账号并在对应主站登录。':
+    'This invite is from a different server. Verify the address and port, then sign out and sign in on that server.',
   下一步: 'Next',
   申请加入: 'Request to join',
   已提交申请: 'Request sent',

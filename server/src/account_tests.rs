@@ -237,9 +237,12 @@ fn reject_invalid_mailboxes_control_text_and_wrong_origins() {
 }
 
 #[test]
-fn config_is_literal_scoped_and_never_enables_test_mode() {
+fn config_is_literal_scoped_and_never_enables_the_loopback_mailbox() {
     let settings = decode_settings("# test\nWEAVORA_SMTP_PASSWORD=a=$test#b\n").unwrap();
     assert_eq!(settings["WEAVORA_SMTP_PASSWORD"], "a=$test#b");
+    let center = "ws://101.42.1.164:18080/ws";
+    let settings = decode_settings(&format!("WEAVORA_IP_TEST_CENTER={center}")).unwrap();
+    assert_eq!(settings["WEAVORA_IP_TEST_CENTER"], center);
     for invalid in [
         "WEAVORA_ACCOUNT_TEST=1",
         "WEAVORA_SMTP_HOST=x\nWEAVORA_SMTP_HOST=y",
@@ -492,4 +495,67 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
         Err("busy")
     );
     assert!(request(&mut state, "me", &tokens[1], json!({}), at + 59_999).is_ok());
+}
+
+#[test]
+fn ip_test_isolates_login_codes_and_tokens_and_drops_sessions_on_restart() {
+    let path = std::env::temp_dir().join(format!("wv-ip-test-{}.sqlite", id().unwrap()));
+    let mut regular = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    let trial = State::open(&path, true).unwrap();
+    let test_user = {
+        let mut trial = trial.lock().unwrap();
+        let production_code = issue(&mut regular, "login", "", MAIL, NOW);
+        let submit = json!({"email": MAIL,"code": production_code,"remember": true});
+        assert_eq!(
+            request(&mut trial, "login", "", submit.clone(), NOW),
+            Err(WRONG)
+        );
+        let live = request(&mut regular, "login", "", submit, NOW).unwrap();
+        let code = issue(&mut trial, "login", "", MAIL, NOW);
+        let submit = json!({"email": MAIL,"code": code,"remember": true});
+        assert_eq!(
+            request(&mut regular, "login", "", submit.clone(), NOW),
+            Err(WRONG)
+        );
+        let test_user = request(&mut trial, "login", "", submit, NOW).unwrap();
+        assert_ne!(live["user"]["id"], test_user["user"]["id"]);
+        assert_eq!(live["expiresAt"], NOW + SESSION);
+        assert_eq!(test_user["expiresAt"], NOW + TEMPORARY);
+        let live_token = live["token"].as_str().unwrap();
+        let test_token = test_user["token"].as_str().unwrap();
+        assert_eq!(
+            request(&mut trial, "me", live_token, json!({}), NOW),
+            Err(AUTH)
+        );
+        assert_eq!(
+            request(&mut regular, "me", test_token, json!({}), NOW),
+            Err(AUTH)
+        );
+        assert!(request(&mut trial, "me", test_token, json!({}), NOW).is_ok());
+        test_user
+    };
+    drop(trial);
+    let restarted = State::open(&path, true).unwrap();
+    {
+        let mut trial = restarted.lock().unwrap();
+        let test_token = test_user["token"].as_str().unwrap();
+        assert_eq!(
+            request(&mut trial, "me", test_token, json!({}), NOW),
+            Err(AUTH)
+        );
+        let next = signin(&mut trial, NOW);
+        assert_eq!(next["user"], test_user["user"]);
+        assert_eq!(
+            request(
+                &mut trial,
+                "me",
+                next["token"].as_str().unwrap(),
+                json!({}),
+                NOW + IDLE
+            ),
+            Err(AUTH)
+        );
+    }
+    drop(restarted);
+    std::fs::remove_file(path).unwrap();
 }

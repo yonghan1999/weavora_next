@@ -248,7 +248,9 @@ export function JoinClub({
             </div>
           )}
           {wrong ? (
-            <p role="alert">{t('这份邀请来自其他主站。请核对域名后，退出当前账号并在对应主站登录。')}</p>
+            <p role="alert">
+              {t('这份邀请来自其他主站。请核对地址和端口后，退出当前账号并在对应主站登录。')}
+            </p>
           ) : invalid ? (
             <p role="alert">{t('链接不完整，请让队友重新复制邀请。')}</p>
           ) : link ? (
@@ -395,7 +397,8 @@ export function RoomManager({
       if (name === 'invite') {
         const data = await client.call<{ invite: string; expiresAt: number }>('rooms/invite', { roomId })
         if (!active.current) return
-        share({ url: secureOrigin(client.center) + '/#room=' + data.invite, expiresAt: data.expiresAt })
+        const prefix = client.ipTest ? client.center : secureOrigin(client.center) + '/'
+        share({ url: prefix + '#room=' + data.invite, expiresAt: data.expiresAt })
         mark([])
         return
       }
@@ -623,6 +626,9 @@ export function RoomManager({
                   <p>
                     {t('邀请链接 24 小时内有效。新队友申请后，在成员列表里确认。重新生成后，旧链接会失效。')}
                   </p>
+                  {client.ipTest && (
+                    <p className="gold">{t('请让队友在织界里粘贴完整邀请，使用同一 IP 测试主站登录。')}</p>
+                  )}
                   {invite && (
                     <>
                       <div className="row">

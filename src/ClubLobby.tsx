@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   UsersRound,
 } from 'lucide-react'
@@ -204,7 +205,7 @@ export function ClubLobby({
           <ChevronRight size={15} />
         </button>
         <small className="club-host row" title={new URL(client.center).host}>
-          <ShieldCheck size={14} />
+          {client.ipTest ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
           <span>{new URL(client.center).host}</span>
         </small>
       </nav>

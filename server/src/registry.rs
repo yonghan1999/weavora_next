@@ -148,6 +148,21 @@ fn valid(url: &str) -> bool {
         })
 }
 
+// Same canonical endpoint rules as the directory, but a test site may not
+// be reached through a domain or use an encrypted entry as its plain alias.
+pub(crate) fn ip_test_authority(url: &str) -> Option<&str> {
+    let authority = url.strip_prefix("ws://")?.strip_suffix("/ws")?;
+    if !valid(url) {
+        return None;
+    }
+    let host = authority.parse::<Authority>().ok()?;
+    host.host()
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .ok()?;
+    Some(authority)
+}
+
 fn random<const N: usize>() -> String {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("OS entropy unavailable");
@@ -315,10 +330,14 @@ impl Registry {
         self.dir_lock.sync_all()
     }
 
+    pub(crate) fn is_official(&self, url: &str) -> bool {
+        self.official.iter().any(|endpoint| endpoint == url)
+    }
+
     // Bind a published number to one continuously online registration. A
     // new operator reusing a revoked endpoint cannot inherit pending joins.
     pub fn lease(&self, url: &str) -> Option<u64> {
-        if self.official.iter().any(|endpoint| endpoint == url) {
+        if self.is_official(url) {
             return Some(0);
         }
         let now = Instant::now();
@@ -590,6 +609,28 @@ mod tests {
     }
 
     #[test]
+    fn test_authority_only_accepts_plain_canonical_ip_entries() {
+        for address in [
+            "101.42.1.164",
+            "101.42.1.164:18080",
+            "[2606:4700:4700::1111]:8080",
+        ] {
+            assert_eq!(
+                ip_test_authority(&format!("ws://{address}/ws")),
+                Some(address)
+            );
+            assert_eq!(ip_test_authority(&format!("wss://{address}/ws")), None);
+        }
+        for address in [
+            "signal.example.org",
+            "signal.example.org:8080",
+            "101.42.1.164:80",
+        ] {
+            assert_eq!(ip_test_authority(&format!("ws://{address}/ws")), None);
+        }
+    }
+
+    #[test]
     fn reject_aliases_and_private_addresses_for_both_schemes() {
         for url in [
             "wss://example.org/other",
@@ -616,7 +657,9 @@ mod tests {
             "wss://[2606:4700:4700:0::1111]/ws",
         ] {
             assert!(!valid(url), "{url}");
-            assert!(!valid(&url.replacen("wss:", "ws:", 1)), "{url}");
+            let plain = url.replacen("wss:", "ws:", 1);
+            assert!(!valid(&plain), "{url}");
+            assert_eq!(ip_test_authority(&plain), None);
         }
     }
 

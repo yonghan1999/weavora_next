@@ -1,0 +1,276 @@
+import { expect, type Page } from '@playwright/test'
+import { test } from './clubServer'
+import { audit } from './uiAudit'
+
+const host = '101.42.1.164:18080'
+const center = 'ws://' + host + '/ws'
+const api = 'http://' + host + '/v1/ip-test/'
+const email = 'tester@example.test'
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const mode = (page: Page) => page.getByRole('checkbox', { name: /IP 测试模式/ })
+
+// Register before the loopback fixtures. Any other request (including an
+// automatic fallback to the default service) must fail without leaving CI.
+async function isolate(page: Page) {
+  const unexpected: string[] = []
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => {
+    unexpected.push(new URL(route.request().url()).pathname)
+    return route.abort()
+  })
+  await page.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:)/, (ws) => {
+    unexpected.push(new URL(ws.url()).pathname)
+    return ws.close()
+  })
+  return unexpected
+}
+
+test('only a canonical public numeric server can be used for a test login or pasted invitation', async ({
+  page,
+}) => {
+  const unexpected = await isolate(page)
+  await page.goto('/mark.svg')
+  const checks = await page.evaluate(
+    async ({ center, host, email }) => {
+      const module = '/src/account.ts'
+      const { loginCode, ipTestServer, parseRoomInvite, ServiceError }: typeof import('../src/account') =
+        await import(module)
+      const invalid = [
+        'ws://localhost:8080/ws',
+        'ws://127.0.0.1/ws',
+        'ws://192.168.0.1/ws',
+        'ws://[::1]/ws',
+        'ws://test.example.org/ws',
+        'ws://0x08080808/ws',
+        'ws://8.8.8.8:0/ws',
+        'ws://8.8.8.8:65600/ws',
+        'ws://user@' + host + '/ws',
+        center + '?redirect=1',
+        center + '/other',
+      ]
+      const invite = '#room=' + 'b'.repeat(32)
+      const rejected = await Promise.all(
+        [center, ...invalid.map((ipTest) => ({ ipTest }))].map(async (server) => {
+          try {
+            await loginCode(server, email)
+            return false
+          } catch (error) {
+            return error instanceof ServiceError && error.code === 'tls_required'
+          }
+        }),
+      )
+      return {
+        rejected: rejected.every(Boolean),
+        invalid: invalid.some((value) => ipTestServer(value) || parseRoomInvite(value + invite)),
+        parsed: [host, center, 'http://' + host].map(ipTestServer),
+        ipv6: ipTestServer('[2606:4700:4700::1111]:18080'),
+        invited: parseRoomInvite(center + invite)?.center,
+        insecureWebInvite: !!parseRoomInvite('http://' + host + '/' + invite),
+      }
+    },
+    { center, host, email },
+  )
+  expect(checks).toEqual({
+    rejected: true,
+    invalid: false,
+    parsed: [center, center, center],
+    ipv6: 'ws://[2606:4700:4700::1111]:18080/ws',
+    invited: center,
+    insecureWebInvite: false,
+  })
+  expect(unexpected).toEqual([])
+})
+
+test('changing the test destination or turning the switch off clears consent and credentials', async ({
+  page,
+}) => {
+  const unexpected = await isolate(page)
+  await page.goto('/')
+  await button(page, '邮箱登录').click()
+  await page.getByText('使用其他主站', { exact: true }).click()
+  await page.getByRole('checkbox', { name: '登录自己部署的主站' }).check()
+  const destination = page.getByLabel(/主站域名/)
+  await destination.fill('join.example.org')
+  await expect(mode(page)).toHaveCount(0)
+  await destination.fill(center)
+  await expect(page.getByLabel('邮箱地址')).toBeDisabled()
+  await destination.fill(host)
+  await expect(mode(page)).not.toBeChecked()
+  await mode(page).check()
+  await page.getByLabel('邮箱地址').fill(email)
+  await page.getByLabel('邮箱验证码').fill('123456')
+  await mode(page).uncheck()
+  await expect(page.getByLabel('邮箱地址')).toHaveValue('')
+  await expect(page.getByLabel('邮箱验证码')).toHaveValue('')
+  await mode(page).check()
+  await page.getByLabel('邮箱地址').fill(email)
+  await page.getByLabel('邮箱验证码').fill('123456')
+  await destination.fill('101.42.1.164:18081')
+  await expect(mode(page)).not.toBeChecked()
+  await expect(page.getByLabel('邮箱地址')).toHaveValue('')
+  await expect(page.getByLabel('邮箱验证码')).toHaveValue('')
+  await expect(button(page, '登录并进入大厅')).toBeDisabled()
+  expect(unexpected).toEqual([])
+})
+
+test('English IP testing warns about plaintext on a compact screen and never downgrades HTTPS', async ({
+  page,
+}) => {
+  const unexpected = await isolate(page)
+  await page.setViewportSize({ width: 760, height: 520 })
+  await page.addInitScript((center) => {
+    localStorage.weavora = JSON.stringify({ center, theme: 'light', stun: '' })
+  }, center)
+  await page.goto('/')
+  await page.locator('header select').selectOption('en')
+  await button(page, 'Sign in with email').click()
+  const option = page.getByRole('checkbox', { name: 'IP test mode' })
+  await expect(option).not.toBeChecked()
+  await expect(option).toHaveAccessibleDescription(/intercepted/)
+  await page.route('https://api.weavora.nullptr.work/v1/account/code', (r) => r.abort())
+  const secured = page.waitForRequest('https://api.weavora.nullptr.work/v1/account/code')
+  await page.getByPlaceholder('name@example.com').fill(email)
+  await button(page, 'Send code').click()
+  await secured
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(option).not.toBeChecked()
+  await option.check()
+  await expect(page.getByPlaceholder('name@example.com')).toHaveValue('')
+  await expect(page.getByText('Unencrypted', { exact: true })).toBeVisible()
+  await audit(page, 'ip-login-en')
+  expect(unexpected).toEqual([])
+})
+
+test('the guest IP setting cannot opt in and a disabled server cannot redirect verification', async ({
+  page,
+}) => {
+  const unexpected = await isolate(page)
+  await page.addInitScript((center) => {
+    localStorage.weavora = JSON.stringify({ center, ipTest: true, stun: '' })
+  }, center)
+  let requests = 0
+  const headers = { 'Access-Control-Allow-Origin': '*' }
+  await page.route(api + 'account/code', (route) => {
+    expect(route.request().headers().authorization).toBeUndefined()
+    return ++requests === 1
+      ? route.fulfill({ status: 403, headers, json: { error: 'ip_test_disabled' } })
+      : route.fulfill({
+          status: 307,
+          headers: { ...headers, location: 'http://101.42.1.164:18081/v1/ip-test/account/code' },
+        })
+  })
+  await page.goto('/')
+  await button(page, '邮箱登录').click()
+  await expect(mode(page)).not.toBeChecked()
+  await mode(page).check()
+  await page.getByLabel('邮箱地址').fill(email)
+  await button(page, '获取验证码').click()
+  await expect(page.getByRole('alert')).toContainText('主站未开启 IP 测试模式')
+  await button(page, '获取验证码').click()
+  await expect(page.getByRole('alert')).toContainText('连不上测试主站')
+  expect(requests).toBe(2)
+  expect(unexpected).toEqual([])
+})
+
+test('a saved HTTPS session never sends credentials to a pasted test invitation', async ({ page, club }) => {
+  const unexpected = await isolate(page)
+  await club.login(page, email, '蓝天', true)
+  await button(page, '加入房间').click()
+  await page.getByLabel('房间号或邀请').fill(center + '#room=' + 'a'.repeat(32))
+  await expect(page.getByRole('alert')).toContainText('其他主站')
+  await expect(button(page, '申请加入')).toBeDisabled()
+  await Promise.all([
+    page.waitForResponse('https://join.example.org/v1/rooms/list'),
+    page.waitForResponse('https://join.example.org/v1/social/list'),
+    page.reload(),
+  ])
+  await expect(page.locator('.club-profile')).toContainText('蓝天')
+  expect(unexpected).toEqual([])
+})
+
+test('test logins on the selected IP support friends, room approval and WebRTC without persisting credentials', async ({
+  page,
+  browser,
+  club,
+}) => {
+  test.setTimeout(75000)
+  const guest = await browser.newPage({ locale: 'zh-CN' })
+  const unexpected = await Promise.all([page, guest].map(isolate))
+  await Promise.all(
+    [page, guest].map(async (p) => {
+      await club.attach(p, center)
+      await p.goto('/')
+    }),
+  )
+  async function signIn(p: Page, address: string, nickname: string) {
+    await expect(mode(p)).not.toBeChecked()
+    await mode(p).check()
+    await expect(p.getByRole('checkbox', { name: /保持登录/, disabled: false })).toHaveCount(0)
+    await p.getByLabel('邮箱地址').fill(address)
+    await button(p, '获取验证码').click()
+    await expect(p.getByRole('button', { name: /秒后重发/ })).toBeVisible()
+    await p.getByLabel('邮箱验证码').fill(await club.code(address))
+    await p.getByLabel('首次使用的昵称').fill(nickname)
+    const request = p.waitForRequest(api + 'account/login')
+    await button(p, '登录并进入大厅').click()
+    expect((await request).postDataJSON().remember).toBe(false)
+    await expect(p.locator('.club-profile')).toContainText(nickname)
+    await expect(p.locator('.ip-test-badge')).toBeVisible()
+    expect(await p.evaluate(() => localStorage.getItem('weavora.remember'))).toBeNull()
+  }
+  await button(page, '邮箱登录').click()
+  await signIn(page, email, '夏夜')
+  await button(page, '加入房间').click()
+  await page.getByLabel('房间号或邀请').fill(center.replace('18080', '18081') + '#room=' + 'b'.repeat(32))
+  await expect(page.getByRole('alert')).toContainText('其他主站')
+  await expect(button(page, '申请加入')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  const saved = page.waitForResponse(api + 'rooms/publish')
+  await button(page, '创建房间').click()
+  await page.getByLabel('房间名称').fill('约战')
+  await button(page, '创建并进入').click()
+  await expect(page.locator('.roomname h2')).toHaveText('约战')
+  expect((await saved).ok()).toBe(true)
+  await button(page, '邀请队友').click()
+  await button(page, '生成邀请链接').click()
+  const link = page.getByLabel('房间邀请链接')
+  await expect(link).toHaveValue(/^ws:\/\/101\.42\.1\.164:18080\/ws#room=[0-9a-f]{32}$/)
+  const invite = await link.inputValue()
+  await page.keyboard.press('Escape')
+  await guest.getByPlaceholder('输入你的昵称').fill('青山')
+  await button(guest, '进入大厅').click()
+  await guest.getByLabel('房间号或邀请').fill(invite)
+  await button(guest, '加入').click()
+  await expect(guest.getByLabel('邮箱地址')).toBeDisabled()
+  await expect(button(guest, '获取验证码')).toBeDisabled()
+  await signIn(guest, 'other@example.test', '青山')
+  await button(guest, '申请加入').click()
+  await expect(guest.getByText('已提交申请')).toBeVisible()
+  await page.locator('.club-manage').click()
+  await button(page, '同意').click()
+  await expect(button(page, '同意')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await guest.locator('.club-item>.grow').filter({ hasText: '约战' }).click()
+  await expect(guest.locator('.roomname h2')).toHaveText('约战', { timeout: 18000 })
+  await expect(page.locator('.person')).toHaveCount(2)
+  await guest.locator('.composer textarea').fill('准备好了')
+  await guest.locator('.composer textarea').press('Enter')
+  await expect(page.getByText('准备好了', { exact: true })).toBeVisible()
+  await page.locator('.person').filter({ hasText: '青山' }).locator('.avatar').click()
+  const friend = page.waitForResponse(api + 'social/request')
+  await button(page, '加好友').click()
+  expect((await friend).ok()).toBe(true)
+  await page.keyboard.press('Escape')
+  await button(page, '离开房间').click()
+  await button(page, '确认离开').click()
+  await expect(page.locator('.club-item')).toContainText('约战')
+  await page.locator('.club-profile').click()
+  const revoke = page.waitForResponse(api + 'account/logout')
+  await button(page, '退出登录').click()
+  expect((await revoke).ok()).toBe(true)
+  await button(page, '邮箱登录').click()
+  await expect(mode(page)).not.toBeChecked()
+  await guest.reload()
+  await expect(button(guest, '邮箱登录')).toBeVisible()
+  expect(unexpected.flat()).toEqual([])
+  await guest.close()
+})

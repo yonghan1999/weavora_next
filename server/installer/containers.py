@@ -90,7 +90,7 @@ https://{address} {{
 
 
 def snippet(center, insecure, *, accounts=True):
-    """Only the TLS center proxies authenticated account requests."""
+    """The standard HTTP site never exposes account or test APIs."""
     paths = ["/healthz", "/ws"]
     if center:
         paths += ["/numbers", "/v1/nodes"]
@@ -99,19 +99,40 @@ def snippet(center, insecure, *, accounts=True):
         if center:
             paths += ["/v1/register", "/v1/heartbeat"]
     private = ["/v1/account/", "/v1/rooms/", "/v1/social/"] if accounts and center and not insecure else []
-    paths.extend(private)
     protocol = "HTTP" if insecure else "HTTPS"
-    lines = [f"# Weavora: include inside the {protocol} server block."]
+    return _nginx_locations(f"include inside the {protocol} server block.", paths + private, private)
+
+
+def ip_test_snippet():
+    """Optional companion to nginx-ws.conf. Only the isolated test API is visible."""
+    paths = ["/v1/ip-test/account/", "/v1/ip-test/rooms/", "/v1/ip-test/social/"]
+    return _nginx_locations("temporary IP test only. Plain HTTP exposes credentials.", paths, paths,
+                            ip_test=True)
+
+
+def _nginx_locations(note, paths, private, *, ip_test=False):
+    lines = [f"# Weavora: {note}"]
     for path in paths:
         match = "^~" if path in private else "="
         lines.extend(["", f"location {match} {path} {{"])
-        if path in private or path in ("/", "/v1/register", "/v1/heartbeat"):
+        if ip_test:
+            # Host includes the external port. Don't let a forged Host make a
+            # different listener look like the configured test endpoint.
+            lines.extend([
+                "    if ($scheme != http) { return 403; }",
+                '    if ($request_method !~ "^(POST|OPTIONS)$") { return 405; }',
+                '    set $weavora_authority "$host:$server_port";',
+                "    if ($server_port = 80) { set $weavora_authority $host; }",
+                "    if ($http_host != $weavora_authority) { return 403; }",
+                "    client_body_buffer_size 32k;",
+            ])
+        elif path in private or path in ("/", "/v1/register", "/v1/heartbeat"):
             # Also fail closed if a site accidentally handles both ports.
             lines.append("    if ($scheme != https) { return 403; }")
         lines.extend([
-            "    proxy_pass http://127.0.0.1:8765;",
+            f"    proxy_pass http://127.0.0.1:8765{path if ip_test else ''};",
             "    proxy_http_version 1.1;",
-            "    proxy_set_header Host $host;",
+            "    proxy_set_header Host " + ("$http_host;" if ip_test else "$host;"),
             "    proxy_set_header X-Forwarded-For $remote_addr;",
             "    proxy_set_header X-Forwarded-Proto $scheme;",
             '    proxy_set_header Forwarded "";',

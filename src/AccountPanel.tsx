@@ -1,16 +1,28 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, Check, Globe2, LoaderCircle, LogOut, Mail, Monitor, ShieldCheck } from 'lucide-react'
+import {
+  ArrowRight,
+  Check,
+  Globe2,
+  LoaderCircle,
+  LogOut,
+  Mail,
+  Monitor,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react'
 import {
   AccountClient,
   ServiceError,
   accountServer,
+  ipTestServer,
+  type LoginServer,
   login,
   loginCode,
   type Account,
   type Device,
   type CodePurpose,
 } from './account'
-import { OFFICIAL } from './directory'
+import { isIpTestCenter, OFFICIAL } from './directory'
 import { languagePreference, locale, setLanguage, t, type Preference } from './i18n'
 import { Avatar, CopyButton, Modal, err, type Notice } from './shared'
 
@@ -37,6 +49,7 @@ function validEmail(email: string) {
 
 function CodeField({
   email,
+  ipTest = false,
   send,
   value,
   change,
@@ -46,6 +59,7 @@ function CodeField({
   invalidEmail,
 }: {
   email: string
+  ipTest?: boolean
   send: () => Promise<unknown>
   value: string
   change: (v: string) => void
@@ -123,7 +137,8 @@ function CodeField({
           type="text"
           required
           inputMode="numeric"
-          autoComplete="one-time-code"
+          autoComplete={ipTest ? 'off' : 'one-time-code'}
+          disabled={blocked}
           id={id}
           ref={focus}
           placeholder={t('6 位验证码')}
@@ -184,6 +199,7 @@ export function Login({
   }
   const [name, edit] = useState(nickname.slice(0, 20))
   const [remember, keep] = useState(false)
+  const [approvedTest, allowTest] = useState('')
   const [approved, trust] = useState(false)
   // The native dialog initially focuses its first button when showModal
   // runs, before the email field can receive normal keyboard input.
@@ -191,15 +207,55 @@ export function Login({
     address.current?.focus()
   }, [approved])
   const destination = invitedCenter ?? (center.startsWith('wss:') ? center : OFFICIAL)
-  const [host, site] = useState(new URL(destination).host)
+  const guestIp = isIpTestCenter(center) ? center : undefined
+  const [host, site] = useState(new URL(!invitedCenter && guestIp ? guestIp : destination).host)
   const [privateServer, custom] = useState(destination !== OFFICIAL)
   const [sending, busy] = useState(false)
   const [controller] = useState(() => new AbortController())
   useEffect(() => () => controller.abort(), [controller])
-  const server = () => invitedCenter ?? (privateServer ? accountServer(host) : OFFICIAL)
+  const testInvite = invitedCenter && isIpTestCenter(invitedCenter) ? invitedCenter : undefined
+  const candidate = invitedCenter ? testInvite : privateServer ? ipTestServer(host) : guestIp
+  const ipTest = candidate && approvedTest === candidate ? candidate : undefined
+  const needsConsent = !ipTest && (!!testInvite || (privateServer && /^(ws|http):/i.test(host.trim())))
+  const showTestAtTop = !privateServer || !!testInvite
+  useEffect(() => {
+    if (!ipTest) return
+    address.current?.focus({ preventScroll: true })
+    address.current?.closest('dialog')?.scrollTo(0, 0)
+  }, [ipTest])
+  const server = (): LoginServer => {
+    if (ipTest) return { ipTest }
+    if (needsConsent) throw new ServiceError('tls_required')
+    return invitedCenter ?? (privateServer ? accountServer(host) : OFFICIAL)
+  }
+  function resetLogin(test = '') {
+    allowTest(test)
+    keep(false)
+    update('')
+    change('')
+  }
+  const testSwitch = candidate && (
+    <div className="ip-test-option">
+      <label className="remember row">
+        <input
+          type="checkbox"
+          aria-label={t('IP 测试模式')}
+          aria-describedby="ip-test-warning"
+          checked={!!ipTest}
+          onChange={(e) => resetLogin(e.target.checked ? candidate : '')}
+        />
+        <strong>{t('IP 测试模式')}</strong>
+        <b dir="ltr">{new URL(candidate).host}</b>
+        {ipTest && showTestAtTop && <span>{t('未加密')}</span>}
+      </label>
+      <small id="ip-test-warning">
+        {t('连接未加密，邮箱、验证码和消息可能被截获。仅用测试邮箱，测试数据与正式账号分开。')}
+      </small>
+    </div>
+  )
   // An invitation may suggest a private site. Confirm its origin before
   // collecting credentials, and never change the guest's saved preferences.
-  if (invitedCenter && invitedCenter !== center && !approved)
+  if (invitedCenter && !testInvite && invitedCenter !== center && !approved)
     return (
       <Modal title={t('确认邀请来源')} close={close}>
         <div className="login-server row">
@@ -221,16 +277,16 @@ export function Login({
     )
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (sending) return
+    if (sending || needsConsent) return
     busy(true)
     try {
-      const next = await login(server(), email.trim(), code, name, controller.signal, remember)
+      const next = await login(server(), email.trim(), code, name, controller.signal, !ipTest && remember)
       if (controller.signal.aborted) {
         void next.signOut().catch(() => {})
         return
       }
       const saved = await next
-        .remember(remember, center, controller.signal)
+        .remember(!ipTest && remember, center, controller.signal)
         .then(() => true)
         .catch(() => false)
       if (controller.signal.aborted) {
@@ -251,20 +307,30 @@ export function Login({
     <Modal title={t('邮箱登录')} close={close}>
       <form onSubmit={submit}>
         <fieldset disabled={sending} className="account-login">
-          <p>{t('登录后可以保存房间、添加好友，换台电脑也能继续玩。首次验证会自动创建账号。')}</p>
-          <div className="login-server row">
-            <ShieldCheck size={15} />
-            <b dir="ltr">{privateServer ? host : new URL(OFFICIAL).host}</b>
-          </div>
+          {!ipTest && (
+            <p>
+              {testInvite
+                ? t('这是测试房间。请先和队友核对地址，再开启 IP 测试模式。')
+                : t('登录后可以保存房间、添加好友，换台电脑也能继续玩。首次验证会自动创建账号。')}
+            </p>
+          )}
+          {!(showTestAtTop && (ipTest || testInvite)) && (
+            <div className={'login-server row' + (ipTest || needsConsent ? ' ip-test-alert' : '')}>
+              {ipTest || needsConsent ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+              <b dir="ltr">{ipTest ? new URL(ipTest).host : privateServer ? host : new URL(OFFICIAL).host}</b>
+              {ipTest && <span>{t('未加密')}</span>}
+            </div>
+          )}
+          {showTestAtTop && testSwitch}
           <label className="field">
             {t('邮箱地址')}
             <input
               ref={address}
               type="email"
-              autoComplete="email"
+              autoComplete={ipTest ? 'off' : 'email'}
               required
               maxLength={254}
-              disabled={sending}
+              disabled={sending || needsConsent}
               placeholder="name@example.com"
               value={email}
               onChange={(e) => {
@@ -274,13 +340,14 @@ export function Login({
             />
           </label>
           <CodeField
-            key={JSON.stringify([host, privateServer, email])}
+            key={JSON.stringify([host, privateServer, email, ipTest])}
+            ipTest={!!ipTest}
             email={email}
             label={t('邮箱验证码')}
             value={code}
             change={change}
             send={() => loginCode(server(), email.trim(), controller.signal)}
-            blocked={sending}
+            blocked={sending || needsConsent}
             invalid={invalid}
             invalidEmail={() => address.current?.focus()}
           />
@@ -293,14 +360,25 @@ export function Login({
               placeholder={t('已有账号会沿用原昵称')}
             />
           </label>
-          <label className="remember row">
-            <input type="checkbox" checked={remember} onChange={(e) => keep(e.target.checked)} />
-            {t('保持登录 30 天，公共电脑请勿勾选')}
-          </label>
-          {!remember && <small className="temp-login">{t('关闭客户端后退出，临时登录最长 24 小时。')}</small>}
+          {!ipTest && !needsConsent && (
+            <label className="remember row">
+              <input type="checkbox" checked={remember} onChange={(e) => keep(e.target.checked)} />
+              {t('保持登录 30 天，公共电脑请勿勾选')}
+            </label>
+          )}
+          {ipTest ? (
+            <small className="ip-code-note">
+              {t('只填标有 [IP TEST] 的邮件验证码。退出后需重新开启测试模式。')}
+            </small>
+          ) : (
+            !remember &&
+            !needsConsent && (
+              <small className="temp-login">{t('关闭客户端后退出，临时登录最长 24 小时。')}</small>
+            )
+          )}
           <button
             className="btn primary full large"
-            disabled={sending || code.length !== 6 || !validEmail(email)}
+            disabled={sending || needsConsent || code.length !== 6 || !validEmail(email)}
           >
             {sending ? <LoaderCircle className="spin" /> : <Mail />}
             {t('登录并进入大厅')}
@@ -315,7 +393,7 @@ export function Login({
                   checked={privateServer}
                   onChange={(e) => {
                     custom(e.target.checked)
-                    change('')
+                    resetLogin()
                   }}
                 />
                 {t('登录自己部署的主站')}
@@ -323,21 +401,28 @@ export function Login({
               {privateServer && (
                 <>
                   <label className="field">
-                    {t('主站域名')}
+                    {t('主站域名或 IP')}
                     <input
                       autoComplete="off"
                       placeholder="play.example.com"
                       value={host}
                       onChange={(e) => {
                         site(e.target.value)
-                        change('')
+                        resetLogin()
                       }}
                       maxLength={290}
                     />
                   </label>
-                  <small>
-                    {t('邮箱和验证码会发送至此主站。仅使用可信的站点，账号和房间在不同主站之间独立。')}
-                  </small>
+                  {testSwitch ||
+                    (needsConsent ? (
+                      <small role="alert">
+                        {t('测试模式需要公网 IP 和端口。使用域名时请开启加密连接。')}
+                      </small>
+                    ) : (
+                      <small>
+                        {t('邮箱和验证码会发送至此主站。仅使用可信的站点，账号和房间在不同主站之间独立。')}
+                      </small>
+                    ))}
                 </>
               )}
             </details>
@@ -433,7 +518,9 @@ export function ManageAccount({
               <CopyButton text={user.id} notice={notice} />
             </div>
             <small>
-              <ShieldCheck size={14} /> {new URL(client.center).host}
+              {client.ipTest ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}{' '}
+              {new URL(client.center).host}
+              {client.ipTest && ' · ' + t('IP 测试模式')}
             </small>
           </div>
           <h4>{t('已登录设备')}</h4>
@@ -510,6 +597,7 @@ export function ManageAccount({
                 : t('请分别验证原邮箱和新邮箱。更换成功后，其他设备会退出登录。')}
             </p>
             <CodeField
+              ipTest={client.ipTest}
               email={user.email}
               send={send(active)}
               value={code}
@@ -533,6 +621,7 @@ export function ManageAccount({
                 </label>
                 <CodeField
                   key={email}
+                  ipTest={client.ipTest}
                   email={email}
                   send={send('new')}
                   value={newCode}

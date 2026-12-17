@@ -55,11 +55,14 @@ async fn encrypted_loopback_mail() {
             .build();
         let mail = Mail::Smtp(Box::new((transport, "mail@example.test".parse().unwrap())));
         let result = mail
-            .send(Delivery {
-                email: "player@example.test".to_owned(),
-                purpose: purpose.to_owned(),
-                code: "025781".to_owned(),
-            })
+            .send(
+                Delivery {
+                    email: "player@example.test".to_owned(),
+                    purpose: purpose.to_owned(),
+                    code: "025781".to_owned(),
+                },
+                mode == "tls" && purpose == "login",
+            )
             .await;
         if trusted {
             assert_eq!(result, Ok(()), "encrypted mail failed for {purpose}");
