@@ -109,6 +109,19 @@ async function cellularRoute(home: NAT, mobile: NAT, strict: boolean, jitter = f
 }
 
 type Player = Awaited<ReturnType<typeof peer>>
+
+// The data channel can open while getStats still reports the selected
+// candidate pair as in-progress. Wait for one complete, successful sample.
+async function expectTurnPair(player: Player) {
+  await expect
+    .poll(() => player.evaluate((p) => p.selected()))
+    .toMatchObject({
+      state: 'succeeded',
+      local: { candidateType: 'relay', relayProtocol: turnTransport },
+      remote: { candidateType: 'relay' },
+    })
+}
+
 async function play(sender: Player, receiver: Player, family: 'IPv4' | 'IPv6') {
   await expect.poll(() => sender.evaluate((p) => p.room.state.members.every((m) => m.game))).toBe(true)
   const f = await sender.evaluate(({ room }) => room.state.members.find((m) => m.id === room.state.me)!)
@@ -259,9 +272,12 @@ for (const homeHosts of [true, false]) {
             expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual(transient ? [1, 2] : [1])
             await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
           }
-          const pair = await homeClient.evaluate((p) => p.selected())
-          expect(pair?.state).toBe('succeeded')
-          expect(pair?.remote.candidateType).toBe(transient || (dual && !hidden) ? 'srflx' : 'prflx')
+          await expect
+            .poll(() => homeClient.evaluate((p) => p.selected()))
+            .toMatchObject({
+              state: 'succeeded',
+              remote: { candidateType: transient || (dual && !hidden) ? 'srflx' : 'prflx' },
+            })
           if (dual) {
             expect(special!.delivered).toBe(0)
             expect(Math.min(home6!.records, mobile6!.records)).toBeGreaterThan(0)
@@ -470,11 +486,7 @@ for (const mode of ['home', 'mobile', 'silent recovery'] as const) {
         for (const p of players) {
           expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual([1, 2, 3])
           expect(await p.evaluate((p) => p.relayRequests())).toBe(1)
-          expect(await p.evaluate((p) => p.selected())).toMatchObject({
-            state: 'succeeded',
-            local: { candidateType: 'relay', relayProtocol: turnTransport },
-            remote: { candidateType: 'relay' },
-          })
+          await expectTurnPair(p)
           await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
         }
         await signald.stop()
@@ -494,10 +506,7 @@ for (const mode of ['home', 'mobile', 'silent recovery'] as const) {
           await expect.poll(probe, { timeout: 32000, intervals: [180, 350] }).toBe(0)
           expect(carrier.delivered).toBe(0)
           for (const p of players) {
-            expect(await p.evaluate((p) => p.selected())).toMatchObject({
-              state: 'succeeded',
-              local: { candidateType: 'relay' },
-            })
+            await expectTurnPair(p)
           }
           await guest.evaluate((p) => p.room.send('still connected'))
           await expect
@@ -721,11 +730,7 @@ for (const scenario of [
         }
         if (relay) {
           for (const p of players) {
-            expect(await p.evaluate((p) => p.selected())).toMatchObject({
-              state: 'succeeded',
-              local: { candidateType: 'relay', relayProtocol: turnTransport },
-              remote: { candidateType: 'relay' },
-            })
+            await expectTurnPair(p)
             await expect
               .poll(() => p.evaluate((p) => p.received()), { timeout: 8000 })
               .toMatchObject({ path: 'turn', opus: true, remoteTone: true })

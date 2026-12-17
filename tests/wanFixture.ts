@@ -613,6 +613,7 @@ export async function peer(
           )
           if (!transport) return null
           const pair = stats.get(transport.selectedCandidatePairId)
+          if (!pair || !stats.has(pair.localCandidateId) || !stats.has(pair.remoteCandidateId)) return null
           const endpoint = (id: string) => {
             const { candidateType, port, address, relayProtocol } = stats.get(id)
             return { candidateType, port, address, ...(relayProtocol && { relayProtocol }) }
