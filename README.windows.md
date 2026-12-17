@@ -17,7 +17,7 @@
 
 **受邀参加 IP 测试时**，先确认这是可信的测试主站。在登录页选择「使用其他主站 → 登录自己部署的主站」，填写公网 IP 和端口，核对后勾选「IP 测试模式」。已在网络设置里选择明文 IP 中心的玩家可直接勾选。连接未加密，只用测试邮箱和带 `[IP TEST]` 的验证码，切勿输入账号密码。请把完整邀请粘贴到织界，退出后不会保持登录。
 
-**用手机热点时**，打开邀请，等待织界自动从两边尝试。不用换人建房或关闭 IPv6。点队友头像，在「连接详情」里看是否「已直连」。直连也会消耗手机流量。临时组队不使用服务器中转。固定房间需要主站开通这条备用线路。
+**用手机热点时**，打开邀请，等待织界自动从两边尝试。不用换人建房或关闭 IPv6。点队友头像，在「连接详情」里看是否「已直连」。直连也会消耗手机流量。用支持中转的主站分享自动邀请或九位号，匿名组队也能在直连失败后自动走服务器。直连恢复后会自动切回。
 
 **遇到问题时**，先确认两人的织界、游戏版本和模组一致。请用「测试联机」查看回复次数，系统 ping 测不了这条线路。部分回复时，双方先暂停下载再测。防火墙应保持开启，检查是否允许织界和游戏联网。
 
@@ -40,7 +40,7 @@
 
 **Invited to an IP test?** Verify the server address and port before enabling **IP test mode**. This connection is unencrypted. Use a test email and only codes marked `[IP TEST]`. Never enter your account password here.
 
-**Using a mobile hotspot?** Open the invite and let Weavora try connecting from both sides. You can keep the same host and leave IPv6 on. Click your teammate’s avatar and look for **Direct** under **Connection details**. A direct connection still uses mobile data. Server relay is available only in saved rooms when the main server offers it.
+**Using a mobile hotspot?** Open the invite and let Weavora try connecting from both sides. You can keep the same host and leave IPv6 on. Click your teammate’s avatar and look for **Direct** under **Connection details**. A direct connection still uses mobile data. On servers with guest relays enabled, quick games joined by online invite or room number can use a relay if direct attempts fail. Weavora switches back when the direct connection recovers.
 
 **Having trouble?** Check that both players have matching versions of Weavora, the game and its mods. Use **Test link** to count replies. Windows ping cannot test this connection. If only some replies arrive, pause downloads on both PCs and try again. Keep the firewall on and check app permissions for Weavora and the game.
 

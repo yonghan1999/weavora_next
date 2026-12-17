@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto'
 import { testTurnUrl, turnTransport } from './turnConfig'
 import { chromium, expect } from '@playwright/test'
 import { test } from './signald'
+import { test as centerTest } from './clubServer'
 import { datagram, gateway, peer, route, socket, type NAT } from './wanFixture'
 
 // Model a carrier that uses different public ports for STUN and the home
@@ -215,7 +216,7 @@ for (const homeHosts of [true, false]) {
             await expect.poll(() => guest.evaluate((p) => p.room.state.phase)).toBe('closed')
             expect(await guest.evaluate((p) => p.room.state.issue?.candidates)).toContain('IPv4')
             expect(await guest.evaluate((p) => p.room.state.issue?.advice)).toContain(
-              '临时组队不使用服务器中转',
+              '这次没有可用的服务器中转',
             )
             expect(special!.delivered).toBe(0)
             for (const p of [host, guest]) {
@@ -571,3 +572,192 @@ test('hotspot keeps a slow live IPv4 handshake if the browser rejects every extr
     v6.close()
   }
 })
+
+// Exercise the same number exchange as NumberJoin, without leaking the
+// invitation to the runner or starting any ICE before both peers agree.
+async function joinByNumber(host: Player, guest: Player, center: string) {
+  await expect.poll(() => host.evaluate(({ room }) => room.state.number)).toMatch(/^\d{9}$/)
+  const number = await host.evaluate(({ room }) => room.state.number!)
+  const request = await guest.evaluateHandle(
+    async (player, { center, number }) => {
+      const path = '/src/roomNumber.ts'
+      const { requestNumber }: typeof import('../src/roomNumber') = await import(path)
+      let check = ''
+      const result = requestNumber(
+        new URL('/numbers', center).href,
+        number,
+        (value) => {
+          check = value
+        },
+        new AbortController().signal,
+      )
+      return {
+        check: () => check,
+        connect: async () => player.joinApproved(await result, 'room'),
+      }
+    },
+    { center, number },
+  )
+  await expect.poll(() => request.evaluate((r) => r.check())).toMatch(/^\d{6}$/)
+  const check = await request.evaluate((r) => r.check())
+  await expect
+    .poll(() => host.evaluate(({ room }, check) => room.state.requests?.[0]?.check === check, check))
+    .toBe(true)
+  expect(await guest.evaluate((p) => p.sessions())).toBe(0)
+  for (const p of [host, guest]) {
+    expect(await p.evaluate((p) => p.openTransports())).toBe(0)
+    expect(await p.evaluate((p) => p.relayRequests())).toBe(0)
+  }
+  await host.evaluate(({ room }) => room.decide(room.state.requests![0].id, true))
+  await request.evaluate((r) => r.connect())
+}
+
+for (const scenario of [
+  'automatic invite',
+  'approved number',
+  'untrusted WS invite',
+  'WS without direct candidates',
+  'host cannot allocate a relay',
+  'working direct path',
+  'unsupported center',
+]) {
+  centerTest.describe(() => {
+    const supported = scenario !== 'unsupported center'
+    const direct = scenario === 'working direct path'
+    const empty = scenario === 'WS without direct candidates'
+    const hostFails = scenario === 'host cannot allocate a relay'
+    const relay = supported && !direct
+    centerTest.use({ guestTurn: supported })
+    centerTest('anonymous center, ' + scenario, async ({ page, baseURL, launchOptions, club }) => {
+      const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
+      centerTest.skip(!port || !process.env.WEAVORA_TEST_TURN_SECRET, 'Run with the isolated coturn fixture')
+      centerTest.setTimeout(65000)
+      const service = {
+        signal: club.signal,
+        publicUrl: empty || scenario === 'untrusted WS invite' ? 'ws://9.9.9.9:18080/ws' : club.center,
+        turnUrl: testTurnUrl(port),
+      }
+      const second = await chromium.launch(launchOptions)
+      const a = await gateway('8.8.8.8', { slots: 6 })
+      const b = await gateway('1.1.1.1', { slots: 6 })
+      // A center with no guest TURN must preserve the third direct attempt.
+      a.blockMappings = b.blockMappings = direct ? 0 : relay ? 6 : 2
+      route(a, b)
+      route(b, a)
+      try {
+        const other = await second.newPage({ baseURL })
+        await other.clock.install()
+        const fault = empty ? 'empty direct rounds' : undefined
+        const host = await peer(
+          page,
+          'Host',
+          a,
+          b,
+          undefined,
+          undefined,
+          service,
+          hostFails ? 'unavailable relay' : fault,
+        )
+        const guest = await peer(other, 'Guest', b, a, undefined, undefined, service, fault)
+        const players = [host, guest]
+        await host.evaluate(({ room }) => room.create('test', 2, 'room'))
+        await expect.poll(() => host.evaluate(({ room }) => !!room.state.code)).toBe(true)
+        if (scenario === 'approved number') await joinByNumber(host, guest, club.center)
+        else
+          await guest.evaluate(
+            (p, code) => p.joinLink(code, 'room'),
+            await host.evaluate(({ room }) => room.state.code),
+          )
+        if (!direct) {
+          for (const round of [1, 2]) {
+            for (const p of players) {
+              await expect.poll(() => p.evaluate((p) => p.rounds.length)).toBe(round)
+              expect(await p.evaluate((p) => p.relayRequests())).toBe(0)
+            }
+            if (empty) {
+              for (const p of players) {
+                expect(await p.evaluate((p) => p.rounds.at(-1)?.candidates)).toBe(0)
+                expect(await p.evaluate((p) => p.supplements())).toBe(0)
+              }
+            } else {
+              await expect.poll(() => a.mappings[round - 1].opened && b.mappings[round - 1].opened).toBe(true)
+              await other.clock.fastForward(round === 1 ? 4600 : 12100)
+            }
+          }
+        }
+        if (hostFails) {
+          await expect.poll(() => host.evaluate((p) => p.relayRequests())).toBe(1)
+          // The host rejects the third offer. Its retry can leave an older
+          // direct attempt alive briefly. Keep the relay result in diagnostics.
+          await expect
+            .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 11000 })
+            .toBe('closed')
+          expect(await guest.evaluate((p) => p.room.state.issue?.title)).toContain('直连和服务器中转')
+          for (const p of players) {
+            expect(await p.evaluate((p) => p.relayRequests())).toBe(1)
+            await expect.poll(() => p.evaluate((p) => p.openTransports())).toBe(0)
+          }
+          return
+        }
+        await expect
+          .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 15000 })
+          .toBe('connected')
+        const roster = () => guest.evaluate(({ room }) => room.state.members.map((m) => [m.id, m.ip]))
+        const initial = await roster()
+        expect(initial).toHaveLength(2)
+        for (const p of players) {
+          expect(await p.evaluate((p) => p.supportsTurn())).toBe(supported)
+          expect(await p.evaluate((p) => p.rounds.map((r) => [r.round, r.turn]))).toEqual(
+            direct
+              ? [[1, false]]
+              : [
+                  [1, false],
+                  [2, false],
+                  [3, relay],
+                ],
+          )
+          expect(await p.evaluate((p) => p.relayRequests())).toBe(relay ? 1 : 0)
+          await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
+        }
+        if (relay) {
+          for (const p of players) {
+            expect(await p.evaluate((p) => p.selected())).toMatchObject({
+              state: 'succeeded',
+              local: { candidateType: 'relay', relayProtocol: turnTransport },
+              remote: { candidateType: 'relay' },
+            })
+            await expect
+              .poll(() => p.evaluate((p) => p.received()), { timeout: 8000 })
+              .toMatchObject({ path: 'turn', opus: true, remoteTone: true })
+          }
+          await guest.evaluate(({ room }) => room.send('over TURN'))
+          await expect
+            .poll(() => host.evaluate(({ room }) => room.state.messages.at(-1)?.text))
+            .toBe('over TURN')
+          a.blockMappings = b.blockMappings = 0
+          for (const p of players)
+            await p.evaluate(() => {
+              window.dispatchEvent(new Event('online'))
+            })
+        }
+        for (const p of players) {
+          await expect
+            .poll(() => p.evaluate((p) => p.selected()), { timeout: 12000 })
+            .toMatchObject({
+              state: 'succeeded',
+              remote: { candidateType: expect.stringMatching(/^(?:srflx|prflx)$/) },
+            })
+          await expect.poll(() => p.evaluate((p) => p.openTransports())).toBe(1)
+          expect(await p.evaluate((p) => p.relayRequests())).toBe(relay ? 1 : 0)
+          expect(await p.evaluate((p) => p.violations)).toEqual([])
+        }
+        expect(await roster()).toEqual(initial)
+        await Promise.all([play(host, guest, 'IPv4'), play(guest, host, 'IPv4')])
+      } finally {
+        await second.close()
+        a.close()
+        b.close()
+      }
+    })
+  })
+}

@@ -13,6 +13,8 @@ const center = 'wss://join.example.org/ws'
 export const testPassword = 'Only for the loopback fixture 42!'
 
 type Club = {
+  center: string
+  signal: string
   attach(page: Page, testIp?: string): Promise<void>
   restart(offline: () => Promise<void>): Promise<void>
   register(page: Page, email: string, name: string, remember?: boolean): Promise<void>
@@ -20,8 +22,9 @@ type Club = {
   code(email: string, purpose?: string): Promise<string>
 }
 
-export const test = base.extend<{ club: Club }>({
-  club: async ({}, use) => {
+export const test = base.extend<{ club: Club; guestTurn: boolean }>({
+  guestTurn: [false, { option: true }],
+  club: async ({ guestTurn }, use) => {
     const binary = resolve(process.env.WEAVORA_SIGNAL_BIN || 'server/target/debug/weavora-signald')
     test.skip(!existsSync(binary), 'Build the central server with cargo first')
     const home = await mkdtemp(join(tmpdir(), 'weavora-club-'))
@@ -35,6 +38,7 @@ export const test = base.extend<{ club: Club }>({
     if (Number.isInteger(port) && port >= 1024 && port <= 65535 && process.env.WEAVORA_TEST_TURN_SECRET) {
       env.WEAVORA_TURN_URLS = testTurnUrl(port)
       env.WEAVORA_TURN_SECRET = process.env.WEAVORA_TEST_TURN_SECRET
+      if (guestTurn) env.WEAVORA_GUEST_TURN = '1'
     }
     const start = (address: string) =>
       spawn(binary, ['-listen', address, '-registry', registry, '-public', center], {
@@ -57,6 +61,7 @@ export const test = base.extend<{ club: Club }>({
     }
     try {
       const addr = await listener(child)
+      const signal = 'ws://' + addr + '/ws'
       async function restart(offline: () => Promise<void>) {
         await stop()
         await offline()
@@ -73,7 +78,6 @@ export const test = base.extend<{ club: Club }>({
           if (!localStorage.getItem('weavora'))
             localStorage.setItem('weavora', JSON.stringify({ center, stun: '' }))
         }, testIp ?? center)
-        const signal = 'ws://' + addr + '/ws'
         await simulateInternet([page], signal, testIp ?? center, aliases)
         const origin = new URL(testIp ?? center).origin.replace(/^ws/, 'http')
         const prefix = testIp ? '/v1/ip-test/' : '/v1/'
@@ -172,7 +176,7 @@ export const test = base.extend<{ club: Club }>({
         await submitRegistration(page, email, name, remember)
         await expect(page.getByRole('button', { name: '好友', exact: true })).toBeVisible()
       }
-      await use({ attach, register, submitRegistration, code, restart })
+      await use({ center, signal, attach, register, submitRegistration, code, restart })
     } finally {
       await stop()
       await rm(home, { recursive: true, force: true })

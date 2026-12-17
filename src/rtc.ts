@@ -11,10 +11,10 @@ import { FileTransfers } from './fileTransfers'
 import { ScreenShare } from './screenShare'
 import { HostTransfer } from './hostTransfer'
 import { CoordinatorSurvey, continuation, type Assignment, type BoundDevice } from './rtcCoordinator'
-import { explainFailure } from './rtcFailure'
+import { explainFailure, relayFailure } from './rtcFailure'
 import { candidateSummary, internetEndpoint, internetSDP } from './stun'
 import { endpoint, Signal } from './rtcSignal'
-import { relayServers } from './rtcTurn'
+import { guestRelayServers, relayServers } from './rtcTurn'
 import { chatImage, validImage } from './chatImage'
 import {
   chooseNode,
@@ -170,6 +170,7 @@ export class Room implements RoomEngine {
   private succession?: CoordinatorSurvey
   private survey?: { token: string; until: number }
   private waitingForHost?: number
+  private readonly configuredSignals: ReadonlySet<string>
 
   constructor(
     user: Profile,
@@ -178,6 +179,9 @@ export class Room implements RoomEngine {
     private onAudio: (id: string, track: MediaStreamTrack | null) => void,
     private onGame: (id: string, packet: Uint8Array) => void,
   ) {
+    // A host handoff or an invitation can change options.server later.
+    // Only the local configuration can establish trust in a relay provider.
+    this.configuredSignals = new Set([options.center ?? OFFICIAL, options.server])
     // A test lease pins the exact IP and port. Never consult a public
     // directory or inherit another signal node from guest preferences.
     const pinned = options.admission?.ipTestCenter
@@ -216,6 +220,14 @@ export class Room implements RoomEngine {
   }
   private permittedEntry(url: string) {
     return permittedRoomNode(this.options.center, url, this.options.admission?.ipTestCenter !== undefined)
+  }
+  private get guestTurn() {
+    return !this.options.allowLocal && !this.options.admission && !this.options.turn
+  }
+  private joinServers(signal: Signal, id: string) {
+    return this.guestTurn
+      ? guestRelayServers(signal, id, this.configuredSignals)
+      : relayServers(this.options.turn)
   }
   private listen(id: string, track: MediaStreamTrack | null) {
     if (!track) this.tracks.delete(id)
@@ -578,7 +590,8 @@ export class Room implements RoomEngine {
     const canFallback = this.canRetryRoute(link)
     // A host with no local sockets can request the next offer immediately
     // on round two. The first exchange must still bind the two identities.
-    const allowEmpty = canFallback && !(link.round === 2 && offer && !this.options.turn)
+    const allowEmpty =
+      canFallback && !(link.round === 2 && offer && !this.options.turn && !this.signals.get('code')?.canTurn)
     const sdp = this.exchanged(await link.describe(remote, offer?.ipv6, allowEmpty), link.turn)
     if (
       remote &&
@@ -2147,7 +2160,7 @@ export class Room implements RoomEngine {
     attempt.proof = retryProof(remote)
     attempt.link = undefined
     try {
-      const servers = remote.turn ? await relayServers(this.options.turn) : []
+      const servers = remote.turn ? await this.joinServers(signal, id) : []
       if (
         attempts.get(id) !== attempt ||
         attempt.proof.call !== remote.call ||
@@ -2187,6 +2200,7 @@ export class Room implements RoomEngine {
         if (paths) for (const link of paths) if (!link.channelOpened) this.discard(link)
       }
       const signal = new Signal(endpoint(url), code, true, {
+        guestTurn: route === 'code' && this.guestTurn,
         ready: (link) => {
           // A community server can change its landing page and read URL
           // fragments. For those nodes use a client-only invitation instead.
@@ -2301,11 +2315,18 @@ export class Room implements RoomEngine {
     let epoch = 0
     let deadline = 0
     let attempts = 0
+    let attemptedRelay = false
     const paths = new Set<Link>()
     const expire = () => {
       if (this.guest !== signal) return
       if (this.options.admission)
         return this.connectionFailed(t('暂时无法加入房间，请检查连接后从房间列表重试。'))
+      // A late direct attempt can outlive a failed relay. Don't report the
+      // older socket's missing answer as the reason the entire join failed.
+      if (attemptedRelay && !current?.channelOpened && !current?.iceConnected) {
+        const issue = relayFailure()
+        return this.connectionFailed(issue.title, issue)
+      }
       const issue =
         current?.inviteStatus && !this.options.allowLocal ? explainFailure(current, false, false) : undefined
       const timeout = deadline
@@ -2326,7 +2347,8 @@ export class Room implements RoomEngine {
         (path) =>
           !path.closed && !path.turn && path !== current && (path.directHandshake || path.waitingForIce),
       )
-      if (remaining <= 0 || !checking.length) return error ? this.connectionFailed(error) : expire()
+      if (remaining <= 0 || !checking.length)
+        return error && !attemptedRelay ? this.connectionFailed(error) : expire()
       if (current) this.discard(current)
       current = checking.at(-1)
       for (const path of checking) path.retry = () => {}
@@ -2352,19 +2374,20 @@ export class Room implements RoomEngine {
         this.guest === signal &&
         !this.settled.has(paths)
       let servers: RTCIceServer[] = []
-      if (prior.round === 2 && this.options.turn) {
+      if (prior.round === 2 && (this.options.turn || signal.canTurn)) {
         // Give a working direct pair time to finish its secure handshake.
         // No TURN credentials, allocation or payload are needed if it wins.
         const grace = () => new Promise((resolve) => window.setTimeout(resolve, handshakeGraceMs))
         const waited = directProgress()
         if (waited) await grace()
         if (!live()) return
-        servers = await relayServers(this.options.turn)
+        servers = await this.joinServers(signal, id)
         if (!waited && servers.length && live() && directProgress()) await grace()
         if (!live()) return
       }
       attempts++
       const prepare = async (ice: RTCIceServer[]) => {
+        if (ice.length && this.guestTurn) attemptedRelay = true
         prior.clearTimeout()
         const next = (current = this.link(prior.peer, ice))
         this.race(next, paths)
@@ -2443,6 +2466,7 @@ export class Room implements RoomEngine {
       })
     }
     const signal = (this.guest = new Signal(route.url, route.code, false, {
+      guestTurn: this.guestTurn,
       ready: () =>
         this.update({
           progress: this.options.admission ? t('正在等待房间响应…') : t('正在等待房主响应…'),

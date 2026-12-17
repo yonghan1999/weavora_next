@@ -1,6 +1,17 @@
 # 织界 1.3.0 Alpha 交付候选 · 可选备用中转
 
-客户端优先直连。有合适的队友线路时可借用队友带宽。无法直连且没有可用队友时，已登录并进入永久房间的玩家可使用独立部署的 coturn。客户端在中转期间仍会重试直连。连通性仍受防火墙、上行带宽与运营商策略影响。
+客户端优先直连。在线自动邀请的前两轮会换向尝试直连。两轮都未连上时，支持中转的房间可以在第三轮请求 TURN。中转期间客户端会继续尝试直连，成功后自动切回。连通性仍受防火墙、上行带宽与运营商策略影响。
+
+| 加入方式 | 主站要求 | 如何获取短期凭据 |
+| --- | --- | --- |
+| 永久房间，含已登录的 IP 测试房间 | 配好 `WEAVORA_TURN_URLS` 和 `WEAVORA_TURN_SECRET` | 主站校验账号和当前房间成员资格 |
+| 匿名登录或登录后选择「临时组队」，通过完整在线邀请或九位房间号加入 | 同上，另开 `WEAVORA_GUEST_TURN=1`，默认关闭 | 双方通过中心的 `/ws` 完成双向信令交换，无需 SMTP、登录或 IP 测试开关 |
+| 同一网络、手动交换 WV1、通过普通节点或独立 Go 服务建立的临时邀请 | 不提供临时中转 | 这些方式没有可签发凭据的中心信令连接 |
+
+九位号由中心受理，实际邀请可能使用其他节点。建房前，双方在「网络设置 → 高级网络设置 → 中心服务器」填写同一个可信中心，包含协议、端口和 `/ws`。房主在「建房邀请服务 → 指定公共节点」中选择标有「中心」的对应地址。这样即使目录中有其他节点，临时邀请也会使用开通中转的中心。
+
+- **WS 临时邀请**只接受与信令地址主机名完全相同的 TURN 地址。例如 `ws://公网IP:18080/ws#邀请凭据` 需要发布同一个公网 IP 的 TURN 地址，端口可不同。解析到该 IP 的另一域名也不匹配。
+- **WSS 临时邀请**默认也只接受相同主机名。跨主机提供 TURN 时，双方都需将可信的 WSS 信令入口预先配置为中心或自定义邀请地址。
 
 主站和普通信令节点都可以在同一台主机上加装中转，也可使用独立服务器。信令服务可照常使用 systemd、Docker、Caddy 或已有 Nginx。TURN 流量不经过 HTTP 反向代理。普通节点注册后不会自动成为中转，普通节点的信令进程无需访问主站密钥、邮箱或房间数据库。
 
@@ -12,7 +23,37 @@
 
 ## 2. 生成并校验
 
-从可信 Linux 附件解压单架构目录，进入目录并运行 `sha256sum -c SIGNAL-SHA256SUMS.txt`。在中转机上执行以下命令，按提示输入真实公网 IPv4。工具只生成新目录，拒绝覆盖，不启动服务、不安装依赖、不改防火墙。不要把配置生成到仓库、网站目录、容器镜像或构建附件中。
+从可信 Linux 附件解压单架构目录，进入目录并运行 `sha256sum -c SIGNAL-SHA256SUMS.txt`。已有主站请先在维护窗口[备份和升级](INSTALL.md#启用中心账号与升级)，同步更新双方客户端。旧版主站可能拒绝含新配置项的文件。工具只生成新目录，拒绝覆盖，不启动服务、不安装依赖、不改防火墙。不要把配置生成到仓库、网站目录、容器镜像或构建附件中。
+
+### 示例 A · Debian 已有 coturn，保留原服务
+
+例如 `coturn.service` 已占用 3478 和 UDP 49152–65535，且原服务使用长期账号。保留它和 `/etc/turnserver.conf`。在宿主机另开 `weavora-turn.service`，使用独立密钥和端口。Docker 主站和宝塔 Nginx 可以继续运行。已有可供织界使用的 TURN REST 实例时也可直接转到第 4 节。
+
+```bash
+ip -4 -br addr
+cat /proc/sys/net/ipv4/ip_local_port_range
+sudo ss -lntup
+```
+
+先核对本机网卡和公网 IPv4 的映射，确认新端口未被其他服务使用。3479 有时也是老实例的备用监听端口。这里选用 TCP 和 UDP 3479，UDP 中转段为 28000–28199，避开常见的 Linux 临时端口范围 32768–60999。若有冲突，请换用空闲且不在系统临时端口范围内的端口。使用 48000–48199 等范围前要确认系统已预留，避免临时连接抢占。不要覆盖现有内核预留设置。
+
+在已校验的单架构目录中用 Bash 执行。云主机使用一一映射时，第二项填公网地址对应的本机私网 IPv4。如果公网 IPv4 直接绑定在网卡上，第二项可回车。
+
+```bash
+read -rp '中转机公网 IPv4 ' PUBLIC_V4
+read -rp '对应的本机网卡 IPv4（与公网相同时回车） ' LISTEN_V4
+sudo python3 -I turn_config.py create /etc/weavora-turn \
+  --public-ip "$PUBLIC_V4" --listen-ip "${LISTEN_V4:-$PUBLIC_V4}" \
+  --port 3479 --min-port 28000 --max-port 28199 \
+  --user-quota 8 --total-quota 40 --max-bps 256000 --bps-capacity 1000000 &&
+  sudo python3 -I turn_config.py check /etc/weavora-turn --probe
+```
+
+这组参数限制单个分配每方向 256,000 字节/秒，实例每方向 1,000,000 字节/秒。请按可用带宽和预算调整。通过后转到第 3 节，**只为本例新增 TCP 和 UDP 3479、UDP 28000–28199**，云安全组和主机防火墙需一致。原有业务的端口保持不变。
+
+### 示例 B · 新主机的默认端口或 TLS
+
+使用下面的命令时，确认默认端口可用。已执行示例 A 的主机跳过本例。
 
 ```bash
 read -rp '中转机公网 IPv4 ' PUBLIC_V4
@@ -30,13 +71,15 @@ sudo python3 -I turn_config.py create /etc/weavora-turn \
 sudo python3 -I turn_config.py check /etc/weavora-turn --probe
 ```
 
+### 两种配置的校验与配额
+
 - 随机密钥使用系统安全随机源生成 32 字节，编码为 64 位十六进制，保存在 `turnserver.conf` 和给主站的两行配置片段 `turn.env` 中。目录 0700，文件 0600。切勿把密钥放入命令行、终端输出、工单、截图或日志。
 - `check` 根据 `settings.json` 重建预期配置，检查文件权限、密钥配对、允许的指令及取值。它能发现误改，不能防止有目录写权限的人同时改动所有文件。运行中只用 `check`。启动前加 `--probe` 会在本机短暂尝试绑定端口并检查证书与私钥能否配对，无法验证 DNS、公网可达性、服务用户读权限或证书信任链。端口冲突时请改用新目录重新生成。
 - 用 `python3 -I turn_config.py create --help` 查看参数。默认每名用户 8 个分配，全机 160 个分配，单分配 1,000,000 字节/秒，整机 10,000,000 字节/秒，上下行分开计算。实际并发还受总带宽与可用中转端口限制。按预算调整 `--user-quota`、`--total-quota`、`--max-bps`、`--bps-capacity`，同时设置出口限速和流量告警。
 
 ## 3. 限制访问并启动
 
-默认开放 TCP、UDP 3478 给客户端，使用证书时另放通 TCP 5349，UDP 49160 至 49359 用于中转。自定义 `--port`、`--tls-port`、`--min-port`、`--max-port` 时相应调整安全组。生成的配置启用 TURN REST 鉴权，禁止匿名分配、独立 STUN、管理 CLI、组播及面向目标的 TCP 中转，保留客户端通过 TCP 连接到中转机的能力。未指定证书时只发布 `turn:` 地址，指定后额外发布 `turns:` 地址。
+按实际配置放通端口。示例 A 使用 TCP 和 UDP 3479、UDP 28000–28199。示例 B 默认使用 TCP 和 UDP 3478、UDP 49160–49359，有证书时另放通 TCP 5349。生成的配置启用 TURN REST 鉴权，拒绝无凭据分配，禁用独立 STUN、管理 CLI、组播及面向目标的 TCP 中转，保留客户端通过 TCP 连接到中转机的能力。未指定证书时只发布 `turn:` 地址，指定后额外发布 `turns:` 地址。
 
 模板限制回环、私网、链路本地、云元数据、保留网段和 IPv6 目标。**仍需用出站防火墙限制中转进程对本机敏感端口、管理网和内网的访问**，包括云平台特殊地址、路由或地址映射能到达的目标。保留对客户端的正常返回流量。两端可能在同一台机器上分配中转，不能笼统禁止本机公网 IP 的整个 UDP 中转端口段。凭据在有效期内可用于其他公网 UDP 目标，请按需限制出口并监控滥用。
 
@@ -55,28 +98,70 @@ sudo ss -lntup
 
 ## 4. 连接主站
 
-信令和 coturn 在不同主机时，通过受保护的管理通道只把 `turn.env` 传至主站 root 的私有目录，例如 `/root/turn.env`，权限 0600。不要把 `accounts.env` 复制到普通节点。以下命令用于**首次启用**，默认同机。异机部署时把片段路径换为 `/root/turn.env`。先备份原有账号文件，确认信任中转机和配置来源。
+**默认关闭临时组队中转。** 启用前先限制带宽、设置费用告警、核对来源 IP 和出站规则。启用后，能建立两条匹配信令连接的人也有机会取得临时凭据。限流无法阻止所有滥用。
+
+在运行 Rust 中心的宿主机上操作。安装器管理的 Docker 主站会将 `/etc/weavora/credentials/accounts.env` 只读挂载到容器的 `/weavora-accounts.env`。不要直接编辑容器。沿用 `/ws` 和 `/numbers` 的 WebSocket 代理，须覆盖外部传入的 `X-Forwarded-For` 为真实客户端单个 IP。无需增加 HTTP 路径或公开 8765。
+
+**首次同时启用永久房间和临时组队**，以下命令先备份主站账号配置，再追加由工具生成的两项和访客开关。只想启用永久房间时，省略写入 `WEAVORA_GUEST_TURN=1` 的那一行。命令按同机部署编写。异机时，通过受保护的管理通道只把可信的 `turn.env` 传至主站 root 私有目录，例如 `/root/turn.env`，权限 0600，并替换 `part` 的路径。不要把 `accounts.env` 复制到普通节点。
 
 ```bash
 sudo sh -ec '
+  umask 077
   file=/etc/weavora/credentials/accounts.env
   part=/etc/weavora-turn/turn.env
   test -f "$file" && test ! -L "$file" && test -s "$part" || exit 1
-  if grep -Eq "^[[:space:]]*WEAVORA_TURN_(URLS|SECRET)=" "$file"; then
+  if grep -Eq "^[[:space:]]*WEAVORA_(TURN_URLS|TURN_SECRET|GUEST_TURN)=" "$file"; then
     echo "已配置中转，请先检查现有配置，未作更改。" >&2
     exit 1
   fi
+  backup=$(mktemp /root/accounts.before-turn.XXXXXXXX)
+  cat "$file" > "$backup"
+  echo "主站配置备份 $backup"
   printf "\n" >> "$file"
   cat "$part" >> "$file"
+  printf "WEAVORA_GUEST_TURN=1\n" >> "$file"
 '
 ```
 
-在维护窗口执行 `sudo weavora reload-accounts` 和 `sudo weavora status`。手工安装的主站改用 `sudo systemctl restart weavora-center`。仅需重启主站。已建立的信令和临时主持资格会中断，账号和永久房间数据保留。
+**已有永久房间中转**，先备份原文件，确认同一组 TURN 地址满足临时邀请的主机名要求，使用 `sudoedit /etc/weavora/credentials/accounts.env` 加入一行 `WEAVORA_GUEST_TURN=1` 即可。不要重复写入密钥或配置项。复用外部 TURN REST 服务时，主站的 `WEAVORA_TURN_SECRET` 必须与 coturn 的共享密钥一致，长度 32–256 个可见 ASCII 字符。长期账号密码无法用来签发短期凭据。
+
+**请在维护窗口重载。** 安装器管理的主站在宿主机执行以下命令，手工部署的 systemd 主站改用 `sudo systemctl restart weavora-center`。Docker 方式只需重建信令容器，安装器会自动处理。重启会中断信令、使临时房间号和 IP 测试登录失效，保留账号和永久房间数据。让房主重新生成邀请。
+
+```bash
+sudo weavora reload-accounts
+sudo weavora status
+```
+
+如果原主入口使用 80，而宿主 Nginx 只在 18080 提供此站点，`status` 可能报告「本机 80 健康接口未返回 204」。请单独检查实际使用的 [18080 副入口](INSTALL.md#使用已有的宿主-nginx)。从允许访问的外网执行以下检查，确认返回码为 204，目录内的对应入口标为 `official: true`。无需为通过这项检查对外开放 80。
+
+```bash
+read -rp '主站公网 IPv4 ' CENTER_V4
+curl -fsS -o /dev/null -w "%{http_code}\n" "http://$CENTER_V4:18080/healthz"
+curl -fsS "http://$CENTER_V4:18080/v1/nodes"
+```
+
+### 授权与风险
 
 - 每个主站的 `WEAVORA_TURN_URLS` 最多支持 8 个逗号分隔且显式带端口的地址，全部使用同一个 `WEAVORA_TURN_SECRET`。添加第二台可信中转机时，在生成命令加 `--share /root/turn.env` 复用第一台的私密片段。新片段只列出新机器的地址，请在主站合并 URL，两个字段各保留一行。共享密钥可用于签发整个中转池的凭据，仅限同一安全边界下的可信运维。
-- 仅向当前联机永久房间的已登录成员发放临时凭据，用户名含十分钟后的到期时间与账号匿名标识。已有分配的生命周期由 coturn 管理。用户退房或被移除后，已签发凭据仍有剩余有效期。游客临时邀请没有服务器中转。
-- [IP 测试模式](INSTALL.md#临时开启-ip-测试模式)的已登录房间沿用主站的中转配置。明文请求可能泄露临时中转凭据并产生带宽费用。请限制测试入口的来源和中转配额。关闭测试入口不会撤回已发放的凭据。
-- 回退时注释或删除主站两项配置并重载，停止新凭据签发，保留直连和队友线路。确认流量结束后可用 `sudo systemctl disable --now weavora-turn` 停用此独立实例。轮换时重新生成到全新私有目录，在维护窗口同步替换所有可信中转机与主站两处密钥，重启并复测。妥善清理旧片段和临时副本。
+- 永久房间沿用账号接口，仅向当前联机房间的已登录成员发放有效期 10 分钟的凭据。[IP 测试模式](INSTALL.md#临时开启-ip-测试模式)的已登录房间使用同一配置。
+- 临时组队要求双方都支持中转，并在同一对有效的房主和访客连接上完成双向信令转发。中心只向请求方返回有效期 180 秒的凭据。每对连接每端最多签发一次，每个 IPv4 或 IPv6 /64 每 10 分钟最多签发 24 次。多名玩家共用公网出口时可能共用额度。服务端无法验证双方直连是否真的失败。
+- WS 或 HTTP 明文传输可能泄露短期凭据并产生带宽费用。推荐使用可信 WSS 和 HTTPS，测试时限制明文入口来源。已签发的凭据在有效期内仍能使用，已有分配的生命周期由 coturn 管理。
+
+### 回退
+
+仅关闭临时组队时，注释 `WEAVORA_GUEST_TURN=1` 并重载。回退到不识别新字段的旧版主站前也要先移除此项。首次启用后若需恢复整份配置且没有其他更改，用前面记录的备份恢复，保留文件原权限，再重载。
+
+```bash
+read -rp '主站配置备份完整路径 ' BACKUP
+sudo sh -ec '
+  file=/etc/weavora/credentials/accounts.env
+  test -f "$1" && test -s "$1" && test ! "$1" -ef "$file" || exit 1
+  cat "$1" > "$file"
+' sh "$BACKUP" &&
+  sudo weavora reload-accounts
+```
+
+若需停止所有新凭据签发，也可注释三项配置并重载。确认流量结束后用 `sudo systemctl disable --now weavora-turn` 停用独立实例，收回专用端口规则。保留原有 `coturn.service`、Docker 数据卷和其他业务。轮换密钥时重新生成到全新私有目录，在维护窗口同步替换所有可信中转机与主站两处密钥，重启并复测。妥善保管备份，清理过期片段和临时副本。
 
 ## 5. 验收
 
@@ -85,6 +170,9 @@ sudo sh -ec '
 ```bash
 TURN_SERVER=/usr/bin/turnserver python3 -B server/check/test_turn_config.py -v
 python3 -B server/check/accounts.py /路径/weavora-signald
+python3 -B server/check/guest_turn.py /路径/weavora-signald
 ```
 
-部署后仍须用两个已登录账号进入同一永久房间，确认正常网络直连，在受控测试网络限制双方直连，验证中转接通、文字和语音双向可用。恢复直连条件后确认自动切回、通话持续、分配和带宽释放。再检查长时间转发、证书续期、告警和费用。健康检查与配置校验无法替代跨网验收。
+1. 双方使用新客户端，在两个网络上分别试匿名完整邀请、九位号审批、登录后临时组队、永久房间。互换房主，先确认直连可用。使用了中转的房间会在队友连接详情中显示「服务器中转」。
+2. 在受控网络中限制双方直连，保留信令和 TURN 所需端口。确认第三轮显示「正在尝试服务器中转」，再核实两端连接详情和双向文字、语音。若只重试直连，先查实际邀请节点、双方版本、临时组队开关、主机名和配额。看到中转尝试却连不上时，检查时钟、共享密钥、云安全组、主机防火墙、映射及中转端口段。
+3. 恢复直连条件后，保持通话，确认客户端自动切回直连并释放中转带宽。再检查长时间转发、证书续期、告警和费用。健康检查和配置校验无法替代跨网验收。

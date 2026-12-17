@@ -1,0 +1,207 @@
+"""Exercise temporary TURN authorization on the real loopback /ws service."""
+import argparse
+import base64
+import hmac
+import json
+from pathlib import Path
+import secrets
+import socket
+import time
+import unittest
+
+import accounts
+
+
+class Socket:
+    """Only the small, unfragmented text messages in this local test."""
+
+    def __init__(self, test, address):
+        self.test = test
+        self.conn = socket.create_connection(("127.0.0.1", test.center.port), timeout=4)
+        test.addCleanup(self.conn.close)
+        self.reader = self.conn.makefile("rb")
+        test.addCleanup(self.reader.close)
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        self.conn.sendall((
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\nX-Forwarded-For: {address}\r\n\r\n"
+        ).encode())
+        test.assertTrue(self.reader.readline().startswith(b"HTTP/1.1 101 "))
+        while self.reader.readline() not in (b"\r\n", b""):
+            pass
+
+    def send(self, kind, **args):
+        data = json.dumps(dict(type=kind, **args), separators=(",", ":")).encode()
+        self.test.assertLess(len(data), 126)
+        mask = secrets.token_bytes(4)
+        frame = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        self.conn.sendall(bytes([0x81, 0x80 | len(frame)]) + mask + frame)
+
+    def read(self, kind):
+        self.test.assertEqual(self.reader.read(1), b"\x81", f"expected {kind} frame")
+        size = self.reader.read(1)[0]
+        self.test.assertLessEqual(size, 126)
+        if size == 126:
+            size = int.from_bytes(self.reader.read(2), "big")
+        raw = self.reader.read(size)
+        self.test.assertFalse(self.test.secret.encode() in raw, "secret leaked")
+        data = json.loads(raw)
+        self.test.assertEqual(data["type"], kind)
+        if kind != "turn":
+            self.test.assertTrue({"iceServers", "credential", "username", "expiresAt"}.isdisjoint(data))
+        return data
+
+
+class GuestTurn(unittest.TestCase):
+    def setUp(self):
+        self.center = accounts.Accounts()
+        self.center.binary = self.binary
+        self.center.setUp()
+        self.addCleanup(self.center.doCleanups)
+        self.secret = secrets.token_hex(32)
+        self.urls = ["turn:relay.example.test:3478?transport=" + p for p in ("udp", "tcp")]
+        self.turn = f"WEAVORA_TURN_URLS={','.join(self.urls)}\nWEAVORA_TURN_SECRET={self.secret}\n"
+        self.config = self.turn + "WEAVORA_GUEST_TURN=1\n"
+
+    def host(self, *, enabled=True, opt=True, ip="192.0.2.1"):
+        host = Socket(self, ip)
+        host.send("create", **({"guestTurn": True} if opt else {}))
+        created = host.read("created")
+        self.assertIs(created.get("guestTurn"), True if enabled and opt else None)
+        host.room = created["room"]
+        return host
+
+    def join(self, host, *, enabled=True, opt=True, ip="192.0.2.2"):
+        guest = Socket(self, ip)
+        guest.send("join", room=host.room, **({"guestTurn": True} if opt else {}))
+        joined = guest.read("joined")
+        self.assertIs(joined.get("guestTurn"), True if enabled and opt else None)
+        guest.id = joined["id"]
+        self.assertEqual(host.read("peer")["id"], guest.id)
+        return guest
+
+    def signal(self, sender, receiver, guest):
+        sender.send("signal", id=guest.id, data="encrypted")
+        packet = receiver.read("signal")
+        self.assertEqual(packet["id"], guest.id)
+        self.assertEqual(packet["data"], "encrypted")
+
+    def exchange(self, host, guest):
+        self.signal(host, guest, guest)
+        self.signal(guest, host, guest)
+
+    def request(self, sender, guest, *, allowed=False):
+        start = int(time.time())
+        sender.send("turn", id=guest.id)
+        reply = sender.read("turn")
+        self.assertEqual(reply["id"], guest.id)
+        if not allowed:
+            self.assertTrue(reply["iceServers"] == [] and reply["expiresAt"] == 0)
+            return
+        server, = reply["iceServers"]
+        self.assertEqual(server["urls"], self.urls)
+        name = server["username"]
+        deadline, pseudonym = name.split(":")
+        self.assertTrue(start + 180 <= int(deadline) <= int(time.time()) + 180)
+        self.assertEqual(reply["expiresAt"], int(deadline) * 1000)
+        self.assertRegex(pseudonym, r"^[a-zA-Z0-9_-]{22}$")
+        sig = base64.b64encode(hmac.digest(self.secret.encode(), name.encode(), "sha1")).decode()
+        self.assertTrue(hmac.compare_digest(sig, server["credential"]))
+        return pseudonym
+
+    def test_only_requester_gets_one_signed_credential_after_bidirectional_signaling(self):
+        with self.center.server(config=self.config):
+            host = self.host()
+            guest = self.join(host)
+            self.request(guest, guest)
+            self.signal(host, guest, guest)
+            self.request(host, guest)
+            self.signal(guest, host, guest)
+            a = self.request(guest, guest, allowed=True)
+            b = self.request(host, guest, allowed=True)
+            self.assertNotEqual(a, b)
+            self.request(guest, guest)
+            self.request(host, guest)
+            # Ordered markers catch accidental broadcasts and connection teardown.
+            self.exchange(host, guest)
+
+    def test_neither_other_peers_nor_other_rooms_authorize_the_request(self):
+        with self.center.server(config=self.config):
+            host = self.host()
+            a = self.join(host)
+            b = self.join(host)
+            other = self.host()
+            self.exchange(host, a)
+            unattached = Socket(self, "192.0.2.3")
+            unattached.send("turn", room=host.room, id=a.id)
+            unattached.read("error")
+            self.request(host, b)
+            self.request(b, b)
+            self.exchange(host, b)
+            self.exchange(other, self.join(other))
+            self.request(b, a)
+            self.request(other, a)
+            self.request(a, a, allowed=True)
+            self.request(b, b, allowed=True)
+            a.conn.shutdown(socket.SHUT_RDWR)
+            self.assertEqual(host.read("left")["id"], a.id)
+            self.request(host, a)
+            self.exchange(host, b)
+
+    def test_both_peers_must_opt_in(self):
+        with self.center.server(config=self.config):
+            for host_opt, guest_opt in [(True, False), (False, True)]:
+                host = self.host(opt=host_opt)
+                guest = self.join(host, opt=guest_opt, enabled=False)
+                self.exchange(host, guest)
+                self.request(guest, guest)
+                self.request(host, guest)
+
+    def test_disabled_missing_config_and_ordinary_nodes(self):
+        cases = [
+            ("disabled", True, self.turn),
+            ("missing", True, "WEAVORA_GUEST_TURN=1\n"),
+            ("invalid", True, self.config.replace(self.secret, "short")),
+            ("node", False, self.config),
+        ]
+        for name, center, config in cases:
+            with self.subTest(name):
+                with self.center.server(center=center, config=config):
+                    host = self.host(enabled=False)
+                    guest = self.join(host, enabled=False)
+                    self.exchange(host, guest)
+                    self.request(guest, guest)
+                    self.request(host, guest)
+                    self.exchange(host, guest)
+
+    def test_quota_covers_a_whole_ipv6_prefix_across_rooms(self):
+        with self.center.server(config=self.config):
+            for index in range(13):
+                host = self.host(ip="2001:db8::1")
+                guest = self.join(host, ip=f"2001:db8::{index + 2:x}")
+                self.exchange(host, guest)
+                guest_name = self.request(guest, guest, allowed=index < 12)
+                host_name = self.request(host, guest, allowed=index < 12)
+                self.assertEqual(guest_name, host_name)
+            peer = self.join(host, ip="2001:db8:0:1::1")
+            self.exchange(host, peer)
+            self.request(peer, peer, allowed=True)
+            self.request(host, peer)
+            self.exchange(host, peer)
+
+    def test_denied_requests_share_the_signaling_frame_limit(self):
+        with self.center.server(config=self.config):
+            host = self.host()
+            guest = self.join(host)
+            self.signal(guest, host, guest)
+            for _ in range(99):
+                self.request(guest, guest)
+            guest.send("turn", id=guest.id)
+            self.assertEqual(host.read("left")["id"], guest.id)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    GuestTurn.binary = parser.parse_args().binary.resolve()
+    unittest.main(argv=[__file__])

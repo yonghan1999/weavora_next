@@ -446,6 +446,9 @@ def account_file(docker):
 # WEAVORA_SMTP_FROM=mailer@example.org
 # WEAVORA_TURN_URLS=turn:relay.example.org:3478?transport=udp
 # WEAVORA_TURN_SECRET=
+# Optional temporary rooms on this center's /ws. Requires TURN above.
+# Set relay quotas and restrict egress before enabling. See TURN.md.
+# WEAVORA_GUEST_TURN=1
 # WEAVORA_ACCOUNT_ORIGINS=https://play.example.org
 # Optional isolated IP test. Requires nginx-ip-test.conf on the matching HTTP site.
 # Plain HTTP can expose email codes and session tokens. Use test accounts only.

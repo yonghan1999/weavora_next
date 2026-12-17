@@ -25,6 +25,8 @@ pub struct Inbound<'a> {
     pub id: Cow<'a, str>,
     #[serde(borrow)]
     pub data: Cow<'a, str>,
+    #[serde(rename = "guestTurn")]
+    guest_turn: bool,
 }
 
 #[derive(Serialize)]
@@ -34,10 +36,14 @@ pub enum Outbound<'a> {
         room: &'a str,
         owner: &'a str,
         link: bool,
+        #[serde(rename = "guestTurn", skip_serializing_if = "std::ops::Not::not")]
+        guest_turn: bool,
     },
     Joined {
         room: &'a str,
         id: &'a str,
+        #[serde(rename = "guestTurn", skip_serializing_if = "std::ops::Not::not")]
+        guest_turn: bool,
     },
     Peer {
         id: &'a str,
@@ -72,13 +78,33 @@ impl Peer {
             self.stop.take();
         }
     }
+    fn live(&self) -> bool {
+        self.stop.is_some() && !self.out.is_closed()
+    }
+}
+
+// A guest socket lasts at most 90 seconds. Reset eligibility together with
+// that socket, including when a host reconnects and replaces its generation.
+#[derive(Default)]
+struct GuestTurn {
+    host_sent: bool,
+    guest_sent: bool,
+    host_issued: bool,
+    guest_issued: bool,
+}
+
+struct Guest {
+    peer: Peer,
+    until: Instant,
+    turn: Option<GuestTurn>,
 }
 
 struct Room {
     owner: String,
     generation: u64,
     host: Option<Peer>,
-    guests: HashMap<String, Peer>,
+    guest_turn: bool,
+    guests: HashMap<String, Guest>,
     expires: Instant,
     reserved_until: Option<Instant>,
 }
@@ -93,7 +119,9 @@ pub struct Session {
 #[derive(Default)]
 pub struct Hub {
     rooms: HashMap<String, Room>,
-    attempts: HashMap<IpAddr, (Instant, u32)>,
+    attempts: Limits<60, 60>,
+    grants: Limits<24, 600>,
+    guest_turn: bool,
     generation: u64,
 }
 
@@ -107,26 +135,50 @@ fn random_text(n: usize) -> String {
         .collect()
 }
 
-impl Hub {
-    pub fn admit(&mut self, ip: IpAddr, now: Instant) -> bool {
+#[derive(Default)]
+struct Limits<const COUNT: u32, const SECONDS: u64> {
+    buckets: HashMap<IpAddr, (Instant, u32)>,
+}
+
+impl<const COUNT: u32, const SECONDS: u64> Limits<COUNT, SECONDS> {
+    // Bound the number of IP prefixes as well as requests per prefix.
+    fn take(&mut self, ip: IpAddr, now: Instant) -> Option<IpAddr> {
         let key = match ip.to_canonical() {
             IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & (u128::MAX << 64)).into()),
             v4 => v4,
         };
-        if self.attempts.len() >= 4096 && !self.attempts.contains_key(&key) {
-            return false;
+        if self.buckets.len() >= 4096 && !self.buckets.contains_key(&key) {
+            return None;
         }
-        let a = self.attempts.entry(key).or_insert((now, 0));
-        if now.duration_since(a.0) >= Duration::from_secs(60) {
+        let a = self.buckets.entry(key).or_insert((now, 0));
+        if now.duration_since(a.0) >= Duration::from_secs(SECONDS) {
             *a = (now, 0);
         }
         a.1 = a.1.saturating_add(1);
-        a.1 <= 60
+        (a.1 <= COUNT).then_some(key)
+    }
+
+    fn sweep(&mut self, now: Instant) {
+        self.buckets
+            .retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(SECONDS));
+    }
+}
+
+impl Hub {
+    pub fn new(guest_turn: bool) -> Self {
+        Self {
+            guest_turn,
+            ..Self::default()
+        }
+    }
+
+    pub fn admit(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.attempts.take(ip, now).is_some()
     }
 
     pub fn sweep(&mut self, now: Instant) {
-        self.attempts
-            .retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60));
+        self.attempts.sweep(now);
+        self.grants.sweep(now);
         self.rooms
             .retain(|_, r| now < r.expires && r.reserved_until.is_none_or(|t| now < t));
     }
@@ -169,6 +221,7 @@ impl Hub {
                 let r = self.rooms.entry(name.clone()).or_insert_with(|| Room {
                     owner: random_text(26),
                     host: None,
+                    guest_turn: false,
                     guests: HashMap::new(),
                     generation: 0,
                     expires: now + DAY,
@@ -177,10 +230,12 @@ impl Hub {
                 r.guests.clear();
                 r.generation = self.generation;
                 r.reserved_until = None;
+                r.guest_turn = self.guest_turn && first.guest_turn;
                 peer.push(Outbound::Created {
                     room: &name,
                     owner: &r.owner,
                     link: true,
+                    guest_turn: r.guest_turn,
                 });
                 r.host = Some(peer);
                 Ok(Session {
@@ -198,17 +253,27 @@ impl Hub {
                     return Err("房间已满，请稍后再试");
                 }
                 let id = random_text(26);
+                let until = r.expires.min(now + Duration::from_secs(90));
+                let guest_turn = first.guest_turn && r.guest_turn;
                 peer.push(Outbound::Joined {
                     room: &name,
                     id: &id,
+                    guest_turn,
                 });
                 host.push(Outbound::Peer { id: &id });
-                r.guests.insert(id.clone(), peer);
+                r.guests.insert(
+                    id.clone(),
+                    Guest {
+                        peer,
+                        until,
+                        turn: guest_turn.then(GuestTurn::default),
+                    },
+                );
                 Ok(Session {
                     room: name,
                     generation: r.generation,
                     guest: Some(id),
-                    until: r.expires.min(now + Duration::from_secs(90)),
+                    until,
                 })
             }
             _ => Err("不支持的信令请求"),
@@ -228,14 +293,52 @@ impl Hub {
         let data = msg.data.as_ref();
         if let Some(id) = &session.guest {
             if (msg.id.is_empty() || msg.id == *id)
-                && r.guests.contains_key(id)
+                && let Some(guest) = r.guests.get_mut(id)
                 && let Some(host) = &mut r.host
             {
                 host.push(Outbound::Signal { id, data });
+                if let Some(turn) = &mut guest.turn {
+                    turn.guest_sent = host.live();
+                }
             }
         } else if let Some(guest) = r.guests.get_mut(msg.id.as_ref()) {
-            guest.push(Outbound::Signal { id: &msg.id, data });
+            guest.peer.push(Outbound::Signal { id: &msg.id, data });
+            if let Some(turn) = &mut guest.turn {
+                turn.host_sent = guest.peer.live();
+            }
         }
+    }
+
+    // The hub cannot inspect encrypted ICE messages. Require an actual
+    // exchange on this pair and bound issuance independently of room IDs.
+    pub fn authorize_turn(
+        &mut self,
+        session: &Session,
+        id: &str,
+        ip: IpAddr,
+        now: Instant,
+    ) -> Option<IpAddr> {
+        let r = self.active(session)?;
+        let guest = r.guests.get_mut(id)?;
+        let turn = guest.turn.as_mut()?;
+        if now >= guest.until
+            || !r.host.as_ref()?.live()
+            || !guest.peer.live()
+            || !turn.host_sent
+            || !turn.guest_sent
+        {
+            return None;
+        }
+        let issued = match session.guest.as_deref() {
+            Some(own) if own == id => &mut turn.guest_issued,
+            Some(_) => return None,
+            None => &mut turn.host_issued,
+        };
+        if *issued {
+            return None;
+        }
+        *issued = true;
+        self.grants.take(ip, now)
     }
 
     pub fn detach(&mut self, session: &Session, now: Instant) {
@@ -369,7 +472,79 @@ mod tests {
         assert!(!hub.admit("2001:db8::2".parse().unwrap(), now));
         assert!(hub.admit("2001:db8:0:1::2".parse().unwrap(), now));
         hub.sweep(now + Duration::from_secs(60));
-        assert!(hub.attempts.is_empty());
+        assert!(hub.attempts.buckets.is_empty());
+    }
+
+    #[test]
+    fn guest_turn_requires_a_live_pair_and_does_not_survive_host_replacement() {
+        let mut hub = Hub::new(true);
+        let now = Instant::now();
+        let ip = "192.0.2.1".parse().unwrap();
+        let create = || Inbound {
+            kind: "create".into(),
+            room: "ABC123".into(),
+            guest_turn: true,
+            ..Default::default()
+        };
+        let (host, mut messages, _host_stop) = new_peer();
+        let host = hub.attach(host, create(), now).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&messages.try_recv().unwrap()).unwrap();
+        let (guest, _guest_rx, _guest_stop) = new_peer();
+        let guest = hub
+            .attach(
+                guest,
+                Inbound {
+                    kind: "join".into(),
+                    ..create()
+                },
+                now,
+            )
+            .unwrap();
+        let id = guest.guest.as_deref().unwrap();
+        let signal = || Inbound {
+            kind: "signal".into(),
+            id: id.into(),
+            data: "sealed".into(),
+            ..Default::default()
+        };
+        hub.forward(&host, signal());
+        assert_eq!(hub.authorize_turn(&guest, id, ip, now), None);
+        hub.forward(&guest, signal());
+        assert_eq!(hub.authorize_turn(&guest, id, ip, now), Some(ip));
+        assert_eq!(hub.authorize_turn(&guest, id, ip, now), None);
+        assert_eq!(hub.authorize_turn(&host, id, ip, guest.until), None);
+        let (next, _next_rx, _next_stop) = new_peer();
+        let restored = hub
+            .attach(
+                next,
+                Inbound {
+                    owner: created["owner"].as_str().unwrap().into(),
+                    ..create()
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(hub.authorize_turn(&host, id, ip, now), None);
+        assert_eq!(hub.authorize_turn(&restored, id, ip, now), None);
+        assert_eq!(hub.grants.buckets[&ip].1, 1);
+    }
+
+    #[test]
+    fn guest_turn_quota_is_independent_of_signaling_and_expires() {
+        let now = Instant::now();
+        let mut hub = Hub::new(true);
+        let ip = "192.0.2.2".parse().unwrap();
+        let mapped = "::ffff:192.0.2.2".parse().unwrap();
+        for _ in 0..24 {
+            assert_eq!(hub.grants.take(mapped, now), Some(ip));
+        }
+        assert_eq!(hub.grants.take(ip, now + Duration::from_secs(599)), None);
+        assert!(hub.admit(ip, now));
+        let later = now + Duration::from_secs(600);
+        hub.sweep(later);
+        assert!(hub.grants.buckets.is_empty());
+        assert_eq!(hub.grants.take(ip, later), Some(ip));
     }
 
     #[test]

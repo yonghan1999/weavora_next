@@ -2,6 +2,14 @@ import { t } from './i18n'
 import type { ConnectionIssue } from './contract'
 import type { Link } from './rtcLink'
 
+export function relayFailure(): ConnectionIssue {
+  return {
+    title: t('直连和服务器中转都没能接通'),
+    candidates: t('已尝试双向直连和服务器中转。'),
+    advice: t('请用新邀请重试。若仍然失败，请让主站管理员检查中转服务和防火墙。'),
+  }
+}
+
 // Only describe the signed candidates of this attempt. No addresses, SDP,
 // credentials or device identifiers are needed for troubleshooting.
 export function explainFailure(link: Link, hosting: boolean, manual: boolean): ConnectionIssue {
@@ -47,7 +55,7 @@ export function explainFailure(link: Link, hosting: boolean, manual: boolean): C
     advice = t('请用新邀请重试。还连不上，可以让一方换个网络。')
   }
   if (!manual && !hosting && link.round === 3 && !link.turn)
-    advice += t('临时组队不使用服务器中转。需要备用线路时，双方可登录后加入支持中转的固定房间。')
+    advice += t('这次没有可用的服务器中转。请确认双方都已更新客户端，且邀请服务已开启临时组队中转。')
   if (manual && !link.guestFirst && host.families.includes('IPv4') && guest.families.includes('IPv4'))
     advice += t('如果换人建房就能连，队友也可以在加入时选「由我发起连接」。')
   if (hosting && link.guestFirst) advice = t('先确认队友已粘贴确认码并点了「确认连接」。') + advice

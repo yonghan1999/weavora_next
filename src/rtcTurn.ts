@@ -1,8 +1,22 @@
 import type { Network } from './contract'
+import type { Signal } from './rtcSignal'
+import { internetEndpoint } from './stun'
 
-// Only the configured account service may supply a TURN endpoint. Never
-// install URLs, usernames or passwords carried by an invitation or by a peer.
-export async function relayServers(load: Network['turn']): Promise<RTCIceServer[]> {
+// Only an explicitly configured TLS service may direct a temporary room
+// to a different host. A plain WS session (even a configured one) or an
+// invitation from another center is pinned to the public signaling host.
+// Credentials come from the live socket, never a peer's SDP or invite.
+export function guestRelayServers(
+  signal: Pick<Signal, 'url' | 'canTurn' | 'turn'>,
+  id: string,
+  configured: ReadonlySet<string>,
+): Promise<RTCIceServer[]> {
+  if (!signal.canTurn || !internetEndpoint(signal.url)) return Promise.resolve([])
+  const trusted = signal.url.startsWith('wss://') && configured.has(signal.url)
+  return relayServers(() => signal.turn(id), trusted ? undefined : new URL(signal.url).hostname)
+}
+
+export async function relayServers(load: Network['turn'], pinnedHost?: string): Promise<RTCIceServer[]> {
   if (!load) return []
   let timer: number | undefined
   try {
@@ -27,10 +41,9 @@ export async function relayServers(load: Network['turn']): Promise<RTCIceServer[
         continue
       const safe = (Array.isArray(urls) ? urls : [urls]).slice(0, remaining).filter((url) => {
         if (typeof url !== 'string' || url.length > 320) return false
-        const match = /^turns?:(?:[\w.-]+|\[[\da-f:]+\])(?::(\d{1,5}))?(?:\?transport=(?:tcp|udp))?$/i.exec(
-          url,
-        )
-        return match && (!match[1] || (Number(match[1]) > 0 && Number(match[1]) <= 65535))
+        const match = /^turns?:([\w.-]+|\[[\da-f:]+\])(?::(\d{1,5}))?(?:\?transport=(?:tcp|udp))?$/i.exec(url)
+        if (!match || (pinnedHost && match[1].toLowerCase() !== pinnedHost)) return false
+        return !match[2] || (Number(match[2]) > 0 && Number(match[2]) <= 65535)
       })
       if (safe.length) ice.push({ urls: safe, username, credential })
       remaining -= safe.length

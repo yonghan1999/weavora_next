@@ -37,7 +37,7 @@ local = pathlib.Path(sys.argv[2])
 if not local.is_dir() and '--dry-run' in sys.argv[3:]:
     sys.exit('离线预览需完整源码或 Linux 附件中的独立安装脚本。')
 for name, digest in {
-    'manage.py': '882f29041ce52624510e0b6a70f168fb59366bd279ab196ba0f25a5c306f69ff',
+    'manage.py': '466b8f3b01682283fe5325befab3e6226ac796a7bd680a4f0b3b8e14912270d7',
     'bundle.py': '08734db9ff584c995418d006cec0ee668c749022b2fc377987167d21cab244c5',
     'tls.py': 'a2b00c5a148f310cb30b0ba8e7280baad96506a7676a71bb11105e67d1e9a169',
     'containers.py': '8a85de1bec253800d92572c8d032df288cfa09ca40db614152b07369676daccf',

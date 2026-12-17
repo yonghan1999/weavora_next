@@ -16,11 +16,17 @@ export function endpoint(input: string) {
 }
 
 interface Events {
+  guestTurn?: boolean
   ready(link: boolean): void
   peer(id: string): void
   message(id: string, packet: string): void
   drop(id: string): void
   error(text: string, rejected?: boolean): void
+}
+
+interface TurnRequest {
+  result: Promise<RTCIceServer[]>
+  finish(servers?: RTCIceServer[]): void
 }
 
 // No chat, voice, roster, profile or game payload enters this transport.
@@ -31,6 +37,8 @@ export class Signal {
   private owner?: string
   private attempts = 0
   private box: ReturnType<typeof mailbox>
+  private turnEnabled = false
+  private turnPeers = new Map<string, TurnRequest | undefined>()
   constructor(
     readonly url: string,
     readonly code: string,
@@ -40,11 +48,45 @@ export class Signal {
     this.box = mailbox(code)
     void this.connect()
   }
+  get canTurn() {
+    return this.turnEnabled && this.socket?.readyState === WebSocket.OPEN
+  }
+  // A guest ID is scoped to one socket and can request at most one allocation
+  // credential. Forget it even on timeout so a late reply cannot be reused.
+  turn(id: string): Promise<RTCIceServer[]> {
+    const ws = this.socket
+    if (!ws || !this.canTurn || !this.turnPeers.has(id)) return Promise.resolve([])
+    const pending = this.turnPeers.get(id)
+    if (pending) return pending.result
+    let finish!: TurnRequest['finish']
+    const result = new Promise<RTCIceServer[]>((resolve) => {
+      const timer = window.setTimeout(() => finish(), 3000)
+      finish = (servers = []) => {
+        clearTimeout(timer)
+        this.turnPeers.delete(id)
+        resolve(servers)
+      }
+    })
+    this.turnPeers.set(id, { result, finish })
+    try {
+      ws.send(JSON.stringify({ type: 'turn', id }))
+    } catch {
+      finish()
+    }
+    return result
+  }
+  private disconnect() {
+    clearTimeout(this.timer)
+    this.turnEnabled = false
+    for (const pending of this.turnPeers.values()) pending?.finish()
+    this.turnPeers.clear()
+    const ws = this.socket
+    this.socket = undefined
+    ws?.close()
+  }
   private retry(message: string, rejected = false) {
     if (this.stopped) return
-    clearTimeout(this.timer)
-    this.socket?.close()
-    this.socket = undefined
+    this.disconnect()
     this.timer = window.setTimeout(() => void this.connect(), Math.min(++this.attempts, 10) * 1000)
     this.events.error(message, rejected)
   }
@@ -62,29 +104,61 @@ export class Signal {
     this.timer = window.setTimeout(() => this.retry(t('连接邀请服务超时')), 10000)
     ws.onopen = () => {
       if (ws !== this.socket) return
-      ws.send(JSON.stringify({ type: this.host ? 'create' : 'join', room: box.room, owner: this.owner }))
+      ws.send(
+        JSON.stringify({
+          type: this.host ? 'create' : 'join',
+          room: box.room,
+          owner: this.owner,
+          guestTurn: this.events.guestTurn || undefined,
+        }),
+      )
     }
     ws.onclose = () => {
       if (ws === this.socket) this.retry(t('邀请服务已断开'))
     }
+    let attached = false
     ws.onmessage = async ({ data }) => {
       if (ws !== this.socket || typeof data !== 'string' || data.length > 131072) return
       try {
-        const { type, id, room, owner, link, message, data: payload } = JSON.parse(data)
+        const frame = JSON.parse(data)
+        const { type, id, room, owner, link, message, data: payload } = frame
+        const validId = typeof id === 'string' && id.length > 0 && id.length <= 64
         if (type === 'error') {
           const error =
             message === '房间已满，请稍后再试'
               ? t('邀请服务正忙，请稍后再试')
               : t('找不到房间，邀请可能已失效或房主离线')
           this.retry(this.host ? t('邀请服务暂不可用') : error, !this.host)
-        } else if (type === (this.host ? 'created' : 'joined') && room === box.room) {
+        } else if (!attached && type === (this.host ? 'created' : 'joined') && room === box.room) {
+          attached = true
+          this.turnEnabled =
+            this.events.guestTurn === true && frame.guestTurn === true && (this.host || validId)
+          if (this.turnEnabled && !this.host) this.turnPeers.set(id, undefined)
           if (this.host && typeof owner === 'string') this.owner = owner
           clearTimeout(this.timer)
           this.attempts = 0
           this.events.ready(link === true)
-        } else if (typeof id === 'string' && id.length <= 64) {
-          if (type === 'peer' && this.host) this.events.peer(id)
-          if (type === 'left' && this.host) this.events.drop(id)
+        } else if (attached && validId) {
+          if (type === 'turn') {
+            const { iceServers, expiresAt } = frame
+            this.turnPeers
+              .get(id)
+              ?.finish(
+                Number.isSafeInteger(expiresAt) && expiresAt > Date.now() && Array.isArray(iceServers)
+                  ? iceServers
+                  : [],
+              )
+          }
+          if (type === 'peer' && this.host) {
+            if (this.turnEnabled && this.turnPeers.size < 16 && !this.turnPeers.has(id))
+              this.turnPeers.set(id, undefined)
+            this.events.peer(id)
+          }
+          if (type === 'left' && this.host) {
+            this.turnPeers.get(id)?.finish()
+            this.turnPeers.delete(id)
+            this.events.drop(id)
+          }
           if (type === 'signal') {
             const packet = await box.open(payload)
             if (ws === this.socket) this.events.message(id, packet)
@@ -103,8 +177,6 @@ export class Signal {
   }
   stop() {
     this.stopped = true
-    clearTimeout(this.timer)
-    this.socket?.close()
-    this.socket = undefined
+    this.disconnect()
   }
 }

@@ -153,13 +153,19 @@ export async function peer(
   remote: NAT,
   local6?: NAT,
   remote6?: NAT,
-  signal?: string,
+  signal?: string | { signal: string; publicUrl: string; turnUrl: string },
   fault?: string,
   relay?: { urls: string; username: string; credential: string },
 ) {
   await page.goto('/mark.svg')
   return page.evaluateHandle(
-    async ({ name, local, remote, local6, remote6, signal, fault, relay }) => {
+    async ({ name, local, remote, local6, remote6, signal, fault, relay, service }) => {
+      // For guest scenarios the application must obtain credentials via
+      // signaling. Never seed Network.turn or pass the coturn secret here.
+      let granted = relay
+      const server = service?.publicUrl ?? 'wss://join.example/ws'
+      const plain = server.startsWith('ws:')
+      const configuredCenter = !plain && service?.publicUrl
       const rtc = '/src/rtc.ts'
       const identity = '/src/rtcIdentity.ts'
       const { Room }: typeof import('../src/rtc') = await import(rtc)
@@ -205,10 +211,9 @@ export async function peer(
         const signed = await verify(packet)
         if (signed.turn) {
           if (
-            !relay ||
+            (!service && !granted) ||
             signed.round !== 3 ||
-            signed.sdp.includes(relay.username) ||
-            signed.sdp.includes(relay.credential)
+            (granted && (signed.sdp.includes(granted.username) || signed.sdp.includes(granted.credential)))
           )
             throw Error('Unexpected TURN announcement')
           relayed.add(iceKey(signed.sdp))
@@ -229,7 +234,7 @@ export async function peer(
         if (relayed.has(ufrag)) {
           const fields = line.split(/\s+/)
           if (
-            !relay ||
+            !granted ||
             fields[4] !== remote.alias ||
             fields[7] !== 'relay' ||
             fields.includes('raddr') ||
@@ -247,14 +252,15 @@ export async function peer(
           if (fault === 'unavailable relay' && config?.iceTransportPolicy === 'relay')
             throw Error('TURN not supported on this device')
           const urls = config?.iceServers ?? []
-          if (relay && config?.iceTransportPolicy === 'relay') {
+          if (granted && config?.iceTransportPolicy === 'relay') {
             if (
               urls.length !== 1 ||
-              String(urls[0].urls) !== relay.urls ||
-              urls[0].username !== relay.username ||
-              urls[0].credential !== relay.credential
+              String(urls[0].urls) !== granted.urls ||
+              urls[0].username !== granted.username ||
+              urls[0].credential !== granted.credential
             )
               throw Error('Only the isolated coturn instance is allowed')
+            if (plain && service) config = { ...config, iceServers: [{ ...urls[0], urls: service.turnUrl }] }
           } else if (
             urls.length !== configured.length ||
             !configured.every((e) => urls.some((server) => server.urls === e.url))
@@ -284,6 +290,9 @@ export async function peer(
             .split('\r\n')
             .map((line) => {
               if (!line.startsWith('a=candidate:')) return line
+              // A managed client may have no publishable sockets, even
+              // private ones. Keep TURN and later recovery probes untouched.
+              if (fault === 'empty direct rounds' && nativePCs.indexOf(this) < 2) return ''
               // Only fail the second socket. Keep the primary and any
               // subsequent retry available for real ICE traffic.
               if (this === nativePCs[1] && (fault === 'round 2 gathering failure' || fault === 'secondary'))
@@ -300,7 +309,7 @@ export async function peer(
                 if (fault === 'hidden IPv6' && endpoint === local6) return ''
                 if (fault === 'first mapping missing' && this === nativePCs[0]) return ''
                 parts[4] = endpoint.alias
-              } else if (relay && parts[7] === 'relay' && parts[4] === local.loopback) {
+              } else if (granted && parts[7] === 'relay' && parts[4] === local.loopback) {
                 parts[4] = local.alias
               } else throw Error('Unexpected test topology')
               return parts.join(' ')
@@ -372,10 +381,12 @@ export async function peer(
       // Redirect just the test origin to the loopback service. Before the
       // client's own verification, independently audit each incoming packet and
       // replay its predecessor to exercise stale answer and offer handling.
-      const server = 'wss://join.example/ws'
+      let supportsTurn = false
       let guestCode = ''
       const rounds: Array<{
         round: number
+        turn: boolean
+        candidates: number
         type: string
         call: string
         previous?: string
@@ -388,15 +399,36 @@ export async function peer(
       if (signal) {
         window.WebSocket = class extends WebSocket {
           constructor(url: string | URL) {
-            if (String(url) !== server) throw Error('Unexpected signaling endpoint')
-            super(signal!)
+            const numbers = service && String(url) === new URL('/numbers', server).href
+            if (!numbers && String(url) !== server) throw Error('Unexpected signaling endpoint')
+            super(numbers ? new URL('/numbers', signal!) : signal!)
+            if (numbers) return
             sessions++
             disconnect = () => this.close()
+          }
+          send(data: string) {
+            if (service && JSON.parse(data).type === 'turn') relayRequests++
+            super.send(data)
           }
           set onmessage(receive: ((event: MessageEvent) => void) | null) {
             let previous: MessageEvent | undefined
             super.onmessage = async (event) => {
               const msg = JSON.parse(event.data)
+              if (service && (msg.type === 'created' || msg.type === 'joined'))
+                supportsTurn = msg.guestTurn === true
+              if (service && msg.type === 'turn') {
+                const entry = msg.iceServers?.[0]
+                if (String(entry?.urls) !== service.turnUrl || !entry.username || !entry.credential)
+                  throw Error('Expected isolated TURN credentials')
+                // An unconfigured WS invitation must only accept TURN at the
+                // signaling IP. Substitute that IP here, then map it back to
+                // loopback immediately before the native ICE constructor.
+                if (plain) {
+                  entry.urls = [service.turnUrl.replace('127.0.0.1', new URL(server).hostname)]
+                  event = new MessageEvent('message', { data: JSON.stringify(msg) })
+                }
+                granted = { urls: String(entry.urls), username: entry.username, credential: entry.credential }
+              }
               if (msg.type === 'signal') {
                 const box = await mailbox(host ? room.state.code : guestCode)
                 const packet = await box.open(msg.data)
@@ -418,6 +450,8 @@ export async function peer(
                 rounds.push({
                   type: signed.type,
                   round: signed.round!,
+                  turn: !!signed.turn,
+                  candidates: candidates(signed.sdp).length,
                   previous: signed.previous,
                   call: signed.call,
                   key: signed.key,
@@ -463,14 +497,17 @@ export async function peer(
                     relayRequests++
                     return [relay]
                   }
-                : fault === 'unavailable relay' || fault === 'slow handshake' || fault === 'network restored'
+                : (!service && fault === 'unavailable relay') ||
+                    fault === 'slow handshake' ||
+                    fault === 'network restored'
                   ? async () => {
                       relayRequests++
                       return [{ urls: 'turn:127.0.0.1:3478', username: 'fixture', credential: 'fixture' }]
                     }
                   : undefined,
           localIPv6: nativeURL ? async () => nativeURL : undefined,
-          server: signal && host ? server : '',
+          server: signal && (host || configuredCenter) ? server : '',
+          ...(configuredCenter && { center: configuredCenter, directory: 'node' as const }),
           lan: '',
           track,
         },
@@ -483,7 +520,7 @@ export async function peer(
       )
       // Upgrades are signed inside the still-live room channel. Audit them
       // against the same allow-list independently from the application.
-      if (relay) {
+      if (relay || service) {
         const read = room['packet'].bind(room)
         room['packet'] = async (mode, text) => {
           if (mode === 'mesh') await authorize(text)
@@ -500,6 +537,7 @@ export async function peer(
         localChecks: () => localChecks,
         rejected: () => rejected,
         delayed: () => delayed?.(),
+        supportsTurn: () => supportsTurn,
         relayRequests: () => relayRequests,
         releaseCredentials: () => releaseCredentials?.(),
         directHandshake: () => [...room['pending']].some((path) => path.directHandshake),
@@ -508,7 +546,13 @@ export async function peer(
         async joinLink(code: string, password: string, dropAnswers = false) {
           noAnswers = dropAnswers
           guestCode = code
-          await room.join('https://join.example/#' + code, password)
+          const invite = plain ? server : new URL('/', server.replace(/^wss:/, 'https:')).href
+          await room.join(invite + '#' + code, password)
+        },
+        async joinApproved(invite: { url: string; code: string }, password: string) {
+          if (invite.url !== server) throw Error('Unexpected approved server')
+          guestCode = invite.code
+          await room.join(invite.url + '#' + invite.code, password)
         },
         signedIPv6Port: () => signedIPv6Port,
         openTransports: () => nativePCs.filter((pc) => pc.connectionState !== 'closed').length,
@@ -592,7 +636,8 @@ export async function peer(
       remote: remote.endpoint,
       local6: local6?.endpoint,
       remote6: remote6?.endpoint,
-      signal,
+      signal: typeof signal === 'string' ? signal : signal?.signal,
+      service: typeof signal === 'object' ? signal : undefined,
       fault,
       relay,
     },

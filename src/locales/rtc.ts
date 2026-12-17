@@ -1,6 +1,10 @@
 export default {
-  '临时组队不使用服务器中转。需要备用线路时，双方可登录后加入支持中转的固定房间。':
-    ' Quick games don’t use server relays. For a backup route, both players can sign in and join a saved room with a relay service.',
+  直连和服务器中转都没能接通: 'Could not connect directly or through the server relay',
+  '已尝试双向直连和服务器中转。': 'Tried both directions and a server relay.',
+  '请用新邀请重试。若仍然失败，请让主站管理员检查中转服务和防火墙。':
+    'Try a new invite. If it still fails, ask the server administrator to check the relay and firewall.',
+  '这次没有可用的服务器中转。请确认双方都已更新客户端，且邀请服务已开启临时组队中转。':
+    ' No server relay was available. Check that both apps are up to date and the invitation service allows relays for quick games.',
   '房间连接已恢复。': 'Room connection restored.',
   '暂时无法连接共享线路，语音和游戏仍可继续。':
     'Sharing is unavailable right now. Voice and games can continue.',

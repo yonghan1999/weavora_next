@@ -9,6 +9,7 @@
 - [x] 好友、临时私信、房间文字、图片与本机记录开关。见[好友](../tests/friends.spec.ts)和[消息测试](../tests/chat.spec.ts)。
 - [x] 简体中文与英语、暗色与亮色、常用操作与小窗口。见[语言测试](../tests/languages.spec.ts)、[联机反馈](../tests/game-probe.spec.ts)和[客户端内置及离线组队指南](../QuickStart.html)。
 - [x] [队友选路与负载](relay-routing.md)、[短期服务器中转](../server/TURN.md)、转回直连。实际浏览器回环验证 UDP、TCP 和 TLS，已验证传文件和看共享时切回直连。
+- [x] [临时组队备用中转](../server/TURN.md)。匿名邀请和九位号审批在两次直连失败后按需申请短期凭据，恢复后释放中转。见[自动邀请实测](../tests/hotspot.spec.ts)和[主站授权检查](../server/check/guest_turn.py)。
 - [x] [模拟手机热点与家宽](hotspot.md)轮流建房。检查只有一侧能提供地址、运营商更换端口、首次查找失败、IPv6 迟到和受限网络下的中转与直连恢复。
 - [x] [大于 4 GiB 的完整传输](native-sharing.md#本机完整大文件传输)、暂停和校验。独立窗口和全屏的浏览器交互见[界面回归](../tests/sharing.spec.ts)，Windows 版本待验。
 - [x] [语音对照与资源释放](voice-quality.md)，覆盖工频和键鼠叠加、多人语音、文件与共享并发。输入为本地测试音源。

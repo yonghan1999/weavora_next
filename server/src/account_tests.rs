@@ -441,6 +441,10 @@ fn config_is_literal_scoped_and_never_enables_the_loopback_mailbox() {
     let center = "ws://101.42.1.164:18080/ws";
     let settings = decode_settings(&format!("WEAVORA_IP_TEST_CENTER={center}")).unwrap();
     assert_eq!(settings["WEAVORA_IP_TEST_CENTER"], center);
+    assert_eq!(
+        decode_settings("WEAVORA_GUEST_TURN=1").unwrap()["WEAVORA_GUEST_TURN"],
+        "1"
+    );
     for invalid in [
         "WEAVORA_ACCOUNT_TEST=1",
         "WEAVORA_SMTP_HOST=x\nWEAVORA_SMTP_HOST=y",

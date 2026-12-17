@@ -12,6 +12,8 @@
 3. 首装或升级后，按[账号与邮件](ACCOUNTS.md)填写 `sudoedit /etc/weavora/credentials/accounts.env`，执行 `sudo weavora reload-accounts`。重启会清空当前信令连接、临时主持资格和未使用的验证码。已入房成员需要留意连接状态。永久房间和账号数据保存在中心私有目录或项目的 `_state` 卷中。
 4. 用 `sudo weavora status` 检查服务，再从客户端走完收码注册、退出、密码登录和建房流程。若暂不启用发信，可保留默认注释模板，已有密码的账号仍可登录。另见 [TURN 部署](TURN.md)。
 
+**匿名登录和临时组队的中转默认关闭。** 请先更新中心和双方客户端，再按 [TURN 部署](TURN.md) 配置独立的 coturn、共享密钥、限额和 `WEAVORA_GUEST_TURN=1`。Docker 和宿主 Nginx 的组合仍在宿主机编辑 `/etc/weavora/credentials/accounts.env`，沿用 `/ws` 交换临时凭据。此功能不依赖 SMTP、明文 IP 测试登录或新增代理路径。九位号通过审批后的邀请也要使用支持中转的中心。
+
 ## 使用已有的宿主 Nginx
 
 适用于 Debian 宿主机的 Nginx 已经占用 80 和 443，Docker 运行信令的场景。将同一构建的 `Weavora-signald-Linux.zip` 解压到空目录，进入该目录执行 `sha256sum -c SHA256SUMS.txt`。可以直接在这里运行附带的 `install.sh`。如果已进入校验过的单架构 tar 包解压目录，请改用 `sha256sum -c SIGNAL-SHA256SUMS.txt`。菜单 10 的预览应显示「安装时无需访问 Docker Hub」。

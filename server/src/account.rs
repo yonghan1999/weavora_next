@@ -56,7 +56,7 @@ pub fn id() -> Api<String> {
     random::<16>()
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -100,6 +100,7 @@ fn decode_settings(data: &str) -> io::Result<HashMap<String, String>> {
                 | "WEAVORA_SMTP_PASSWORD"
                 | "WEAVORA_TURN_URLS"
                 | "WEAVORA_TURN_SECRET"
+                | "WEAVORA_GUEST_TURN"
                 | "WEAVORA_ACCOUNT_ORIGINS"
                 | "WEAVORA_IP_TEST_CENTER"
         ) || value.is_empty()

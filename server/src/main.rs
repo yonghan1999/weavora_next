@@ -54,17 +54,23 @@ struct Quota {
 }
 
 impl Quota {
-    fn accept(&mut self, msg: &Inbound<'_>, now: Instant) -> bool {
-        if msg.kind != "signal"
-            || msg.id.len() > 64
-            || !(1..=100_000).contains(&msg.data.len())
-            || !msg
-                .data
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+    fn accept(&mut self, msg: &Inbound<'_>, size: usize, now: Instant) -> bool {
+        if msg.id.len() > 64 {
             return false;
         }
+        let bytes = match msg.kind.as_ref() {
+            "turn" if size <= 256 && msg.data.is_empty() => size,
+            "signal"
+                if (1..=100_000).contains(&msg.data.len())
+                    && msg
+                        .data
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+            {
+                msg.data.len()
+            }
+            _ => return false,
+        };
         if self
             .start
             .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10))
@@ -75,7 +81,7 @@ impl Quota {
             };
         }
         self.count += 1;
-        self.bytes += msg.data.len();
+        self.bytes += bytes;
         self.count <= 100 && self.bytes <= 512 * 1024
     }
 }
@@ -84,6 +90,7 @@ async fn exchange(
     ws: &mut WebSocket,
     server: &Server,
     session: &Session,
+    ip: IpAddr,
     mut out: mpsc::Receiver<String>,
     mut stop: oneshot::Receiver<()>,
 ) {
@@ -105,16 +112,26 @@ async fn exchange(
                 match frame {
                     Some(Ok(Message::Text(raw))) => {
                         let Ok(msg) = serde_json::from_str::<Inbound>(&raw) else { break };
-                        if !quota.accept(&msg, Instant::now()) {
+                        let now = Instant::now();
+                        if !quota.accept(&msg, raw.len(), now) {
                             break;
                         }
-                        server.hub.lock().unwrap().forward(session, msg);
+                        if msg.kind == "signal" {
+                            server.hub.lock().unwrap().forward(session, msg);
+                            continue;
+                        }
+                        // Sign outside the hub lock. Never forward the credential
+                        // across the room, even if a peer supplies a different ID.
+                        let grant = server.hub.lock().unwrap().authorize_turn(session, &msg.id, ip, now);
+                        Message::Text(turn::guest_reply(&msg.id, grant).into())
                     }
-                    Some(Ok(Message::Pong(_))) => deadline = session.until.min(Instant::now() + READ),
-                    Some(Ok(Message::Ping(_))) => {} // tungstenite automatically replies
+                    Some(Ok(Message::Pong(_))) => {
+                        deadline = session.until.min(Instant::now() + READ);
+                        continue;
+                    }
+                    Some(Ok(Message::Ping(_))) => continue, // tungstenite automatically replies
                     _ => break,
                 }
-                continue;
             }
         };
         if !matches!(timeout(WRITE, ws.send(send)).await, Ok(Ok(()))) {
@@ -123,7 +140,7 @@ async fn exchange(
     }
 }
 
-async fn client(mut ws: WebSocket, server: Arc<Server>) {
+async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
     let (tx, rx) = mpsc::channel(24);
     let (stop, cancel) = oneshot::channel();
     let peer = Peer {
@@ -146,7 +163,7 @@ async fn client(mut ws: WebSocket, server: Arc<Server>) {
     };
     match attached {
         Ok(session) => {
-            exchange(&mut ws, &server, &session, rx, cancel).await;
+            exchange(&mut ws, &server, &session, ip, rx, cancel).await;
             server.hub.lock().unwrap().detach(&session, Instant::now());
         }
         Err(message) => {
@@ -256,7 +273,7 @@ async fn request(
             if numbers {
                 numbers::client(ws, server, ip).await;
             } else {
-                client(ws, server).await;
+                client(ws, server, ip).await;
             }
         }))
 }
@@ -305,7 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener.local_addr()?
     );
     let server = Arc::new(Server {
-        hub: Mutex::new(Hub::default()),
+        hub: Mutex::new(Hub::new(accounts.is_some() && turn::guest_enabled())),
         sockets: Arc::new(Semaphore::new(512)),
         registry,
         accounts,
@@ -353,6 +370,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_turn_shares_the_signaling_quota_and_cannot_carry_payloads() {
+        let mut quota = Quota::default();
+        let now = Instant::now();
+        let turn = r#"{"type":"turn","id":"guest"}"#;
+        let request = serde_json::from_str(turn).unwrap();
+        let signal = r#"{"type":"signal","id":"guest","data":"x"}"#;
+        let packet = serde_json::from_str(signal).unwrap();
+        assert!(!quota.accept(&request, 257, now));
+        let mixed = serde_json::from_str(r#"{"type":"turn","data":"x"}"#).unwrap();
+        assert!(!quota.accept(&mixed, 26, now));
+        for _ in 0..50 {
+            assert!(quota.accept(&request, turn.len(), now));
+            assert!(quota.accept(&packet, signal.len(), now));
+        }
+        assert!(!quota.accept(&request, turn.len(), now));
+        assert!(quota.accept(&request, turn.len(), now + Duration::from_secs(10)));
+    }
 
     #[test]
     fn require_one_replaced_address_from_the_configured_proxy_only() {
