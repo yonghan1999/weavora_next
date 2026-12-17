@@ -66,6 +66,10 @@ export default {
     'Keeps the last 200 messages per saved room while signed in. Leave this off on shared computers.',
   开机时启动: 'Start with Windows',
   最小化到系统托盘: 'Minimize to system tray',
+  关闭主窗口时收起到托盘: 'Hide to the system tray when closing the main window',
+  '收起后仍在房间内，麦克风状态不变，屏幕共享会继续。':
+    'You stay in the room. Your mic keeps its current setting and screen sharing continues.',
+  '关闭主窗口会离开房间并退出织界。': 'Closing the main window leaves the room and quits Weavora Lite.',
   '系统选项在 Windows 客户端中可用': 'Available in the Windows app.',
   外观: 'Theme',
   星夜紫: 'Starry purple',

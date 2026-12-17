@@ -23,10 +23,12 @@ type Shell struct {
 func New() *Shell { return &Shell{} }
 
 type options struct {
-	Startup *bool  `json:"startup"`
-	Tray    bool   `json:"tray"`
-	PTT     string `json:"ptt"`
-	Hotkeys bool   `json:"hotkeys"`
+	Startup     *bool  `json:"startup"`
+	Tray        bool   `json:"tray"`
+	CloseToTray bool   `json:"closeToTray"`
+	Language    string `json:"language"`
+	PTT         string `json:"ptt"`
+	Hotkeys     bool   `json:"hotkeys"`
 }
 
 type command struct {
@@ -62,7 +64,7 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(link)
 		}
 		return
-	case "minimize", "maximize", "close":
+	case "minimize", "maximize", "hide", "quit", "close":
 	case "drag":
 		cmd.hitTest = 2 // HTCAPTION
 	case "resize":
@@ -75,8 +77,9 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd.hitTest = edges[resize.Edge]
 	case "settings":
-		opts := &options{Hotkeys: true}
-		if !read(&opts) || opts == nil || opts.PTT != "" && virtualKey(opts.PTT) == 0 {
+		opts := &options{Hotkeys: true, CloseToTray: true}
+		if !read(&opts) || opts == nil || opts.PTT != "" && virtualKey(opts.PTT) == 0 ||
+			(opts.Language != "" && opts.Language != "zh-CN" && opts.Language != "en") {
 			http.Error(w, Text("无效的快捷键或系统设置", "Invalid keyboard shortcut or system setting."), http.StatusBadRequest)
 			return
 		}

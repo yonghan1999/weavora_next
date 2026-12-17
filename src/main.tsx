@@ -54,7 +54,7 @@ import { JoinClub, NewRoom, RoomManager } from './ClubRooms'
 import { FriendsPanel, useFriends } from './Friends'
 import { clearAccountHistory } from './chatHistory'
 import { RoomLease } from './roomLease'
-import { languageSnapshot, onLanguageChange, t } from './i18n'
+import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
 import './style.css'
 import './account.css'
 import './light.css'
@@ -608,10 +608,12 @@ function App() {
     post('desktop/settings', {
       startup: p.startup,
       tray: p.tray,
+      closeToTray: p.closeToTray,
+      language: locale(),
       hotkeys: !!inside,
       ptt: inside && p.ptt ? p.hotkey : '',
     }).catch((e) => notice(err(e)))
-  }, [p.startup, p.tray, p.hotkey, p.ptt, !!inside])
+  }, [p.startup, p.tray, p.closeToTray, p.hotkey, p.ptt, !!inside, language])
   useEffect(() => {
     if (!inside) return
     function key(action: string) {
@@ -698,7 +700,7 @@ function App() {
   }
   return (
     <main className={p.theme + (first ? ' first' : '')}>
-      <Title notice={notice} quit={quit}>
+      <Title notice={notice} closeToTray={p.closeToTray}>
         {client?.ipTest && (
           <span className="ip-test-badge gold row" title={new URL(client.center).host}>
             <ShieldAlert size={14} />

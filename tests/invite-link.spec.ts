@@ -266,10 +266,22 @@ test('service capacity and an expired invitation produce distinct, sanitized err
   expect(replies).toHaveLength(0)
 })
 
-for (const trigger of ['title bar', 'native event', 'native event during leave', 'pagehide']) {
+for (const trigger of [
+  'title bar with tray disabled',
+  'native event',
+  'native event during leave',
+  'pagehide',
+]) {
   test('room handoff and desktop shutdown via ' + trigger, async ({ page }) => {
     await page.routeWebSocket('wss://own.example.org/ws', () => {})
     await desktop(page, undefined, '风间')
+    const titleBar = trigger === 'title bar with tray disabled'
+    if (titleBar) {
+      await button(page, '设置').click()
+      await button(page, '通用设置').click()
+      await page.getByRole('switch', { name: '关闭主窗口时收起到托盘' }).uncheck()
+      await button(page, '完成').click()
+    }
     const handoff = await page.evaluateHandle(async () => {
       const rtc = performance
         .getEntriesByType('resource')
@@ -308,8 +320,14 @@ for (const trigger of ['title bar', 'native event', 'native event during leave',
       await button(page, '离开房间').click()
       await button(page, '确认离开').click()
     }
-    if (trigger === 'title bar') await button(page, '关闭').click()
-    if (trigger !== 'native event') expect(await events()).toEqual(['leaving'])
+    if (titleBar) {
+      const requested = page.waitForResponse('**/desktop/quit')
+      await button(page, '退出织界').click()
+      await requested
+    }
+    // Only the native quit signal starts handoff. Closing a window and
+    // explicitly leaving a room must never trigger duplicate departures.
+    expect(await events()).toEqual(trigger === 'native event during leave' ? ['leaving'] : [])
     // A second native quit signal must not bypass or duplicate a pending handoff.
     await page.evaluate(() => {
       window.dispatchEvent(new Event('weavora-close'))

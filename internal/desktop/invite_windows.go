@@ -14,6 +14,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// A normal second launch must never consume or re-send a pending invitation.
+// Use an explicit command distinct from every valid URI and from JSON null.
+const restoreWindowRequest = "restore-window"
+
 func (w *window) notifyInvite() {
 	if hwnd := w.handle.Load(); hwnd != 0 {
 		postMessage.Call(hwnd, wmInvite, 0, 0)
@@ -118,8 +122,18 @@ func (p invitePipe) receive(conn net.Conn, s *Shell) {
 	if conn.SetDeadline(time.Now().Add(2*time.Second)) != nil {
 		return
 	}
-	var uri string
-	if json.NewDecoder(io.LimitReader(conn, maxInviteSize+3)).Decode(&uri) != nil || !s.queueInvite(uri) {
+	var request string
+	if json.NewDecoder(io.LimitReader(conn, maxInviteSize+3)).Decode(&request) != nil {
+		return
+	}
+	if request == restoreWindowRequest {
+		// A simultaneous cold start shows the window as soon as it is ready.
+		if hwnd := s.handle.Load(); hwnd != 0 {
+			if ok, _, _ := postMessage.Call(hwnd, wmRestoreWindow, 0, 0); ok == 0 {
+				return
+			}
+		}
+	} else if !s.queueInvite(request) {
 		return
 	}
 	if _, err := conn.Write([]byte{1}); err == nil {
@@ -130,13 +144,19 @@ func (p invitePipe) receive(conn net.Conn, s *Shell) {
 	}
 }
 
-// ForwardInvite is only used when the primary instance already owns the port.
-func ForwardInvite(uri string) bool {
+// ForwardLaunch sends an invitation or asks the existing instance to show
+// its window. Both operations require the same verified local pipe.
+func ForwardLaunch(invite string) bool {
+	if invite == "" {
+		invite = restoreWindowRequest
+	} else if inviteLink(invite) == "" {
+		return false
+	}
 	p, err := currentInvitePipe()
-	return err == nil && p.send(uri)
+	return err == nil && p.send(invite)
 }
 
-func (p invitePipe) send(uri string) bool {
+func (p invitePipe) send(request string) bool {
 	deadline := time.Now().Add(3 * time.Second)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -156,7 +176,7 @@ func (p invitePipe) send(uri string) bool {
 			return false
 		}
 		user.NewProc("AllowSetForegroundWindow").Call(uintptr(pid))
-		if json.NewEncoder(conn).Encode(uri) != nil {
+		if json.NewEncoder(conn).Encode(request) != nil {
 			return false
 		}
 		var ack [1]byte

@@ -1,5 +1,63 @@
 import { expect, test } from '@playwright/test'
 
+test('close to tray is independent of minimize, follows language changes and allows an explicit quit', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  const key = 'd'.repeat(64)
+  await page.addInitScript(() => {
+    localStorage.weavora ??= JSON.stringify({ name: 'Alex', stun: '', tray: false })
+  })
+  const actions: string[] = []
+  let settings: unknown
+  await page.route('**/desktop/*', (route) => {
+    const request = route.request()
+    expect(request.headers().authorization).toBe('Bearer ' + key)
+    const path = new URL(request.url()).pathname
+    if (path === '/desktop/settings') settings = request.postDataJSON()
+    else if (path !== '/desktop/invite') actions.push(path)
+    return route.fulfill({ status: 204 })
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const open = () => page.goto('/#native=' + key)
+  await open()
+  await expect.poll(() => settings).toMatchObject({ tray: false, closeToTray: true, language: 'zh-CN' })
+  await page.locator('header select').selectOption('en')
+  await expect.poll(() => settings).toMatchObject({ language: 'en' })
+  await expect(button('Hide to system tray')).toHaveAttribute('title', 'Hide to system tray')
+  await button('Minimize').click()
+  await expect.poll(() => actions).toEqual(['/desktop/minimize'])
+  await button('Settings').click()
+  await button('General').click()
+  const prefs = page.locator('.prefs')
+  const minimize = prefs.getByRole('switch', { name: 'Minimize to system tray' })
+  const hide = prefs.getByRole('switch', { name: /when closing the main window/ })
+  await expect(minimize).not.toBeChecked()
+  await expect(hide).toBeChecked()
+  await expect(prefs).toContainText('screen sharing continues')
+  expect(await prefs.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await minimize.check()
+  await expect.poll(() => settings).toMatchObject({ tray: true, closeToTray: true })
+  await hide.uncheck()
+  await expect.poll(() => settings).toMatchObject({ tray: true, closeToTray: false })
+  await expect(prefs).toContainText('quits Weavora Lite')
+  await page.keyboard.press('Escape')
+  await page.goto('/mark.svg')
+  settings = undefined
+  await open()
+  await expect.poll(() => settings).toMatchObject({ tray: true, closeToTray: false, language: 'en' })
+  await expect(button('Quit Weavora Lite')).toBeVisible()
+  await button('Settings').click()
+  await button('General').click()
+  await hide.check()
+  const quit = prefs.getByRole('button', { name: 'Quit Weavora Lite' })
+  await expect(quit).toBeInViewport({ ratio: 1 })
+  await quit.click()
+  await expect.poll(() => actions).toEqual(['/desktop/minimize', '/desktop/quit'])
+  await page.evaluate(() => window.dispatchEvent(new Event('weavora-close')))
+  await expect.poll(() => actions).toEqual(['/desktop/minimize', '/desktop/quit', '/desktop/close'])
+})
+
 test('local failures use the UI language and never treat room or device data as translation keys', async ({
   page,
 }) => {

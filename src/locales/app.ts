@@ -219,7 +219,8 @@ export default {
   织界: 'Weavora',
   最小化: 'Minimize',
   最大化或还原: 'Maximize or restore',
-  关闭: 'Close',
+  收起到系统托盘: 'Hide to system tray',
+  退出织界: 'Quit Weavora Lite',
   关闭弹窗: 'Close dialog',
   头像: 'Avatar',
   '请选择 8 MB 以内的 PNG、JPG 或 WebP 图片': 'Choose a PNG, JPG or WebP no larger than 8 MB.',
@@ -246,6 +247,8 @@ export default {
   '首次使用的昵称（可选）': 'First-time nickname (optional)',
   已有账号会沿用原昵称: 'Existing accounts keep their nickname',
   '关闭客户端后退出，临时登录最长 24 小时。': 'Sign out on exit. Temporary sessions last up to 24 hours.',
+  '临时登录最长 24 小时。收起到托盘后仍在线，公共电脑请手动退出登录。':
+    'You stay signed in for up to 24 hours, even in the tray. Sign out on shared PCs.',
   '保持登录 30 天，公共电脑请勿勾选': 'Stay signed in for 30 days on this private device',
   登录并进入大厅: 'Sign in and enter lobby',
   使用其他主站: 'Use another server',

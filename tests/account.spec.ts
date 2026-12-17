@@ -340,7 +340,7 @@ test('cancelled encryption cannot overwrite a later sign-in on the same device',
   await expect(loggedIn(page)).toContainText('Cam')
 })
 
-test('native close revokes temporary sessions before closing, and keeps remembered sessions', async ({
+test('hiding keeps all logins active and quitting revokes only temporary sessions before closing', async ({
   club,
   page,
 }) => {
@@ -348,7 +348,8 @@ test('native close revokes temporary sessions before closing, and keeps remember
   const order: string[] = []
   page.on('request', (req) => {
     const path = new URL(req.url()).pathname
-    if (path === '/desktop/close' || path === '/v1/account/logout') order.push(path)
+    if (['/desktop/hide', '/desktop/quit', '/desktop/close', '/v1/account/logout'].includes(path))
+      order.push(path)
   })
   await page.route('**/desktop/**', (r) => r.fulfill({ status: 204 }))
   for (const remember of [false, true]) {
@@ -356,6 +357,15 @@ test('native close revokes temporary sessions before closing, and keeps remember
     await button(page, '邮箱登录').click()
     await fillLogin(page, club.code, remember ? 'cam@example.test' : mail, player, remember)
     await expect(loggedIn(page)).toContainText(player)
+    order.length = 0
+    const hidden = page.waitForResponse('**/desktop/hide')
+    await button(page, '收起到系统托盘').click()
+    await hidden
+    const refreshed = page.waitForResponse('**/v1/rooms/list')
+    await page.getByTitle('刷新房间').click()
+    expect((await refreshed).ok()).toBe(true)
+    await expect(loggedIn(page)).toContainText(player)
+    expect(order).toEqual(['/desktop/hide'])
     order.length = 0
     const closed = page.waitForResponse('**/desktop/close')
     await page.evaluate(() => window.dispatchEvent(new Event('weavora-close')))

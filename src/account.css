@@ -667,6 +667,24 @@ fieldset.account-login {
   padding: 5px 0 0 24px;
   color: var(--muted);
   font-size: 12px;
+  text-wrap: balance;
+}
+@media (max-height: 540px) {
+  /* Keep the server selector visible alongside the shared-PC notice. */
+  .account-login .field {
+    margin: 6px 0;
+    gap: 4px;
+  }
+  .account-login .btn.full {
+    margin-top: 9px;
+  }
+  .account-login .account-host {
+    margin-top: 8px;
+    padding-top: 6px;
+  }
+  .account-login .temp-login {
+    padding-top: 3px;
+  }
 }
 
 .club-pending {

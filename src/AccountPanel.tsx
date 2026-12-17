@@ -24,6 +24,7 @@ import {
 } from './account'
 import { isIpTestCenter, OFFICIAL } from './directory'
 import { languagePreference, locale, setLanguage, t, type Preference } from './i18n'
+import { native } from './platform'
 import { Avatar, CopyButton, Modal, err, type Notice } from './shared'
 
 export function Language({ compact = false }: { compact?: boolean }) {
@@ -373,7 +374,11 @@ export function Login({
           ) : (
             !remember &&
             !needsConsent && (
-              <small className="temp-login">{t('关闭客户端后退出，临时登录最长 24 小时。')}</small>
+              <small className="temp-login">
+                {native
+                  ? t('临时登录最长 24 小时。收起到托盘后仍在线，公共电脑请手动退出登录。')
+                  : t('关闭客户端后退出，临时登录最长 24 小时。')}
+              </small>
             )
           )}
           <button

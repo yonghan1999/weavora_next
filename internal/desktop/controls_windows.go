@@ -12,6 +12,7 @@ import (
 
 const (
 	notifyAdd    = 0
+	notifyModify = 1
 	notifyRemove = 2
 )
 
@@ -30,17 +31,79 @@ type notifyIconData struct {
 	Balloon             uintptr
 }
 
-var notifyIcon = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+var (
+	shellNotifyIcon = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	notifyIcon      = func(op uintptr, data *notifyIconData) bool {
+		result, _, _ := shellNotifyIcon.Call(op, uintptr(unsafe.Pointer(data)))
+		return result != 0
+	}
+)
 
-func (w *window) notify(hwnd, op uintptr) bool {
+func (w *window) trayText(zh, en string) string {
+	switch w.language {
+	case "zh-CN":
+		return zh
+	case "en":
+		return en
+	}
+	return Text(zh, en)
+}
+
+func (w *window) iconData(hwnd uintptr) notifyIconData {
 	data := notifyIconData{
 		Size: uint32(unsafe.Sizeof(notifyIconData{})),
 		HWND: hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: w.icon,
 	}
-	tip, _ := windows.UTF16FromString(title)
+	tip, _ := windows.UTF16FromString(w.trayText("织界 Lite", "Weavora Lite"))
 	copy(data.Tip[:], tip)
-	result, _, _ := notifyIcon.Call(op, uintptr(unsafe.Pointer(&data)))
-	return result != 0
+	return data
+}
+
+func (w *window) notify(hwnd, op uintptr) bool {
+	data := w.iconData(hwnd)
+	return notifyIcon(op, &data)
+}
+
+// Shell_NotifyIcon can lose the icon when Explorer restarts. Verify that
+// it still exists before removing the only taskbar entry for the main HWND.
+func (w *window) ensureIcon(hwnd uintptr) bool {
+	w.hasIcon = w.notify(hwnd, notifyModify) || w.notify(hwnd, notifyAdd)
+	return w.hasIcon
+}
+
+func (w *window) hideToTray(hwnd uintptr) {
+	if !w.ensureIcon(hwnd) {
+		showWindow.Call(hwnd, 6) // SW_MINIMIZE keeps a way back via the taskbar.
+		return
+	}
+	// Hide only the main HWND. Never unload or suspend the WebView, its
+	// separate screen viewer, or the voice and game connections it owns.
+	showWindow.Call(hwnd, 0)
+	if !w.trayHintShown {
+		w.trayHintShown = true
+		data := w.iconData(hwnd)
+		data.Flags = 0x10     // NIF_INFO
+		data.InfoFlags = 0x10 // NIIF_NOSOUND
+		head, _ := windows.UTF16FromString(w.trayText("织界仍在后台运行", "Weavora Lite is still running"))
+		body, _ := windows.UTF16FromString(w.trayText(
+			"语音和屏幕共享会继续。单击托盘图标打开织界，右键可退出。",
+			"Voice and screen sharing stay active. Click the tray icon to open Weavora Lite or right-click to quit."))
+		copy(data.InfoTitle[:], head)
+		copy(data.Info[:], body)
+		notifyIcon(notifyModify, &data)
+	}
+}
+
+// Alt+Space must still offer a deliberate exit on the welcome screen,
+// even when Explorer's notification area isn't available.
+func (w *window) updateSystemMenu(hwnd uintptr) {
+	menu, _, _ := user.NewProc("GetSystemMenu").Call(hwnd, 0)
+	if menu == 0 {
+		return
+	}
+	label := utf(w.trayText("退出织界", "Quit Weavora Lite"))
+	user.NewProc("DeleteMenu").Call(menu, systemQuit, 0)
+	user.NewProc("AppendMenuW").Call(menu, 0, systemQuit, uintptr(unsafe.Pointer(label)))
 }
 
 func (w *window) trayMenu(hwnd, event uintptr) {
@@ -52,21 +115,21 @@ func (w *window) trayMenu(hwnd, event uintptr) {
 		}
 		defer user.NewProc("DestroyMenu").Call(menu)
 		add := user.NewProc("AppendMenuW")
-		add.Call(menu, 0, 1, uintptr(unsafe.Pointer(utf(Text("显示织界", "Show Weavora Lite")))))
-		add.Call(menu, 0, 2, uintptr(unsafe.Pointer(utf(Text("退出织界", "Quit Weavora Lite")))))
+		add.Call(menu, 0, 1, uintptr(unsafe.Pointer(utf(w.trayText("打开织界", "Open Weavora Lite")))))
+		add.Call(menu, 0, 2, uintptr(unsafe.Pointer(utf(w.trayText("退出织界", "Quit Weavora Lite")))))
 		var p point
 		user.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
 		foreground.Call(hwnd)
 		choice, _, _ := user.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(p.X), uintptr(p.Y), 0, hwnd, 0)
 		postMessage.Call(hwnd, 0, 0, 0)
 		if choice == 2 {
-			postMessage.Call(hwnd, wmClose, 0, 0)
+			postMessage.Call(hwnd, wmRequestQuit, 0, 0)
 		}
 		if choice != 1 {
 			return
 		}
 		fallthrough
-	case 0x202: // WM_LBUTTONUP
+	case 0x202, 0x405: // WM_LBUTTONUP, NIN_BALLOONUSERCLICK
 		w.show(hwnd)
 	}
 }
@@ -111,7 +174,13 @@ func setStartup(enable bool) error {
 func (w *window) configure(hwnd uintptr, opts options) error {
 	var failed []error
 	w.tray = opts.Tray
-	if w.tray && !w.hasIcon {
+	w.closeToTray = opts.CloseToTray
+	if w.language != opts.Language {
+		w.language = opts.Language
+		w.updateSystemMenu(hwnd)
+		w.ensureIcon(hwnd)
+	}
+	if (w.tray || w.closeToTray) && !w.hasIcon {
 		failed = append(failed, errors.New(Text("系统托盘不可用", "The system tray is unavailable.")))
 	}
 	if opts.Startup != nil && setStartup(*opts.Startup) != nil {

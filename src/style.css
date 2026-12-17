@@ -785,8 +785,18 @@ dialog.wide {
   font-size: 13px;
 }
 .prefs nav {
+  display: flex;
+  flex-direction: column;
   border-right: 1px solid var(--line);
   padding-right: 13px;
+}
+.prefs nav .quit {
+  margin-top: auto;
+  text-align: left;
+}
+.prefs nav .quit:lang(en) {
+  gap: 6px;
+  font-size: 12px;
 }
 nav button {
   width: 100%;

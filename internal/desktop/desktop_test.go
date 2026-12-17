@@ -35,6 +35,13 @@ func TestDesktopRequestValidation(t *testing.T) {
 		status       int
 	}{
 		{"settings", `{"startup":true,"tray":true,"ptt":"KeyV","hotkeys":true}`, 503},
+		{"settings", `{"tray":false,"closeToTray":true,"language":"zh-CN"}`, 503},
+		{"settings", `{"closeToTray":false,"language":"en"}`, 503},
+		{"settings", `{"closeToTray":"no"}`, 400},
+		{"settings", `{"language":"untrusted"}`, 400},
+		{"hide", "{}", 503},
+		{"quit", "{}", 503},
+		{"close", "{}", 503},
 		{"settings", `{"ptt":"Delete"}`, 400},
 		{"settings", `{"ptt":"KeyM","exe":"anything"}`, 400},
 		{"settings", `{"ptt":"F1"}{}`, 400},

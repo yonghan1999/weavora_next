@@ -152,10 +152,10 @@ func run() error {
 	if err != nil {
 		// An unrelated process may own this port. Only forward via the
 		// private, verified Windows channel, never to the HTTP listener.
+		if desktop.ForwardLaunch(invite) {
+			return nil
+		}
 		if invite != "" {
-			if desktop.ForwardInvite(invite) {
-				return nil
-			}
 			return errors.New(desktop.Text("无法将邀请交给已打开的织界。请在客户端中粘贴邀请链接。", "Could not pass the invitation to Weavora Lite. Paste the invitation link into the open client."))
 		}
 		return errors.New(desktop.Text("无法启动织界，请检查是否已在运行，或本机端口 38261 是否被占用。", "Weavora Lite could not start. Check whether it is already running or another app is using local port 38261."))

@@ -291,7 +291,17 @@ test('the in-app guide opens offline, keeps the form intact and follows the curr
   const input = page.getByPlaceholder('输入你的昵称')
   await input.fill('青鸟')
   const network: string[] = []
-  page.on('request', (req) => network.push(new URL(req.url()).pathname))
+  const localSettings = new URL('/desktop/settings', page.url()).href
+  page.on('request', (req) => {
+    // Changing the interface language also updates the local tray menu.
+    if (
+      req.url() === localSettings &&
+      req.method() === 'POST' &&
+      ['zh-CN', 'en'].includes(req.postDataJSON().language)
+    )
+      return
+    network.push(new URL(req.url()).pathname)
+  })
   await page.context().setOffline(true)
   for (const [lang, label] of [
     ['zh-CN', '组队指南'],

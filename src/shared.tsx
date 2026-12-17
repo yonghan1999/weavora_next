@@ -23,6 +23,7 @@ export const defaults = {
   history: false,
   alerts: true,
   tray: false,
+  closeToTray: true,
   startup: false,
   hotkey: 'KeyV',
   theme: 'iris',
@@ -138,12 +139,13 @@ export function CopyButton({ text, notice, label }: { text: string; notice: Noti
 export function Title({
   notice,
   children,
-  quit,
+  closeToTray,
 }: {
   notice: Notice
   children?: ReactNode
-  quit: () => void
+  closeToTray: boolean
 }) {
+  const closeLabel = closeToTray ? t('收起到系统托盘') : t('退出织界')
   function run(action: string, data?: object) {
     if (native) post('desktop/' + action, data).catch((e) => notice(err(e)))
   }
@@ -172,7 +174,12 @@ export function Title({
             <button title={t('最大化或还原')} onClick={() => run('maximize')}>
               <Square size={14} />
             </button>
-            <button title={t('关闭')} className="close" onClick={quit}>
+            <button
+              title={closeLabel}
+              aria-label={closeLabel}
+              className="close"
+              onClick={() => run(closeToTray ? 'hide' : 'quit')}
+            >
               <X />
             </button>
           </>

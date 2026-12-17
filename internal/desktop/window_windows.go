@@ -21,6 +21,8 @@ const (
 	wmGetMinMaxInfo = 0x0024
 	wmNCCalcSize    = 0x0083
 	wmNCLButtonDown = 0x00a1
+	wmSysCommand    = 0x0112
+	systemQuit      = 0x7010 // below 0xf000, with low 4 bits reserved by Windows
 	wmTimer         = 0x0113
 	wmHotkey        = 0x0312
 	wmDPIChanged    = 0x02e0
@@ -29,6 +31,8 @@ const (
 	wmFailed        = 0x8003
 	wmInvite        = 0x8004
 	wmFinishClose   = 0x8005
+	wmRestoreWindow = 0x8007
+	wmRequestQuit   = 0x8008
 	closeTimer      = 2 // timer 1 polls the push-to-talk key
 	// Room handoff may wait 3s, followed by up to 1.2s for temporary sign-out.
 	// Allow the renderer time to deliver its acknowledgement even on a slow link.
@@ -79,14 +83,16 @@ type task struct {
 type window struct {
 	// The HTTP server may run on other threads. Only expose the handle
 	// after the WebView and the command queue are both ready.
-	handle               atomic.Uintptr
-	pending              chan task
-	browser              browser
-	icon, trayRestart    uintptr
-	ready, tray, hasIcon bool
-	closing              bool
-	ptt                  uintptr
-	speaking, shortcuts  bool
+	handle                     atomic.Uintptr
+	pending                    chan task
+	browser                    browser
+	icon, trayRestart          uintptr
+	ready, tray, hasIcon       bool
+	closeToTray, trayHintShown bool
+	language                   string
+	closing                    bool
+	ptt                        uintptr
+	speaking, shortcuts        bool
 }
 
 func utf(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
@@ -121,10 +127,13 @@ func (w *window) Run(address string) error {
 		destroyWindow.Call(hwnd)
 		return fmt.Errorf(Text("初始化桌面窗口失败，请更新 WebView2 运行时。%w", "Could not initialize the desktop window. Update the WebView2 Runtime. %w"), err)
 	}
+	// Alt+F4 can arrive before the page has loaded its saved preferences.
+	w.closeToTray = true
 	w.ready = true
 	w.handle.Store(hwnd)
 	w.trayRestart, _, _ = user.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(utf("TaskbarCreated"))))
 	w.hasIcon = w.notify(hwnd, notifyAdd)
+	w.updateSystemMenu(hwnd)
 	w.browser.Navigate(address)
 	showWindow.Call(hwnd, 5)
 	foreground.Call(hwnd)
@@ -230,20 +239,26 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), 0x14)
 		w.browser.full.displayChanged(hwnd)
 		return 0
+	case wmSysCommand:
+		if wp&0xfff0 == systemQuit {
+			w.requestQuit(hwnd)
+			return 0
+		}
 	case wmClose:
-		// Alt+F4 and the tray both land here. Keep the message loop alive so
-		// the page can hand off the room and acknowledge via /desktop/close.
-		if w.ready && !w.closing {
-			w.closing = true
-			if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, closeTimer, uintptr(closeDeadline.Milliseconds()), 0); ok == 0 {
-				destroyWindow.Call(hwnd)
-				return 0
-			}
-			w.browser.Eval("window.dispatchEvent(new Event('weavora-close'))")
+		if !w.ready || w.closing {
+			return 0
+		}
+		if w.closeToTray {
+			w.hideToTray(hwnd)
+		} else {
+			w.requestQuit(hwnd)
 		}
 		return 0
+	case wmRequestQuit:
+		w.requestQuit(hwnd)
+		return 0
 	case wmFinishClose:
-		if w.ready {
+		if w.ready && w.closing {
 			destroyWindow.Call(hwnd)
 		}
 		return 0
@@ -271,7 +286,7 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		case wmSize:
 			if wp == 1 { // SIZE_MINIMIZED
-				if w.tray && w.hasIcon {
+				if !w.closing && w.tray && w.ensureIcon(hwnd) {
 					showWindow.Call(hwnd, 0)
 				}
 			} else {
@@ -284,10 +299,18 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			w.browser.focus()
 			return 0
 		case wmTray:
-			w.trayMenu(hwnd, lp)
+			if !w.closing {
+				w.trayMenu(hwnd, lp)
+			}
 			return 0
-		case wmInvite:
+		case wmRestoreWindow, wmInvite:
+			if w.closing {
+				return 0
+			}
 			w.show(hwnd)
+			if msg == wmRestoreWindow {
+				return 0
+			}
 			// No untrusted data is ever inserted in a script. The page reads
 			// the pending invitation via the authenticated desktop bridge.
 			w.browser.Eval("window.dispatchEvent(new Event('weavora-invite'))")
@@ -313,16 +336,32 @@ func (w *window) wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			destroyWindow.Call(hwnd)
 			return 0
 		case w.trayRestart:
-			if msg != 0 {
-				w.hasIcon = w.notify(hwnd, notifyAdd)
-				if !w.hasIcon {
-					showWindow.Call(hwnd, 9)
+			if msg != 0 && !w.closing {
+				// Explorer may have been restarted or only changed its DPI.
+				if !w.ensureIcon(hwnd) {
+					if visible, _, _ := user.NewProc("IsWindowVisible").Call(hwnd); visible == 0 {
+						showWindow.Call(hwnd, 9)
+					}
 				}
 			}
 		}
 	}
 	r, _, _ := defWindowProc.Call(hwnd, msg, wp, lp)
 	return r
+}
+
+// Only an explicit exit (or an opted-out WM_CLOSE) can start the handoff.
+// Keep the message pump alive until the page acknowledges via /desktop/close.
+func (w *window) requestQuit(hwnd uintptr) {
+	if !w.ready || w.closing {
+		return
+	}
+	w.closing = true
+	if ok, _, _ := user.NewProc("SetTimer").Call(hwnd, closeTimer, uintptr(closeDeadline.Milliseconds()), 0); ok == 0 {
+		destroyWindow.Call(hwnd)
+		return
+	}
+	w.browser.Eval("window.dispatchEvent(new Event('weavora-close'))")
 }
 
 func (w *window) execute(cmd command) error {
@@ -355,11 +394,16 @@ func (w *window) act(hwnd uintptr, cmd command) error {
 		} else {
 			showWindow.Call(hwnd, 9)
 		}
+	case "hide":
+		if !w.closing {
+			w.hideToTray(hwnd)
+		}
+	case "quit":
+		w.requestQuit(hwnd)
 	case "close":
-		// The title bar and the native close acknowledgement have already
-		// completed the room exit. Do not ask the page to leave a second time.
-		w.closing = true
-		postMessage.Call(hwnd, wmFinishClose, 0, 0)
+		if w.closing {
+			postMessage.Call(hwnd, wmFinishClose, 0, 0)
+		}
 	case "drag", "resize":
 		// A click may already have been released while the HTTP request
 		// was in flight. Only enter the modal drag loop while held.

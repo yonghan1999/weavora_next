@@ -4,15 +4,19 @@ import { expect, test, type Page } from '@playwright/test'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
-async function lobby(page: Page, name: string) {
+async function lobby(page: Page, name: string, url = '/') {
   await page.addInitScript((name) => {
     localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
   }, name)
-  await page.goto('/')
+  await page.goto(url)
 }
 
 async function join(host: Page, guest: Page) {
   await Promise.all([lobby(host, '晴朗'), lobby(guest, '雨滴')])
+  await connect(host, guest)
+}
+
+async function connect(host: Page, guest: Page) {
   await button(host, '创建房间').click()
   await button(host, '创建并进入').click()
   await button(host, '邀请队友').click()
@@ -79,6 +83,68 @@ test('a teammate can chat, accept and explicitly save an intact file, then refus
     await expect(button(guest, '查看文件传输')).toContainText('对方已拒绝')
     await expect(button(host, '保存文件')).toHaveCount(0)
     expect(downloads).toEqual([filename])
+  } finally {
+    await guest.close()
+  }
+})
+
+test('hiding the host to the tray keeps the same voice stream, screen share and room open', async ({
+  browser,
+  page: host,
+}) => {
+  const guest = await browser.newPage()
+  try {
+    const actions: string[] = []
+    await host.route('**/desktop/**', (r) => {
+      const path = new URL(r.request().url()).pathname
+      if (path !== '/desktop/settings' && path !== '/desktop/invite') actions.push(path)
+      return r.fulfill({ status: 204 })
+    })
+    await host.route('**/lan/**', (r) =>
+      r.fulfill({ json: { local: '', addresses: [], rooms: [], warning: '' } }),
+    )
+    await Promise.all([lobby(host, '晴朗', '/#native=' + 'a'.repeat(64)), lobby(guest, '雨滴')])
+    // Observe the original microphone receiver, not a replacement call.
+    const voice = await guest.evaluateHandle(() => {
+      let mic: RTCRtpReceiver | undefined
+      window.RTCPeerConnection = class extends RTCPeerConnection {
+        constructor(options?: RTCConfiguration) {
+          super(options)
+          this.addEventListener('track', ({ track, receiver }) => {
+            if (track.kind === 'audio') mic ??= receiver
+          })
+        }
+      }
+      return async () => {
+        if (mic?.track.readyState !== 'live') return 0
+        const stats = await mic.getStats()
+        return [...stats.values()].find((s) => s.type === 'inbound-rtp')?.packetsReceived ?? 0
+      }
+    })
+    const packets = () => voice.evaluate((count) => count())
+    await connect(host, guest)
+    await button(host, '打开麦克风').click()
+    await expect.poll(packets).toBeGreaterThan(0)
+    await button(host, '共享屏幕').click()
+    await button(host, '选择共享内容').click()
+    await button(guest, '观看屏幕').click()
+    const frames = () => guest.locator('video').evaluate((el: HTMLVideoElement) => el.currentTime)
+    await expect.poll(frames).toBeGreaterThan(0)
+    await button(host, '收起到系统托盘').click()
+    await expect.poll(() => actions).toEqual(['/desktop/hide'])
+    const audio = await packets()
+    const video = await frames()
+    await expect.poll(packets).toBeGreaterThan(audio + 5)
+    await expect.poll(frames).toBeGreaterThan(video)
+    await expect(button(host, '关闭麦克风')).toBeVisible()
+    await expect(button(host, '停止共享')).toBeVisible()
+    await expect(guest.locator('.person').filter({ hasText: '晴朗' }).getByLabel('房主')).toBeVisible()
+    await button(guest, '退出观看').click()
+    const chat = guest.getByPlaceholder('发消息给队友…')
+    await chat.fill('还在吗？')
+    await chat.press('Enter')
+    await expect(host.getByText('还在吗？')).toBeVisible()
+    expect(actions).toEqual(['/desktop/hide'])
   } finally {
     await guest.close()
   }

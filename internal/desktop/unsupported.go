@@ -18,6 +18,6 @@ func (*window) Run(string) error      { return errUnsupported }
 
 func (*window) notifyInvite()        {}
 func (*Shell) listenInvites() func() { return func() {} }
-func ForwardInvite(string) bool      { return false }
+func ForwardLaunch(string) bool      { return false }
 
 func Alert(msg string) { log.Print(msg) }

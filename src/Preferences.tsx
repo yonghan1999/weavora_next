@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AudioLines, Globe, Headphones, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
+import { AudioLines, Globe, Headphones, Power, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
 import { Language } from './AccountPanel'
 import { type AccountClient } from './account'
 import { locale, t } from './i18n'
@@ -9,7 +9,7 @@ import { voiceProfiles, voiceQuality } from './voiceQuality'
 import { deviceId } from './rtc'
 import { validateServers } from './stun'
 import { NetworkSettings } from './NetworkSettings'
-import { native } from './platform'
+import { native, post } from './platform'
 import { version } from '../package.json'
 import {
   type Settings,
@@ -162,6 +162,12 @@ export function Preferences({
               </button>
             )
           })}
+          {native && (
+            <button className="quit off" onClick={() => post('desktop/quit').catch((e) => notice(err(e)))}>
+              <Power />
+              {t('退出织界')}
+            </button>
+          )}
         </nav>
         <section key={tab}>
           {tab === 0 && (
@@ -343,7 +349,22 @@ export function Preferences({
                 disabled={!native}
                 onChange={(tray) => patch({ tray })}
               />
-              {!native && <small>{t('系统选项在 Windows 客户端中可用')}</small>}
+              {native ? (
+                <>
+                  <Toggle
+                    label={t('关闭主窗口时收起到托盘')}
+                    value={p.closeToTray}
+                    onChange={(closeToTray) => patch({ closeToTray })}
+                  />
+                  <p className="audio-hint">
+                    {p.closeToTray
+                      ? t('收起后仍在房间内，麦克风状态不变，屏幕共享会继续。')
+                      : t('关闭主窗口会离开房间并退出织界。')}
+                  </p>
+                </>
+              ) : (
+                <small>{t('系统选项在 Windows 客户端中可用')}</small>
+              )}
               <label className="field">
                 {t('外观')}
                 <select value={p.theme} onChange={(e) => patch({ theme: e.target.value })}>
