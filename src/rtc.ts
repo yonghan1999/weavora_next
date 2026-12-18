@@ -249,6 +249,7 @@ export class Room implements RoomEngine {
   private authenticating = new WeakSet<Link>()
   private tracks = new Map<string, MediaStreamTrack>()
   private upgrades = new Map<string, Link>()
+  private retiring = new WeakMap<Link, Link>()
   private probes = new ProbeBudget()
   private networkTimer?: number
   private helperUpgrades = new Map<
@@ -1520,6 +1521,21 @@ export class Room implements RoomEngine {
         )
       return
     }
+    if (type === 'pathMoved') {
+      const prior = this.retiring.get(link)
+      if (
+        prior &&
+        this.links.get(from) === link &&
+        this.keys.get(from) === link.key &&
+        packet.call === link.call &&
+        packet.prior === prior.call
+      ) {
+        // The first notice may arrive before our peer binds the new link.
+        if (!packet.ack) link.send({ type, call: link.call, prior: prior.call, ack: true })
+        this.releaseRetired(link)
+      }
+      return
+    }
     if (link.turn && type === 'directProbe' && typeof text === 'string' && text.length <= 60000) {
       void this.receiveProbe(link, text).catch(() => {})
       return
@@ -2481,12 +2497,21 @@ export class Room implements RoomEngine {
     const previous = this.sharingLinks.delete(prior) ? prior.screen : undefined
     this.files.detach(id)
     this.links.delete(id)
-    prior.active = false
-    prior.onClose = prior.onState = prior.onMessage = undefined
+    // Draining game traffic does not mean the peer has moved its screen
+    // and files yet. Stop sending here, but keep the old channels open
+    // until the peer confirms the move on this exact direct connection.
+    this.retiring.set(link, prior)
+    prior.retire(() => this.releaseRetired(link))
     this.enable(link, previous)
-    this.discard(prior)
+    link.send({ type: 'pathMoved', call: link.call, prior: prior.call })
     if (id === this.state.host) this.syncWithHost(link)
     else if (this.hosting) this.syncRoster()
+  }
+  private releaseRetired(link: Link) {
+    const prior = this.retiring.get(link)
+    if (!prior) return
+    this.retiring.delete(link)
+    this.discard(prior)
   }
   private meshProgress(link?: Link) {
     // iceConnected is historical and also records the independent IPv6
@@ -3443,6 +3468,7 @@ export class Room implements RoomEngine {
   }
   private discard(link: Link) {
     if (link.closed) return
+    this.releaseRetired(link)
     this.clearHelperUpgrade(link)
     this.trace.record('path.release', link)
     if (link.turn) this.trace.record('turn.release', link)

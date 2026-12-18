@@ -4,7 +4,7 @@ import { testTurnUrl, turnTransport } from './turnConfig'
 import { chromium, expect } from '@playwright/test'
 import { test } from './signald'
 import { test as centerTest } from './clubServer'
-import { datagram, gateway, peer, route, socket, type NAT } from './wanFixture'
+import { datagram, gateway, isIceCheck, peer, route, socket, type NAT } from './wanFixture'
 
 // Model a carrier that uses different public ports for STUN and the home
 // peer. The mobile firewall only accepts return traffic from a destination
@@ -34,12 +34,7 @@ async function cellularRoute(home: NAT, mobile: NAT, strict: boolean, jitter = f
       return
     }
     const id = source.address().port
-    if (
-      !missed.has(id) &&
-      data.length >= 20 &&
-      data.readUInt16BE(0) === 1 &&
-      data.readUInt32BE(4) === 0x2112a442
-    ) {
+    if (!missed.has(id) && isIceCheck(data)) {
       missed.add(id)
       return
     }
@@ -63,6 +58,7 @@ async function cellularRoute(home: NAT, mobile: NAT, strict: boolean, jitter = f
       const port = source.address().port
       sent(port, target.external.address().port)
       if (!target.internal || (strict && !contacted.get(target.external.address().port)?.has(port))) {
+        if (isIceCheck(data)) mobile.mappings[index].opened = true
         discarded++
         return
       }
@@ -78,6 +74,7 @@ async function cellularRoute(home: NAT, mobile: NAT, strict: boolean, jitter = f
         const port = source.external.address().port
         sent(port, endpoint.address().port)
         if (!target.internal || !contacted.get(endpoint.address().port)?.has(port)) {
+          if (isIceCheck(data)) source.opened = true
           discarded++
           return
         }
@@ -110,6 +107,17 @@ async function cellularRoute(home: NAT, mobile: NAT, strict: boolean, jitter = f
 }
 
 type Player = Awaited<ReturnType<typeof peer>>
+
+// Retransmissions on one mapping cannot stand in for the second attempt.
+function expectDirectChecks(a: NAT, b: NAT) {
+  for (const nat of [a, b]) expect(nat.mappings.slice(0, 2).map((m) => m.opened)).toEqual([true, true])
+}
+
+async function expectRelayRequests(host: Player, guest: Player) {
+  // The guest needs credentials to offer round three; the host must first verify that offer.
+  expect(await guest.evaluate((p) => p.relayRequestRounds)).toEqual([[1, 2]])
+  expect(await host.evaluate((p) => p.relayRequestRounds)).toEqual([[1, 2, 3]])
+}
 
 // The data channel can open while getStats still reports the selected
 // candidate pair as in-progress. Wait for one complete, successful sample.
@@ -481,7 +489,6 @@ for (const mode of ['home', 'mobile', 'silent recovery'] as const) {
       const [a, b] = homeHosts ? [home, mobile] : [mobile, home]
       try {
         const other = await second.newPage({ baseURL })
-        if (!silent) await other.clock.install()
         const host = await peer(page, 'Host', a, b, undefined, undefined, signald.url, undefined, server('a'))
         const guest = await peer(
           other,
@@ -499,23 +506,18 @@ for (const mode of ['home', 'mobile', 'silent recovery'] as const) {
         await expect.poll(() => host.evaluate(({ room }) => !!room.state.code)).toBe(true)
         const code = await host.evaluate(({ room }) => room.state.code)
         await guest.evaluate((p, code) => p.joinLink(code, 'room'), code)
-        let rejected = 0
-        for (const round of [1, 2]) {
-          for (const p of players) {
-            await expect.poll(() => p.evaluate((p) => p.rounds.length), { timeout: 20000 }).toBe(round)
-            expect(await p.evaluate((p) => p.relayRequests())).toBe(0)
-          }
-          await expect.poll(() => carrier.discarded).toBeGreaterThan(rejected)
-          rejected = carrier.discarded
-          if (!silent) await other.clock.fastForward(round === 1 ? 4600 : 12100)
-        }
         await expect
           .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: silent ? 30000 : 20000 })
           .toBe('connected')
+        expectDirectChecks(a, b)
         expect(carrier.delivered).toBe(0)
+        await expectRelayRequests(host, guest)
         for (const p of players) {
-          expect(await p.evaluate((p) => p.rounds.map((r) => r.round))).toEqual([1, 2, 3])
-          expect(await p.evaluate((p) => p.relayRequests())).toBe(1)
+          expect(await p.evaluate((p) => p.rounds.map((r) => [r.round, r.turn]))).toEqual([
+            [1, false],
+            [2, false],
+            [3, true],
+          ])
           await expectTurnPair(p)
           await p.evaluate(({ room }) => room.flags({ game: true, muted: false }))
         }
@@ -685,7 +687,6 @@ for (const scenario of [
       route(b, a)
       try {
         const other = await second.newPage({ baseURL })
-        await other.clock.install()
         const fault = empty ? 'empty direct rounds' : undefined
         const host = await peer(
           page,
@@ -707,45 +708,30 @@ for (const scenario of [
             (p, code) => p.joinLink(code, 'room'),
             await host.evaluate(({ room }) => room.state.code),
           )
-        if (!direct) {
-          for (const round of [1, 2]) {
-            for (const p of players) {
-              await expect.poll(() => p.evaluate((p) => p.rounds.length)).toBe(round)
-              expect(await p.evaluate((p) => p.relayRequests())).toBe(0)
-            }
-            if (empty) {
-              for (const p of players) {
-                expect(await p.evaluate((p) => p.rounds.at(-1)?.candidates)).toBe(0)
-                expect(await p.evaluate((p) => p.supplements())).toBe(0)
-              }
-            } else {
-              await expect.poll(() => a.mappings[round - 1].opened && b.mappings[round - 1].opened).toBe(true)
-              await other.clock.fastForward(round === 1 ? 4600 : 12100)
-            }
-          }
-        }
+        // Without guest TURN, the second direct check has a real five-second grace period.
+        await expect
+          .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: hostFails ? 11000 : 15000 })
+          .toBe(hostFails ? 'closed' : 'connected')
+        if (!direct && !empty) expectDirectChecks(a, b)
+        if (relay) await expectRelayRequests(host, guest)
         if (hostFails) {
-          await expect.poll(() => host.evaluate((p) => p.relayRequests())).toBe(1)
           // The host rejects the third offer. Its retry can leave an older
           // direct attempt alive briefly. Keep the relay result in diagnostics.
-          await expect
-            .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 11000 })
-            .toBe('closed')
           expect(await guest.evaluate((p) => p.room.state.issue?.title)).toContain('直连和服务器中转')
           for (const p of players) {
-            expect(await p.evaluate((p) => p.relayRequests())).toBe(1)
             await expect.poll(() => p.evaluate((p) => p.openTransports())).toBe(0)
           }
           return
         }
-        await expect
-          .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 15000 })
-          .toBe('connected')
         const roster = () => guest.evaluate(({ room }) => room.state.members.map((m) => [m.id, m.ip]))
         const initial = await roster()
         expect(initial).toHaveLength(2)
         for (const p of players) {
           expect(await p.evaluate((p) => p.supportsTurn())).toBe(supported)
+          if (empty) {
+            expect(await p.evaluate((p) => p.rounds.slice(0, 2).map((r) => r.candidates))).toEqual([0, 0])
+            expect(await p.evaluate((p) => p.supplements())).toBe(0)
+          }
           expect(await p.evaluate((p) => p.rounds.map((r) => [r.round, r.turn]))).toEqual(
             direct
               ? [[1, false]]

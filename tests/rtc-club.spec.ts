@@ -747,10 +747,32 @@ test('a live screen with muted system sound migrates off TURN only for the same 
     })
   await expect.poll(visible, { timeout: 10000 }).toEqual([false, true, true, true, true, sender])
   expect(await limits()).toEqual([600000, 15, 1.5])
-  for (const session of [a, b])
-    await session.evaluate(({ events }) => {
-      events.block = 'none'
-    })
+  const moves = await Promise.all(
+    [a, b].map((session) =>
+      session.evaluateHandle(({ room, events }, viewer) => {
+        const [prior] = room['links'].values()
+        let holdUntil = 0
+        let boundAt = 0
+        // Delay only the viewer's first eligible drain, beyond a 500 ms grace period.
+        if (viewer) {
+          const blocked = room['upgradeBlocked'].bind(room)
+          room['upgradeBlocked'] = (id) => {
+            const busy = blocked(id)
+            if (busy || id !== prior.peer || !room['switches'].get(id)?.draining) return busy
+            holdUntil ||= Date.now() + 650
+            return Date.now() < holdUntil
+          }
+        }
+        const enable = room['enable'].bind(room)
+        room['enable'] = (...args) => {
+          enable(...args)
+          if (args[0].active && !args[0].turn) boundAt ||= Date.now()
+        }
+        events.block = 'none'
+        return () => ({ holdUntil, boundAt, closed: prior.pc.connectionState === 'closed' })
+      }, session === b),
+    ),
+  )
   for (const session of [a, b]) await session.evaluate(() => window.dispatchEvent(new Event('online')))
   for (const session of [a, b]) {
     await expect
@@ -761,6 +783,12 @@ test('a live screen with muted system sound migrates off TURN only for the same 
       )
       .toBe(true)
   }
+  const readMoves = () => Promise.all(moves.map((move) => move.evaluate((read) => read())))
+  const [publisher, viewer] = await readMoves()
+  expect(publisher.boundAt).toBeGreaterThan(0)
+  expect(publisher.boundAt).toBeLessThan(viewer.holdUntil)
+  expect(viewer.boundAt).toBeGreaterThanOrEqual(viewer.holdUntil)
+  await expect.poll(async () => (await readMoves()).every((m) => m.closed)).toBe(true)
   await expect.poll(visible, { timeout: 10000 }).toEqual([true, true, true, true, true, sender])
   expect(await limits()).toEqual([3000000, 30, 1])
   expect(await source.evaluate((stats) => stats())).toEqual([1, true, 'live', true])

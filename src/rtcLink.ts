@@ -581,6 +581,13 @@ export class Link {
       return false
     }
   }
+  retire(release: () => void) {
+    this.active = false
+    this.onState = this.onMessage = this.onGame = undefined
+    this.onClose = release
+    this.timeout(2500, release)
+    void this.audio.sender.replaceTrack(null).catch(release)
+  }
   close() {
     clearTimeout(this.timer)
     this.updates?.stop()

@@ -61,7 +61,9 @@ test('a brief guest-to-guest outage keeps the direct socket and a sustained one 
       })
       .toBe(true)
     await original.evaluate((s) => s.disconnect())
-    await second.clock.fastForward(5000)
+    // Let the 600 ms network refresh run before the 3.5 s disconnect grace.
+    // A single fastForward would coalesce both timers at the wake-up time.
+    await second.clock.runFor(5000)
     expect(await status()).toMatchObject({ closed: true, same: false, missed: true, turn: 0 })
     for (const peer of [c, b, a]) await peer.evaluate((s) => s.close())
   } finally {

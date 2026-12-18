@@ -106,6 +106,10 @@ export function datagram(from: string, to: string) {
   return Array.from(packet)
 }
 
+export function isIceCheck(bytes: Buffer) {
+  return bytes.length >= 20 && bytes.readUInt16BE(0) === 1 && bytes.readUInt32BE(4) === 0x2112a442
+}
+
 // The sender targets the other side's external port. Unless explicitly
 // allowing inbound traffic, require a check from both ends before delivery.
 // Rewrite the source port on delivery without inspecting application data.
@@ -118,11 +122,7 @@ export function route(from: NAT, to: NAT, dropAll = false) {
       if (!from.endpoint.alias && !from.mappings[0].internal) from.mappings[0].internal = sender.port
       const source = from.mappings.find((m) => m.internal === sender.port)
       if (!source) return
-      if (
-        !source.opened &&
-        (bytes.length < 20 || bytes.readUInt16BE(0) !== 1 || bytes.readUInt32BE(4) !== 0x2112a442)
-      )
-        return
+      if (!source.opened && !isIceCheck(bytes)) return
       if (!from.firstCheck) from.firstCheck = performance.now()
       source.opened = true
       if (
@@ -178,7 +178,6 @@ export async function peer(
       const nativeURL = desktop ? desktop.url.replace('::1', desktop.alias) : undefined
       let localChecks = 0
       let delayed: (() => void) | undefined
-      let relayRequests = 0
       let releaseCredentials: (() => void) | undefined
       let rejected = 0
       const other = [remote, ...teammates, ...(remote6 ? [remote6] : [])].filter((e) => e.alias)
@@ -429,6 +428,10 @@ export async function peer(
         key: string
         ice: string
       }> = []
+      // A single poll can span several rounds. Snapshot the verified incoming
+      // descriptions at the actual credential request, before any reply.
+      const relayRequestRounds: number[][] = []
+      const recordRelayRequest = () => relayRequestRounds.push(rounds.map((r) => r.round))
       let sessions = 0
       let disconnect: (() => void) | undefined
       let noAnswers = false
@@ -443,7 +446,7 @@ export async function peer(
             disconnect = () => this.close()
           }
           send(data: string) {
-            if (service && JSON.parse(data).type === 'turn') relayRequests++
+            if (service && JSON.parse(data).type === 'turn') recordRelayRequest()
             super.send(data)
           }
           set onmessage(receive: ((event: MessageEvent) => void) | null) {
@@ -523,7 +526,7 @@ export async function peer(
           turn:
             fault === 'late during credentials'
               ? async () => {
-                  relayRequests++
+                  recordRelayRequest()
                   await new Promise<void>((resolve) => {
                     releaseCredentials = resolve
                   })
@@ -531,14 +534,14 @@ export async function peer(
                 }
               : relay
                 ? async () => {
-                    relayRequests++
+                    recordRelayRequest()
                     return [relay]
                   }
                 : (!service && fault === 'unavailable relay') ||
                     fault === 'slow handshake' ||
                     fault === 'network restored'
                   ? async () => {
-                      relayRequests++
+                      recordRelayRequest()
                       return [{ urls: 'turn:127.0.0.1:3478', username: 'fixture', credential: 'fixture' }]
                     }
                   : undefined,
@@ -575,7 +578,8 @@ export async function peer(
         rejected: () => rejected,
         delayed: () => delayed?.(),
         supportsTurn: () => supportsTurn,
-        relayRequests: () => relayRequests,
+        relayRequestRounds,
+        relayRequests: () => relayRequestRounds.length,
         releaseCredentials: () => releaseCredentials?.(),
         directHandshake: () => [...room['pending']].some((path) => path.directHandshake),
         sessions: () => sessions,
