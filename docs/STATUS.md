@@ -2,6 +2,7 @@
 
 ## 本次交接 · 2026-12-18
 
+- **直连恢复（基线 `697ce38`）**。[Actions #35](https://github.com/yonghan1999/weavora_next/actions/runs/50264464025) 在下载切回直连时超时。网络变化时只替换已发出、无可用候选且未收到有效应答的探测，保留 TURN 和探测限速。新增仅对端恢复的真实 coturn 回归，已加入 26 项 CI 清单。本机回环中旧版在释放探测的断言失败，修复后 `npm run test:turn -- tests/rtc-club.spec.ts -g "stranded direct|approved download" --repeat-each=2 --workers=1` 四次通过。待 CI 全量验证和公网双机复核。
 - **CI 修复（基线 `4ac0da7`）**：Actions [第 15 步](https://github.com/yonghan1999/weavora_next/actions/runs/50255353587/job/155000415018) 失败，未取得逐项日志。本地复现并修正热点轮次采样和 TURN 切回直连时的共享中断；另修正断网测试快进合并定时器。改用请求当时的签名轮次核对中转，双方在新连接确认迁移后再回收旧通道，旧连接立即停发，最多保留 2.5 秒。
 - **验证**：Windows 隔离 Rust 适配版和 Pion UDP TURN 对照 23/25 → 25/25，`node scripts/check-turn-cases.mjs` 对账通过，无重试或跳过；含观看端延迟 650 ms、旧连接回收和静音续看。断网用例修后连续 6 次通过，类型、语言及构建通过。仍需 GitHub Linux 原版 Rust + coturn 验证分配续期和完整流水线；本机替代环境不是该验收。
 

@@ -20,6 +20,7 @@
   "rtc-club.spec.ts:an isolated guest mesh falls back to the server when no teammate can assist",
   "rtc-club.spec.ts:a working TURN allocation survives credential expiry and reconnects using a fresh grant",
   "rtc-club.spec.ts:a live screen with muted system sound migrates off TURN only for the same approved viewer",
+  "rtc-club.spec.ts:a peer network change replaces a stranded direct offer without dropping TURN",
   "rtc-club.spec.ts:an approved download migrates off TURN to the same authenticated device while the file is in flight",
   "rtc-turn.spec.ts:relay routes isolate signed public relay candidates from direct addresses and TURN credentials",
   "rtc-turn.spec.ts:only the fallback round asks for TURN, then a network change upgrades in place",

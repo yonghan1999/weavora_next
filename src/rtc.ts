@@ -249,6 +249,7 @@ export class Room implements RoomEngine {
   private authenticating = new WeakSet<Link>()
   private tracks = new Map<string, MediaStreamTrack>()
   private upgrades = new Map<string, Link>()
+  private emptyProbeOffers = new WeakSet<Link>()
   private retiring = new WeakMap<Link, Link>()
   private probes = new ProbeBudget()
   private networkTimer?: number
@@ -2275,15 +2276,27 @@ export class Room implements RoomEngine {
   private tryDirect(prior: Link, changed = false) {
     const id = prior.peer
     const now = Date.now()
-    const next = this.nextUpgrade.get(id) ?? 0
+    if (this.done || this.transfer || prior.closed || !prior.active || !prior.turn) return
+    const pending = this.upgrades.get(id)
+    if (pending) {
+      // An offer with no candidates can still get a peer-reflexive answer.
+      // Only supersede a finished, unanswered offer on a network change.
+      if (
+        !changed ||
+        !this.emptyProbeOffers.has(pending) ||
+        pending.answerAccepted ||
+        pending.pc.signalingState !== 'have-local-offer' ||
+        this.switches.has(id)
+      )
+        return
+      this.discard(pending)
+      // Keep the probe rate limit. If it blocks this attempt, the next
+      // periodic check can retry without waiting for failure backoff.
+      this.probes.reset(id)
+      this.nextUpgrade.delete(id)
+    }
     if (
-      this.done ||
-      this.transfer ||
-      prior.closed ||
-      !prior.active ||
-      !prior.turn ||
-      (!changed && now < next) ||
-      this.upgrades.has(id) ||
+      (!changed && now < (this.nextUpgrade.get(id) ?? 0)) ||
       !this.member(id) ||
       !this.keys.has(id) ||
       !this.probes.take(id, now, this.upgrades.size)
@@ -2308,6 +2321,8 @@ export class Room implements RoomEngine {
       const text = await this.description('mesh', link, offer)
       if (link.closed || this.links.get(id) !== prior || !prior.send({ type: 'directProbe', text }))
         this.discard(link)
+      else if (!offer && !link.localCandidates.families.length && !link.ipv6SDP)
+        this.emptyProbeOffers.add(link)
     } catch {
       this.discard(link)
     }

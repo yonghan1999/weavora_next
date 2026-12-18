@@ -806,6 +806,64 @@ test('a live screen with muted system sound migrates off TURN only for the same 
   await other.close()
 })
 
+test('a peer network change replaces a stranded direct offer without dropping TURN', async ({
+  club,
+  page,
+  browser,
+}) => {
+  test.skip(!realTurn, 'Opt in with a local coturn shared secret and port')
+  const other = await browser.newPage()
+  const [owner, guest] = await Promise.all([player(club, page, 'Alice'), player(club, other, 'Bob')])
+  const roomId = await setup(owner, guest)
+  const a = await enter(owner, roomId, 'all')
+  const b = await enter(guest, roomId, 'all')
+  const [offerer, answerer] =
+    (await a.evaluate(({ room }) => room.state.me)) < (await b.evaluate(({ room }) => room.state.me))
+      ? [a, b]
+      : [b, a]
+
+  // Both ends lack candidates. Wait for the answerer to reject the probe
+  // while the offerer still waits for an answer that will never arrive.
+  await expect
+    .poll(
+      () =>
+        answerer.evaluate(({ room }) => room['probes']['recent'].length > 0 && room['upgrades'].size === 0),
+      { timeout: 10000 },
+    )
+    .toBe(true)
+  const old = await offerer.evaluateHandle(({ room }) => [...room['upgrades'].values()][0])
+  expect(await old.evaluate((l) => [l.pc.signalingState, l.localCandidates.families.length])).toEqual([
+    'have-local-offer',
+    0,
+  ])
+  for (const session of [a, b])
+    await session.evaluate(({ events }) => {
+      events.block = 'none'
+    })
+  // Only the peer notices the change. Its retry request travels over TURN.
+  await answerer.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect.poll(() => old.evaluate((l) => l.closed), { timeout: 3000 }).toBe(true)
+  for (const session of [a, b]) {
+    expect(
+      await session.evaluate(({ room }) => [...room['links'].values()].some((l) => l.active && l.turn)),
+    ).toBe(true)
+  }
+  await expect
+    .poll(
+      () =>
+        Promise.all(
+          [a, b].map((session) =>
+            session.evaluate(({ room }) => [...room['links'].values()].some((l) => l.active && !l.turn)),
+          ),
+        ),
+      { timeout: 13000 },
+    )
+    .toEqual([true, true])
+  await b.evaluate((s) => s.close())
+  await a.evaluate((s) => s.close())
+  await other.close()
+})
+
 test('an approved download migrates off TURN to the same authenticated device while the file is in flight', async ({
   club,
   page,
