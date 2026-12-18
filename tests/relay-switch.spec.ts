@@ -109,7 +109,7 @@ test('four slots include pending offers and leave, stop and shutdown invalidate 
     online.add('C')
     send('B', 'C', Kind.control)
     connect('B', 'G')
-    send('G', 'B', Kind.stop, 0)
+    send('G', 'B', Kind.stop, 22)
     relay.drop('D'.repeat(22))
     send('B', 'D', Kind.control)
     const pending = relay.load
@@ -125,8 +125,8 @@ test('four slots include pending offers and leave, stop and shutdown invalidate 
     }
   })
   expect(result).toEqual({
-    full: { load: 4, last: 'G>B stop 0' },
-    disconnected: { load: 3, last: 'C>B stop 0' },
+    full: { load: 4, last: 'G>B stop 22' },
+    disconnected: { load: 3, last: 'C>B stop 22' },
     pending: 2,
     load: 0,
     counts: [1, 2, 1, 2, 1, 0],
@@ -157,7 +157,7 @@ test('bursts are shared, high load defers new pairs and congestion drops only un
     send('C', 'B', Kind.game, 100)
     return { frames, load: relay.load }
   })
-  expect(busy).toEqual({ frames: ['E>B stop 0', 'C>B game 100'], load: 2 })
+  expect(busy).toEqual({ frames: ['E>B stop 22', 'C>B game 100'], load: 2 })
   await page.clock.fastForward(1000)
   const recovered = await page.evaluate(() => {
     const { Kind, send, connect, blocked, frames, relay } = window.switchTest
@@ -171,7 +171,7 @@ test('bursts are shared, high load defers new pairs and congestion drops only un
     return { frames, afterVoice, afterControl: relay.load }
   })
   expect(recovered).toEqual({
-    frames: ['B>E offer 32', 'E>B answer 32', 'E>B stop 0'],
+    frames: ['B>E offer 32', 'E>B answer 32', 'E>B stop 22'],
     afterVoice: 3,
     afterControl: 2,
   })
@@ -218,7 +218,13 @@ test('deep queues close just the flooded route and queued messages never outlive
   expect(before).toEqual({
     load: 2,
     active: 1,
-    frames: [...Array(3).fill('B>C control 40000'), 'D>B stop 0', 'B>D stop 0', 'E>B stop 0', 'B>E stop 0'],
+    frames: [
+      ...Array(3).fill('B>C control 40000'),
+      'D>B stop 22',
+      'B>D stop 22',
+      'E>B stop 22',
+      'B>E stop 22',
+    ],
   })
   await page.clock.runFor(3000)
   expect(await page.evaluate(() => window.switchTest.frames)).toEqual(before.frames)
@@ -324,7 +330,7 @@ test('local saturation prevents new forwarding even when a peer ignores the adve
     send('C', 'B', Kind.control)
     return { frames, load: relay.load }
   })
-  expect(observed).toEqual({ frames: ['D>B stop 0', 'C>B voice 32', 'C>B control 32'], load: 1 })
+  expect(observed).toEqual({ frames: ['D>B stop 22', 'C>B voice 32', 'C>B control 32'], load: 1 })
 })
 
 test('simultaneous game bursts leave all four pairs room for speech and a maximum-size ordered message', async ({
@@ -358,4 +364,19 @@ test('simultaneous game bursts leave all four pairs room for speech and a maximu
     }
   })
   expect(observed).toEqual({ games: [10, 10, 10, 10], voice: 80, ordered: 'C>B control 40000', active: 4 })
+})
+
+test('a delayed stop cannot release a later reservation for the same pair', async ({ page }) => {
+  expect(
+    await page.evaluate(() => {
+      const { relay, Kind, connect } = window.switchTest
+      const a = 'B'.repeat(22),
+        b = 'C'.repeat(22)
+      connect('B', 'C')
+      relay.forward(a, b, Kind.stop, new Uint8Array(22).fill(41))
+      const active = relay.load
+      relay.forward(a, b, Kind.stop, new Uint8Array(22).fill(42))
+      return [active, relay.load]
+    }),
+  ).toEqual([1, 0])
 })

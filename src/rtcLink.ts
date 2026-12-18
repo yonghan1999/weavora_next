@@ -1,3 +1,4 @@
+import { NativeVoiceStats, VoiceHealth, type NativeVoiceSample } from './voiceHealth'
 import { t } from './i18n'
 import type { IPFamily, InviteStatus, Member, Network } from './contract'
 import { nonce } from './rtcIdentity'
@@ -5,7 +6,7 @@ import type { CandidateUpdates } from './rtcCandidates'
 import { Kind } from './relaySwitch'
 import { defaultVoiceQuality, voiceLimit, type VoiceQuality } from './voiceQuality'
 import { Transport, withoutCandidates } from './rtcTransport'
-import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP } from './stun'
+import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP, rankedServers } from './stun'
 
 // Per-destination Opus limits in bits/s. Fixed presets start at their
 // ceiling. Auto ramps up after clean receiver reports.
@@ -68,6 +69,27 @@ export class Link {
   private voiceUpdate = Promise.resolve()
   private lastFeedback = -1
   outgoingBitrate?: number
+  private lastReport = -1
+  private readonly inbound = new NativeVoiceStats()
+  readonly voiceHealth = new VoiceHealth()
+  voiceSample?: NativeVoiceSample
+  private statsRequest?: Promise<Awaited<ReturnType<Link['readStats']>>>
+  selected?: {
+    relay: number
+    prflx: number
+    srflx: number
+    host: number
+    udp?: number
+    tcp?: number
+    tls?: number
+    txBytes?: number
+    rxBytes?: number
+    videoFrames?: number
+    freezes?: number
+    concealed?: number
+    gaps?: number
+    bufferMs?: number
+  }
   private hadCleanReport = false
 
   constructor(
@@ -109,8 +131,8 @@ export class Link {
     return this.primary.audio
   }
 
-  private transport(prewarm = false) {
-    const path = new Transport(this.stun, this.servers, prewarm)
+  private transport(prewarm = false, stun = this.stun) {
+    const path = new Transport(stun, this.servers, prewarm)
     const { pc, control, game } = path
     const live = () => !this.closed && (path === this.primary || path === this.v6)
     const open = () => {
@@ -240,6 +262,18 @@ export class Link {
     if (!this.closed) this.timer = window.setTimeout(expired, ms)
   }
 
+  // The first automatic offer doesn't know the peer's families. Don't spend
+  // the next IPv4 mapping on an IPv6-only probe. Hostnames can resolve to
+  // either family, so without a literal IPv6 server or the desktop helper
+  // use the primary's signed candidates for both families instead.
+  private ipv6ProbeServers(discover?: Network['localIPv6']) {
+    if (this.round !== 1) return this.stun
+    const servers = rankedServers(this.stun).filter(
+      (url) => addressFamily(/^stun:\[([a-f\d:]+)\](?::\d+)?$/.exec(url)?.[1]) === 'IPv6',
+    )
+    return servers.length || discover ? servers : undefined
+  }
+
   async describe(offer?: string, ipv6?: string | null, allowEmpty = false) {
     if (offer) this.remoteCandidates = candidateSummary(offer, this.turn)
     const remote = this.remoteCandidates.families
@@ -263,9 +297,10 @@ export class Link {
     // A manual answer can sit in a messenger for many seconds. Isolate
     // IPv6 on separate ICE credentials so a peer-reflexive IPv4 check
     // cannot win before the offerer has even pasted the answer.
-    if (dual && (offer ? ipv6 : remote.length !== 1)) {
+    const probe = dual && (offer ? ipv6 : remote.length !== 1) && this.ipv6ProbeServers(discover)
+    if (probe) {
       try {
-        const path = (this.v6 = this.transport())
+        const path = (this.v6 = this.transport(false, probe))
         const extra = await path.describe(
           ipv6 ? internetSDP(ipv6, 'IPv6') : undefined,
           'IPv6',
@@ -408,8 +443,17 @@ export class Link {
     this.hadCleanReport = clean
     if (next !== this.voiceRateIndex || next !== this.appliedVoiceIndex) this.requestVoiceRate(next)
   }
-  async stats() {
-    const report = await this.pc.getStats()
+  stats() {
+    // Coalesce overlapping UI and diagnostics polls, and never let a stuck
+    // browser report hold up unrelated peers or relay liveness checks.
+    return (this.statsRequest ??= this.readStats().finally(() => {
+      this.statsRequest = undefined
+    }))
+  }
+  private async readStats() {
+    const pc = this.pc
+    const report = await pc.getStats()
+    if (this.closed || pc !== this.pc) throw Error()
     let ping: number | undefined,
       loss: number | undefined,
       path: Member['path'],
@@ -419,12 +463,31 @@ export class Link {
       (row) => row.type === 'transport' && row.selectedCandidatePairId,
     )
     const pair = transport && report.get(transport.selectedCandidatePairId)
+    if (Number.isFinite(pair?.timestamp)) {
+      if (pair.timestamp < this.lastReport) throw Error()
+      this.lastReport = pair.timestamp
+    }
+    this.voiceSample = undefined
     this.outgoingBitrate = undefined
+    this.selected = undefined
     if (pair?.state === 'succeeded') {
       if (Number.isFinite(pair.availableOutgoingBitrate) && pair.availableOutgoingBitrate > 0)
         this.outgoingBitrate = pair.availableOutgoingBitrate
       const endpoints = [pair.remoteCandidateId, pair.localCandidateId].map((id) => report.get(id))
       const types = endpoints.map((row) => row?.candidateType)
+      const count = (type: string) => types.filter((value) => value === type).length
+      const protocol = endpoints[1]?.relayProtocol
+      this.selected = {
+        relay: count('relay'),
+        prflx: count('prflx'),
+        srflx: count('srflx'),
+        host: count('host'),
+        udp: protocol === 'udp' ? 1 : undefined,
+        tcp: protocol === 'tcp' ? 1 : undefined,
+        tls: protocol === 'tls' ? 1 : undefined,
+        txBytes: pair.bytesSent,
+        rxBytes: pair.bytesReceived,
+      }
       family = endpoints.map((row) => addressFamily(row?.address ?? row?.ip)).find(Boolean)
       if (types.every((type) => type === 'host')) path = 'direct'
       else if (types.some((type) => type === 'srflx' || type === 'prflx')) path = 'nat'
@@ -439,7 +502,23 @@ export class Link {
         ping = Math.round(row.currentRoundTripTime * 1000)
       const mid = row.mid ?? (row.localId ? report.get(row.localId)?.mid : undefined)
       if (mid != null && this.screenAudio.mid === mid) return
+      if (this.selected && row.type === 'inbound-rtp' && row.kind === 'video') {
+        this.selected.videoFrames = row.framesDecoded
+        this.selected.freezes = row.freezeCount
+      }
       if (row.type === 'inbound-rtp' && row.kind === 'audio') {
+        const sample = this.inbound.sample(row, {
+          generation: this.call,
+          track: this.remoteTrack,
+          mid: this.audio.mid,
+          rttMs: ping,
+        })
+        if (sample) this.voiceSample = sample
+        if (this.selected && sample) {
+          this.selected.concealed = sample.concealedSamples
+          this.selected.gaps = sample.concealmentEvents
+          this.selected.bufferMs = sample.jitterBufferMs
+        }
         if (Number.isFinite(row.jitter) && row.jitter >= 0) jitter = Math.round(row.jitter * 1000)
         const lost = Math.max(0, row.packetsLost - this.lost)
         const count = row.packetsReceived - this.packets + lost

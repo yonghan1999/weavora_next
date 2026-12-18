@@ -79,7 +79,7 @@ export class Transport {
   audio!: RTCRtpTransceiver
   screenAudio!: RTCRtpTransceiver
   status?: InviteStatus
-  private readonly useStun: boolean
+  private useStun: boolean
   private abort = new AbortController()
 
   constructor(
@@ -133,6 +133,7 @@ export class Transport {
       if (!match || Number(match[2]) > 65535 || !publicIP(match[1])?.includes(':')) return
       const config = this.pc.getConfiguration()
       this.pc.setConfiguration({ ...config, iceServers: [{ urls: url }, ...(config.iceServers ?? [])] })
+      this.useStun = true
     } catch {
       // Keep the original configuration on unsupported or offline devices.
     }
@@ -183,7 +184,9 @@ export class Transport {
     }
     pc.addEventListener('icecandidateerror', onError)
     try {
-      if (discover && this.useStun && !this.turn.length) await this.discoverIPv6(discover)
+      // Link gates discovery on the user's STUN setting. For a dedicated
+      // IPv6 probe the validated local helper may be its only STUN server.
+      if (discover && !this.turn.length) await this.discoverIPv6(discover)
       await pc.setLocalDescription(offer ? await pc.createAnswer() : await pc.createOffer())
       await gather(pc, this.abort.signal, this.useStun, target, incremental, !!this.turn.length)
     } finally {

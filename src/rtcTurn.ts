@@ -34,14 +34,21 @@ export function guestRelayServers(
   })
 }
 
-export async function relayServers(load: Network['turn'], pinnedHost?: string): Promise<RTCIceServer[]> {
+export async function relayServers(
+  load: Network['turn'],
+  pinnedHost?: string,
+  observe?: (reason: 'turn.timeout' | 'turn.failed' | 'turn.filtered') => void,
+): Promise<RTCIceServer[]> {
   if (!load) return []
   let timer: number | undefined
   try {
     const servers = await Promise.race([
       load(),
       new Promise<[]>((resolve) => {
-        timer = window.setTimeout(() => resolve([]), 3500)
+        timer = window.setTimeout(() => {
+          observe?.('turn.timeout')
+          resolve([])
+        }, 3500)
       }),
     ])
     if (!Array.isArray(servers)) return []
@@ -67,8 +74,10 @@ export async function relayServers(load: Network['turn'], pinnedHost?: string): 
       remaining -= safe.length
       if (!remaining) break
     }
+    if (!ice.length && servers.length) observe?.('turn.filtered')
     return ice
   } catch {
+    observe?.('turn.failed')
     // Expiry, no TURN service and offline mode all leave direct ICE available.
     return []
   } finally {

@@ -72,10 +72,40 @@ async function temporaryFile(id: string) {
   }
 }
 
-export async function openDestination(id: string, name: string, stillWanted: () => boolean) {
+// A private, single-transfer scratch file. The bitmap and its verified block
+// share one atomic writer close. Never reopen it by a remote-supplied name.
+export async function openBlockCache(id: string, blockSize: number) {
+  const temp = await temporaryFile(id)
+  return {
+    async store(index: number, bytes: Uint8Array<ArrayBuffer>) {
+      const writer = await temp.handle.createWritable({ keepExistingData: true })
+      try {
+        await writer.write({ type: 'write', position: 32 + index * blockSize, data: bytes })
+        await writer.write({ type: 'write', position: index, data: new Uint8Array([1]) })
+        await writer.close()
+      } catch (error) {
+        await writer.abort().catch(() => {})
+        throw error
+      }
+    },
+    async snapshot() {
+      const file = await temp.handle.getFile()
+      return { bitmap: new Uint8Array(await file.slice(0, 32).arrayBuffer()), content: file.slice(32) }
+    },
+    discard: () => temp.remove().catch(() => {}),
+  }
+}
+
+export async function openDestination(
+  id: string,
+  name: string,
+  stillWanted: () => boolean,
+  privateCache = false,
+) {
   // Invoke directly on the accept gesture. Never convert a cancelled picker
   // into a request to download elsewhere.
-  const chosen = canChooseFile() ? await picker.showSaveFilePicker!({ suggestedName: name }) : undefined
+  const chosen =
+    !privateCache && canChooseFile() ? await picker.showSaveFilePicker!({ suggestedName: name }) : undefined
   if (!stillWanted()) return
   const temp = chosen ? undefined : await temporaryFile(id)
   const handle = chosen ?? temp!.handle

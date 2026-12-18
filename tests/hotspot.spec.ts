@@ -1,3 +1,4 @@
+import { gameHeader } from '../src/gameDelivery'
 import { createHmac } from 'node:crypto'
 import { testTurnUrl, turnTransport } from './turnConfig'
 import { chromium, expect } from '@playwright/test'
@@ -135,6 +136,10 @@ async function play(sender: Player, receiver: Player, family: 'IPv4' | 'IPv6') {
     { id: to.id, bytes },
   )
   await expect.poll(() => receiver.evaluate((p) => p.packets)).toEqual([{ id: f.id, bytes }])
+  // RTC counts the envelope, receipts and validation traffic too.
+  await expect
+    .poll(() => receiver.evaluate(async (p) => (await p.received()).receivedBytes))
+    .toBeGreaterThanOrEqual(bytes.length + gameHeader)
   await expect
     .poll(() =>
       receiver.evaluate((p) =>
@@ -144,7 +149,7 @@ async function play(sender: Player, receiver: Player, family: 'IPv4' | 'IPv6') {
     .toBe(true)
   await expect
     .poll(() => receiver.evaluate((p) => p.received()), { timeout: 10000 })
-    .toMatchObject({ opus: true, remoteTone: true, receivedBytes: bytes.length, path: 'nat', family })
+    .toMatchObject({ opus: true, remoteTone: true, receivedBytes: expect.any(Number), path: 'nat', family })
 }
 
 for (const homeHosts of [true, false]) {

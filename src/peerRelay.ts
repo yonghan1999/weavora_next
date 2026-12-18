@@ -1,3 +1,6 @@
+import { PathSwitch } from './pathSwitch'
+import type { GameCounter } from './connectionTrace'
+import { nonce } from './rtcIdentity'
 import type { Flags, Member, Profile, RoomState } from './contract'
 import type { Link } from './rtcLink'
 import { RelayCrypto } from './relayCrypto'
@@ -25,10 +28,14 @@ interface Options {
   link(id: string): Link | undefined
   track: MediaStreamTrack
   audio(id: string, track: MediaStreamTrack | null): void
-  game(id: string, data: Uint8Array): void
+  game(id: string, data: Uint8Array, path: object, allowed: boolean): void
+  validateGame(id: string, path: object): boolean
+  epoch(): number
+  count(id: string, event: GameCounter): void
   control(id: string, packet: Record<string, unknown>): void
   edit(id: string, changes: Partial<Member>): void
   pairs(count: number): void
+  voiceFallback(id: string): void
   relayReady?(id: string): void
   relayEnded?(id: string): void
   error(text: string): void
@@ -39,6 +46,9 @@ type Session = {
   path: string
   via: string
   viaSecond?: string
+  instance: string
+  key: string
+  handover?: { transaction: PathSwitch; timer: number; prior: string }
   crypto: RelayCrypto
   last: number
   chain: Promise<void>
@@ -49,6 +59,7 @@ type Session = {
   sentAt?: number
   measured?: number
   departed?: () => void
+  nativeVoice?: boolean
   receiver?: ReturnType<RelayVoice['receiver']>
 }
 
@@ -89,9 +100,13 @@ export class PeerRelay {
     this.voice = new RelayVoice(
       o.track,
       (data) => {
-        for (const { active } of this.peers.values()) if (active) this.datagram(active, 'voice', data)
+        for (const { active } of this.peers.values())
+          if (active && !active.nativeVoice) this.datagram(active, 'voice', data)
       },
       o.error,
+      () => {
+        for (const [id, p] of this.peers) if (p.active) this.voiceFallback(id)
+      },
     )
   }
 
@@ -190,6 +205,35 @@ export class PeerRelay {
     return result
   }
 
+  nativeVoice(id: string) {
+    return !!this.peers.get(id)?.active?.nativeVoice
+  }
+  restoreVoice(id: string) {
+    const s = this.peers.get(id)?.active
+    if (!s?.nativeVoice) return
+    s.nativeVoice = false
+    this.startVoice(s)
+  }
+  voiceFallback(id: string) {
+    const s = this.peers.get(id)?.active
+    if (!s || !this.physical(id)?.turn || s.nativeVoice) return
+    this.send(s, { type: 'nativeVoice' })
+    this.switchVoice(s)
+  }
+  private switchVoice(s: Session) {
+    if (s.nativeVoice || !this.physical(s.id)?.turn) return
+    s.nativeVoice = true
+    s.receiver?.close()
+    s.receiver = undefined
+    this.o.voiceFallback(s.id)
+  }
+  get forwardingBps() {
+    return this.router.rate * 8
+  }
+  setBudget(allowNew: boolean, voiceBps: number) {
+    this.router.allowNew = allowNew
+    this.voice.setLimit(voiceBps)
+  }
   tick() {
     if (!this.connected) return
     this.router.tick()
@@ -217,7 +261,7 @@ export class PeerRelay {
     }
     this.sync()
     for (const [id, p] of this.peers) {
-      if (p.pending && now - p.pending.last > 6000) this.end(p.pending)
+      if (p.pending && !p.pending.handover && now - p.pending.last > 6000) this.end(p.pending)
       if (p.active) {
         const s = p.active
         if (now - s.last > 14_000) this.end(s)
@@ -281,18 +325,20 @@ export class PeerRelay {
     }
   }
 
-  private begin(id: string, path: string, p: Peer) {
+  private begin(id: string, path: string, p: Peer, instance = nonce()) {
     // Both signatures cover the room and the entire route in initiator order.
     const me = this.o.state().me
     const [via, viaSecond] = path.split('/')
     const canonical = viaSecond && id < me ? viaSecond + '/' + via : path
-    const crypto = new RelayCrypto(this.o.room() + '/' + canonical, me, id, this.o.key(id)!)
+    const crypto = new RelayCrypto(this.o.room() + '/' + canonical + '/' + instance, me, id, this.o.key(id)!)
     const s: Session = {
       id,
       path,
       via,
       viaSecond,
       crypto,
+      instance,
+      key: this.o.key(id)!,
       last: Date.now(),
       chain: Promise.resolve(),
       queued: 0,
@@ -307,7 +353,7 @@ export class PeerRelay {
 
   private live(s: Session) {
     const p = this.peers.get(s.id)
-    return this.connected && (p?.active === s || p?.pending === s)
+    return this.connected && this.o.key(s.id) === s.key && (p?.active === s || p?.pending === s)
   }
 
   private ordered(s: Session, job: () => Promise<void>) {
@@ -326,6 +372,12 @@ export class PeerRelay {
 
   private transmit(s: Session, kind: number, data?: Uint8Array) {
     const via = this.direct(s.via)
+    if (kind === Kind.offer || kind === Kind.answer || kind === Kind.stop) {
+      const setup = new Uint8Array(22 + (data?.length ?? 0))
+      setup.set(encode.encode(s.instance))
+      if (data) setup.set(data, 22)
+      data = setup
+    }
     return via && sendFrame(via, kind, s.id, data, s.viaSecond ? { via: s.viaSecond } : undefined)
   }
 
@@ -379,27 +431,52 @@ export class PeerRelay {
     clearTimeout(timer)
   }
 
-  game(id: string, data: Uint8Array) {
-    const s = this.peers.get(id)?.active
-    if (!s) return
+  instance(id: string) {
+    return this.peers.get(id)?.active?.instance
+  }
+  gamePath(id: string): object | undefined {
+    const p = this.peers.get(id)
+    return p?.pending?.handover?.transaction.committed ? p.pending : p?.active
+  }
+  private gameSession(id: string, path: object) {
+    const p = this.peers.get(id)
+    if (p?.active === path) return p.active
+    if (p?.pending === path && p.pending.handover) return p.pending
+  }
+  game(id: string, data: Uint8Array, path: object) {
+    const s = this.gameSession(id, path)
+    if (!s) return this.o.count(id, 'unavailable')
     // Shape the upload before it consumes the intermediary's downlink.
     const report = this.reports.get(s.via)?.report
     const second = s.viaSecond && report?.bridges?.find((b) => b.id === s.viaSecond)
     const pairs = Math.max(1, report?.pairs ?? 1, second ? second.pairs : 1)
     if (s.game.take(data.length + (s.viaSecond ? 65 : 43), gameRate / (2 * pairs), 0, (32 * 1024) / pairs))
       this.datagram(s, 'game', data)
+    else this.o.count(id, 'limited')
   }
   private datagram(s: Session, kind: 'game' | 'voice', plain: Uint8Array) {
-    if (s.inflight >= 64) return
+    const count = (event: GameCounter) => {
+      if (kind === 'game') this.o.count(s.id, event)
+    }
+    if (s.inflight >= 64) return count('limited')
     s.inflight++
     void s.crypto
       .seal(kind, plain)
       .then((data) => {
-        if (!this.live(s) || (kind === 'voice' ? !this.o.track.enabled : !this.o.user().game)) return
+        if (
+          !this.live(s) ||
+          (kind === 'game' ? !this.gameSession(s.id, s) : this.peers.get(s.id)?.active !== s) ||
+          (kind === 'voice'
+            ? s.nativeVoice || !this.o.track.enabled
+            : !this.o.user().game || !this.member(s.id)?.game)
+        )
+          return count('cancelled')
+        if (!this.transmit(s, Kind[kind], data)) return count('sendFailed')
         s.delivery.sent[kind]++
-        this.transmit(s, Kind[kind], data)
+        count('sent')
+        count('helperSent')
       })
-      .catch(() => {})
+      .catch(() => count('encryptFailed'))
       .finally(() => {
         s.inflight--
       })
@@ -433,9 +510,15 @@ export class PeerRelay {
   private receive(path: string, id: string, kind: number, body: Uint8Array) {
     const p = this.peers.get(id)
     if (!p || this.direct(id)) return
+    let instance: string | undefined
+    if (kind === Kind.offer || kind === Kind.answer || kind === Kind.stop) {
+      instance = new TextDecoder().decode(body.subarray(0, 22))
+      if (!/^[\w-]{22}$/.test(instance)) return
+      body = body.subarray(22)
+    }
     if (kind === Kind.offer) {
       if (id > this.o.state().me || p.pending || p.active?.path === path) return
-      const s = this.begin(id, path, p)
+      const s = this.begin(id, path, p, instance)
       this.ordered(s, async () => {
         const answer = await s.crypto.answer(decode.decode(body))
         this.write(s, Kind.answer, encode.encode(answer))
@@ -443,7 +526,7 @@ export class PeerRelay {
       return
     }
     const s = p.pending?.path === path ? p.pending : p.active?.path === path ? p.active : undefined
-    if (!s) return
+    if (!s || (instance && instance !== s.instance)) return
     if (kind === Kind.stop) {
       // A control packet sent before stop may still be decrypting.
       if (!this.ordered(s, async () => this.end(s, false))) this.end(s, false)
@@ -459,14 +542,26 @@ export class PeerRelay {
         const data = await s.crypto.open('control', body)
         if (!this.live(s)) return
         const packet = JSON.parse(decode.decode(data))
+        if (packet?.type === 'switch') {
+          p.pending?.handover?.transaction.receive(packet, p.pending === s)
+          return
+        }
         if (p.pending === s) {
-          if (packet?.type !== 'ready' || !packet.user) return
+          if (s.handover || packet?.type !== 'ready' || !packet.user) return
           this.o.control(id, { type: 'user', user: packet.user })
           if (id < this.o.state().me) await this.sealed(s, { type: 'ready', user: this.o.user() })
-          if (this.live(s)) this.activate(p, s)
+          if (this.live(s)) {
+            const prior = this.prior(p, id)
+            if (prior) this.handover(p, s, prior)
+            else this.activate(p, s)
+          }
           return
         }
         s.last = Date.now()
+        if (packet.type === 'nativeVoice') {
+          this.switchVoice(s)
+          return
+        }
         if (packet.type === 'ping') {
           s.delivery.sample(packet.counts)
           this.send(s, { type: 'pong', time: packet.time, loss: s.delivery.inbound })
@@ -477,25 +572,65 @@ export class PeerRelay {
           this.o.edit(id, { relayPing: s.measured, loss: s.delivery.loss })
         } else this.o.control(id, packet)
       })
-    } else if (p.active === s && (kind === Kind.game || kind === Kind.voice)) {
+    } else if ((kind === Kind.game && this.gameSession(id, s)) || (kind === Kind.voice && p.active === s)) {
       if (s.inflight >= 64) return
       s.inflight++
       void s.crypto
         .open(kind === Kind.game ? 'game' : 'voice', body)
         .then((data) => {
-          if (p.active !== s || !this.live(s)) return
+          if (!this.live(s) || (kind === Kind.voice ? p.active !== s : !this.gameSession(id, s))) return
           s.delivery.received[kind === Kind.voice ? 'voice' : 'game']++
           if (kind === Kind.voice) s.receiver?.push(data)
-          else if (this.o.user().game && this.member(id)?.game) this.o.game(id, data)
+          else if (this.o.user().game && this.member(id)?.game)
+            this.o.game(id, data, s, p.active === s || !!s.handover?.transaction.receiving)
         })
-        .catch(() => {})
+        .catch(() => {
+          if (kind === Kind.game) this.o.count(id, 'invalid')
+        })
         .finally(() => {
           s.inflight--
         })
     }
   }
 
+  private prior(p: Peer, id: string) {
+    const link = this.physical(id)
+    return p.active?.instance ?? (link?.turn ? link.call : undefined)
+  }
+  private handover(p: Peer, s: Session, prior: string) {
+    const epoch = this.o.epoch()
+    const transaction = new PathSwitch({
+      call: s.instance,
+      prior,
+      coordinator: this.o.state().me < s.id,
+      nonce,
+      send: (packet, both) => {
+        this.send(s, packet)
+        if (both && p.active?.instance === prior) this.send(p.active, packet)
+      },
+      activate: () => {},
+      stop: (reason) => {
+        if (p.pending !== s) return
+        if (reason === 'drain' && this.live(s) && this.o.epoch() === epoch) this.activate(p, s)
+        else this.end(s)
+      },
+    })
+    const timer = window.setInterval(() => {
+      if (!this.live(s) || epoch !== this.o.epoch() || !this.member(s.id) || this.prior(p, s.id) !== prior) {
+        if (transaction.committed && this.live(s) && epoch === this.o.epoch() && !this.prior(p, s.id))
+          this.activate(p, s)
+        else this.end(s)
+        return
+      }
+      const game = this.o.user().game && !!this.member(s.id)?.game
+      transaction.tick(game, !game || this.o.validateGame(s.id, s))
+    }, 120)
+    s.handover = { transaction, timer, prior }
+  }
+
   private activate(p: Peer, s: Session) {
+    clearInterval(s.handover?.timer)
+    s.handover = undefined
     const old = p.active
     p.pending = undefined
     p.active = s
@@ -506,6 +641,7 @@ export class PeerRelay {
       // The sender numbers voice frames across all routes. Keep the same
       // playout clock, decoder and speaker track for this authenticated peer
       // so a healthy handover does not restart the audio device.
+      s.nativeVoice = old.nativeVoice && !!this.physical(s.id)?.turn
       s.receiver = old.receiver
       old.receiver = undefined
       this.release(old, this.o.state().me < s.id)
@@ -524,6 +660,10 @@ export class PeerRelay {
       loss: undefined,
     })
     this.send(s, { type: 'user', user: this.o.user() })
+    if (s.nativeVoice) this.send(s, { type: 'nativeVoice' })
+    else this.startVoice(s)
+  }
+  private startVoice(s: Session) {
     try {
       if (!s.receiver) {
         s.receiver = this.voice.receiver()
@@ -531,15 +671,18 @@ export class PeerRelay {
       }
       this.voice.start()
     } catch {
+      this.voiceFallback(s.id)
       this.o.error(t('中转语音不可用，请更新 WebView2。聊天和游戏仍可使用。'))
     }
   }
 
   private release(s: Session, notify: boolean) {
+    clearInterval(s.handover?.timer)
+    s.handover = undefined
     s.departed?.()
     if (notify) this.transmit(s, Kind.stop)
     if (s.receiver) {
-      this.o.audio(s.id, null)
+      if (!this.physical(s.id)) this.o.audio(s.id, null)
       s.receiver.close()
     }
   }
@@ -548,6 +691,17 @@ export class PeerRelay {
     if (!p || (p.pending !== s && p.active !== s)) return
     p.retry.set(s.path, Date.now() + 9000)
     const active = p.active === s
+    if (
+      active &&
+      p.pending?.handover?.transaction.committed &&
+      p.pending.handover.prior === s.instance &&
+      this.live(p.pending) &&
+      this.member(s.id) &&
+      !this.direct(s.id)
+    ) {
+      this.activate(p, p.pending)
+      return
+    }
     if (!active) p.pending = undefined
     else {
       p.active = undefined

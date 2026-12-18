@@ -102,7 +102,7 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		return
 	}
 	for {
-		packet, err := t.Read()
+		packet, err := t.readBridge()
 		if err != nil {
 			if ctx.Err() == nil {
 				write(websocket.TextMessage, []byte("游戏联机已断开，请重新开启。若多次断开，请房主重建房间"))

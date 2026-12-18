@@ -1,3 +1,4 @@
+import { gameHeader } from '../src/gameDelivery'
 import { setTimeout as wait } from 'node:timers/promises'
 import { chromium, expect } from '@playwright/test'
 import { test } from './signald'
@@ -320,6 +321,10 @@ for (const [scenario, description] of Object.entries(scenarios)) {
             bytes,
           })
           await expect.poll(() => receiver.evaluate((p) => p.packets)).toEqual([{ id: from.id, bytes }])
+          // RTC counts the envelope, receipts and validation traffic too.
+          await expect
+            .poll(() => receiver.evaluate(async (p) => (await p.received()).receivedBytes))
+            .toBeGreaterThanOrEqual(bytes.length + gameHeader)
           await expect
             .poll(() => receiver.evaluate((p) => p.received()), { timeout: 10000 })
             .toEqual({
@@ -328,7 +333,7 @@ for (const [scenario, description] of Object.entries(scenarios)) {
               family: prefer6 ? 'IPv6' : 'IPv4',
               opus: true,
               remoteTone: true,
-              receivedBytes: bytes.length,
+              receivedBytes: expect.any(Number),
             })
         }
         for (const peer of peers) expect(await peer.evaluate((p) => p.violations)).toEqual([])
@@ -371,10 +376,9 @@ for (const scenario of [
     const b6 = scenario === 'dual guest' ? await gateway('2400:3200::2', { slots: 4 }) : undefined
     const blocked =
       scenario === 'blocked' || scenario === 'missing reverse answers' ? 3 : scenario === 'refresh' ? 2 : 1
-    // A dual-stack host gathers both offers on round one. Drop all checks on
-    // those mappings. The guest must make a new offer with new credentials.
-    a.blockMappings = blocked + (a6 ? 1 : 0)
-    b.blockMappings = blocked
+    // Keep exactly the same IPv4 entry rules in both directions. An unused
+    // IPv4 mapping on a dedicated IPv6 socket must not shift this boundary.
+    a.blockMappings = b.blockMappings = blocked
     if (scenario === 'late original path') a.blockFrom = b.blockFrom = 1
     route(a, b)
     route(b, a)
@@ -450,9 +454,8 @@ for (const scenario of [
         return
       }
       for (let i = 0; i < blocked; i++) {
-        const index = i + (a6 && i > 0 ? 1 : 0)
         await expect
-          .poll(() => (scenario === 'lost first answer' || a.mappings[index].opened) && b.mappings[i].opened)
+          .poll(() => (scenario === 'lost first answer' || a.mappings[i].opened) && b.mappings[i].opened)
           .toBe(true)
         await other.clock.fastForward(scenario === 'late original path' ? 4600 : 12_100)
         if (scenario === 'late original path') {
@@ -474,6 +477,9 @@ for (const scenario of [
         expect(await host.evaluate((p) => p.room.state.members.length)).toBe(2)
         expect(a6?.records || b6?.records || 0).toBe(0)
         expect(Math.min(a.records, b.records)).toBeGreaterThan(0)
+        if (a6 || b6) {
+          for (const net of [a, b]) expect(net.mappings[1].records).toBeGreaterThan(0)
+        }
       } else {
         const state = await guest.evaluate((p) => p.room.state)
         if (scenario === 'blocked') {
@@ -508,6 +514,78 @@ for (const scenario of [
       b.close()
       a6?.close()
       b6?.close()
+    }
+  })
+}
+
+// Keep network identities fixed; change only room ownership. B can receive
+// IPv4 on exactly one mapping. The v6 helper must not spend that mapping.
+for (const mapping of [2, 3]) {
+  test(`fixed endpoints ABBA, only B mapping ${mapping} accepts IPv4`, async ({
+    page,
+    baseURL,
+    launchOptions,
+    signald,
+  }, testInfo) => {
+    test.setTimeout(75_000)
+    const browser = await chromium.launch(launchOptions)
+    const results: { host: string; connected: boolean; game: boolean; ms: number }[] = []
+    try {
+      for (const owner of 'ABBA') {
+        const a = await gateway('8.8.8.8', { slots: 8 }),
+          b = await gateway('1.1.1.1', { slots: 8 }),
+          v6 = await gateway('2400:3200::1', { slots: 8 })
+        b.blockMappings = mapping - 1
+        b.blockFrom = mapping
+        route(a, b)
+        route(b, a)
+        const other = await browser.newPage({ baseURL })
+        const sample = { host: owner, connected: false, game: false, ms: 0 }
+        results.push(sample)
+        try {
+          const left = await peer(page, owner === 'A' ? 'Host' : 'Guest', a, b, undefined, v6, signald.url)
+          const right = await peer(other, owner === 'B' ? 'Host' : 'Guest', b, a, v6, undefined, signald.url)
+          const [host, guest] = owner === 'A' ? [left, right] : [right, left]
+          await host.evaluate((p) => p.room.create('ABBA', 2))
+          await expect.poll(() => host.evaluate((p) => !!p.room.state.code)).toBe(true)
+          const code = await host.evaluate((p) => p.room.state.code)
+          const start = performance.now()
+          await guest.evaluate((p, code) => p.joinLink(code, ''), code)
+          await expect
+            .poll(() => guest.evaluate((p) => p.room.state.phase), { timeout: 10500, intervals: [50, 100] })
+            .toBe('connected')
+          sample.ms = Math.round(performance.now() - start)
+          sample.connected = true
+          for (const end of [left, right]) await end.evaluate((p) => p.room.flags({ game: true }))
+          for (const end of [left, right]) {
+            await expect.poll(() => end.evaluate((p) => p.room.state.members.every((m) => m.game))).toBe(true)
+            await end.evaluate((p) =>
+              p.room.game(
+                p.room.state.members.find((m) => m.id !== p.room.state.me)!.id,
+                new Uint8Array(1500).fill(17),
+              ),
+            )
+          }
+          for (const end of [left, right]) {
+            await expect.poll(() => end.evaluate((p) => p.packets[0]?.bytes.length)).toBe(1500)
+            await expect.poll(() => end.evaluate((p) => p.openTransports())).toBe(1)
+            expect(await end.evaluate((p) => p.violations)).toEqual([])
+          }
+          sample.game = true
+          await Promise.all([left.evaluate((p) => p.close()), right.evaluate((p) => p.close())])
+        } finally {
+          await other.close()
+          a.close()
+          b.close()
+          v6.close()
+        }
+      }
+    } finally {
+      await browser.close()
+      await testInfo.attach('ABBA', {
+        body: JSON.stringify({ mapping, planned: 4, results }),
+        contentType: 'application/json',
+      })
     }
   })
 }

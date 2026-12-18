@@ -16,6 +16,18 @@ export function endpoint(input: string) {
 }
 
 interface Events {
+  observe?(
+    event:
+      | 'signal.connect'
+      | 'signal.ready'
+      | 'signal.closed'
+      | 'signal.rejected'
+      | 'signal.retry'
+      | 'signal.invalid'
+      | 'signal.sent'
+      | 'signal.stale'
+      | 'turn.timeout',
+  ): void
   retryGrace?(): number
   disconnected?(): void
   guestTurn?: boolean
@@ -62,7 +74,10 @@ export class Signal {
     if (pending) return pending.result
     let finish!: TurnRequest['finish']
     const result = new Promise<RTCIceServer[]>((resolve) => {
-      const timer = window.setTimeout(() => finish(), 3000)
+      const timer = window.setTimeout(() => {
+        this.events.observe?.('turn.timeout')
+        finish()
+      }, 3000)
       finish = (servers = []) => {
         clearTimeout(timer)
         this.turnPeers.delete(id)
@@ -78,6 +93,7 @@ export class Signal {
     return result
   }
   private disconnect() {
+    if (this.socket) this.events.observe?.('signal.closed')
     this.events.disconnected?.()
     clearTimeout(this.timer)
     this.turnEnabled = false
@@ -89,6 +105,7 @@ export class Signal {
   }
   private retry(message: string, rejected = false) {
     if (this.stopped) return
+    this.events.observe?.(rejected ? 'signal.rejected' : 'signal.retry')
     this.disconnect()
     const grace = !rejected && this.events.retryGrace?.()
     if (grace) {
@@ -107,6 +124,7 @@ export class Signal {
     try {
       box = await this.box
       if (this.stopped) return
+      this.events.observe?.('signal.connect')
       ws = this.socket = new WebSocket(this.url)
     } catch {
       this.retry(t('连不上邀请服务，请检查服务地址和安全设置'))
@@ -148,6 +166,7 @@ export class Signal {
           if (this.host && typeof owner === 'string') this.owner = owner
           clearTimeout(this.timer)
           this.attempts = 0
+          this.events.observe?.('signal.ready')
           this.events.ready(link === true)
         } else if (attached && validId) {
           if (type === 'turn') {
@@ -176,15 +195,17 @@ export class Signal {
           }
         }
       } catch {
-        /* Discard malformed or unauthenticated signaling. */
+        if (ws === this.socket) this.events.observe?.('signal.invalid')
       }
     }
   }
   async send(id: string, packet: string) {
     const ws = this.socket
     const data = await (await this.box).seal(packet)
-    if (ws && ws === this.socket && ws.readyState === WebSocket.OPEN)
+    if (ws && ws === this.socket && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'signal', id, data }))
+      this.events.observe?.('signal.sent')
+    } else this.events.observe?.('signal.stale')
   }
   stop() {
     this.stopped = true

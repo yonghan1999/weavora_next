@@ -161,6 +161,48 @@ export async function verifyIce(d: Verified, packet: string) {
   return payload
 }
 
+// Experimental concurrent credential preparation. A mailbox secret alone
+// must not allow another invite holder to spend a verified endpoint's grant.
+type TurnBinding = Pick<Description, 'room' | 'call' | 'from' | 'to' | 'expires'>
+function intentBody(binding: TurnBinding, attempt: string, recipient: string) {
+  const { room, call, from, to, expires } = binding
+  return encoder.encode(
+    'weavora/turn-intent/1/' + JSON.stringify([room, call, from, to, expires, attempt, recipient]),
+  )
+}
+export async function turnIntent(binding: TurnBinding, recipient: string) {
+  const { pair } = await device()
+  const attempt = nonce()
+  const sig = await crypto.subtle.sign(signing, pair.privateKey, intentBody(binding, attempt, recipient))
+  return 'prepare:' + attempt + '.' + encode(new Uint8Array(sig))
+}
+export async function verifyTurnIntent(binding: TurnBinding, sender: string, packet: string) {
+  const match = /^prepare:([\w-]{22})\.([\w-]{86})$/.exec(packet)
+  if (!match || binding.expires <= Date.now()) return false
+  const peer = await crypto.subtle.importKey('raw', decode(sender), curve, false, ['verify'])
+  const signature = decode(match[2])
+  return (
+    encode(signature) === match[2] &&
+    crypto.subtle.verify(signing, peer, signature, intentBody(binding, match[1], await deviceKey()))
+  )
+}
+
+// File manifests never share a signing domain with signaling or relay keys.
+export async function signFileManifest(body: string) {
+  const { pair } = await device()
+  const message = encoder.encode('weavora/file-manifest/1/' + body)
+  return encode(new Uint8Array(await crypto.subtle.sign(signing, pair.privateKey, message)))
+}
+export async function verifyFileManifest(sender: string, body: string, signature: string) {
+  if (!/^[\w-]{86}$/.test(signature)) return false
+  const key = await crypto.subtle.importKey('raw', decode(sender), curve, false, ['verify'])
+  const sig = decode(signature)
+  return (
+    encode(sig) === signature &&
+    crypto.subtle.verify(signing, key, sig, encoder.encode('weavora/file-manifest/1/' + body))
+  )
+}
+
 export async function sign(description: Description) {
   const { pair, key } = await device()
   const body = deflateSync(encoder.encode(JSON.stringify(description)))

@@ -75,6 +75,24 @@ export class ScreenShare {
   private audience = new Set<Peer>()
   private session?: string
   private invited = 0
+  private limit = Infinity
+  demand() {
+    if (!this.local || !this.invited) return 0
+    const { bitrate, total } = screenQualities[this.quality]
+    let sum = 0
+    for (const peer of this.audience)
+      if (peer.viewing)
+        sum +=
+          Math.min(peer.turn ? 600_000 : bitrate, total / this.invited) +
+          (this.sound ? (peer.turn ? 48_000 : 96_000) : 0)
+    return sum
+  }
+  setLimit(limit: number) {
+    if (this.limit === limit) return
+    this.limit = limit
+    if (this.session && this.local)
+      for (const peer of this.audience) if (peer.viewing) void this.sendVideo(peer, this.session)
+  }
   private quality: ScreenQuality = defaultScreenQuality
   private adjusting = false
   private local?: MediaStreamTrack
@@ -343,19 +361,30 @@ export class ScreenShare {
     const current = () => this.session === token && revision === peer.revision && this.audience.has(peer)
     if (!peer.viewing) {
       peer.viewing = true
+      if (Number.isFinite(this.limit))
+        for (const other of this.audience)
+          if (other !== peer && other.viewing) void this.sendVideo(other, token)
       this.publish()
     }
     // Cap the aggregate video budget even if everyone watches at once.
     // Apply it before attaching the track. Never change the microphone sender.
     const setup = async () => {
       if (!current() || !this.local) return
+      const audioCap = this.sound ? (peer.turn ? 48_000 : 96_000) : 0
+      const viewers = [...this.audience].filter((p) => p.viewing).length
+      const share = Math.floor(this.limit / Math.max(1, viewers)) - audioCap
+      if (share < 80_000) {
+        peer.scale = captureScale(this.local, peer.turn ? '480p15' : this.quality)
+        await Promise.all([sender.replaceTrack(null), peer.sound.sender.replaceTrack(null)])
+        return
+      }
       const params = sender.getParameters()
       if (!params.encodings.length) throw Error()
       const { bitrate, total, fps } = screenQualities[this.quality]
       // A relay cap belongs to the individual route. Preserve direct viewers'
       // quality and the original aggregate ceiling in a mixed room.
       const encoding = params.encodings[0]
-      encoding.maxBitrate = Math.min(peer.turn ? 600_000 : bitrate, Math.floor(total / this.invited))
+      encoding.maxBitrate = Math.min(share, peer.turn ? 600_000 : bitrate, Math.floor(total / this.invited))
       encoding.maxFramerate = peer.turn ? 15 : fps
       // Some capture sources ignore size constraints. Preserve their aspect ratio.
       peer.scale = captureScale(this.local, peer.turn ? '480p15' : this.quality)
@@ -390,6 +419,8 @@ export class ScreenShare {
     ++peer.revision
     peer.viewing = false
     const token = this.session
+    if (token && Number.isFinite(this.limit))
+      for (const other of this.audience) if (other.viewing) void this.sendVideo(other, token)
     for (const { sender } of [peer.video, peer.sound]) {
       void sender.replaceTrack(null).catch(() => {
         // Fail closed even if a previous replaceTrack was still pending.

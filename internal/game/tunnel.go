@@ -18,10 +18,32 @@ type Tunnel struct {
 // Close interrupts pending I/O and releases the helper's lifetime lease.
 func (t *Tunnel) Close() error { return t.shutdown() }
 
+// Adapter counters are local telemetry, never packets or WebRTC payloads.
+// The helper reports only a roster slot and the two deltas after SendPacket.
+const counterSize = 10
+
+func counterFrame(slot byte, ok, dropped uint32) []byte {
+	b := make([]byte, counterSize)
+	b[0], b[1] = 0x57, slot
+	binary.BigEndian.PutUint32(b[2:], ok)
+	binary.BigEndian.PutUint32(b[6:], dropped)
+	return b
+}
 func (t *Tunnel) Read() ([]byte, error) {
+	for {
+		b, err := t.readBridge()
+		if err != nil || len(b) != counterSize {
+			return b, err
+		}
+	}
+}
+func (t *Tunnel) readBridge() ([]byte, error) {
 	packet, err := readFrame(t.pipe)
 	if err != nil {
 		return nil, err
+	}
+	if len(packet) == counterSize && packet[0] == 0x57 && packet[1] > 0 && packet[1] <= 12 && packet[1] != t.ip[3] {
+		return packet, nil
 	}
 	if !t.ip.valid(packet, false) {
 		return nil, ErrPacket

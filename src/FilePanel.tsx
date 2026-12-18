@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import type { RoomEngine } from './contract'
+import { eligibleSize } from './fileAssist'
 import { canChooseFile } from './fileStorage'
 import type { FileTransfer } from './fileTransfers'
 import { err, Modal, type Notice } from './shared'
@@ -45,7 +46,7 @@ function status(f: FileTransfer) {
     case 'queued':
       return t('排队中')
     case 'paused':
-      return f.pausedHere ? t('已暂停') : t('对方已暂停')
+      return f.pausedHere ? t('已暂停') : f.budgetPaused ? t('网络拥挤，自动暂停') : t('对方已暂停')
     case 'reconnecting':
       return t('等待重连')
     case 'pending':
@@ -98,8 +99,13 @@ function NewFile({
   const connected = peers.filter((m) => m.status === 'connected')
   // Never silently redirect a selected file if the intended recipient leaves.
   const [target, select] = useState(connected.length === 1 ? connected[0].id : '')
+  const [additional, setAdditional] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null)
   const peer = connected.find((m) => m.id === target)
+  const candidates =
+    peer && files.length === 1 && eligibleSize(files[0].size) && room.files.canAssist(peer.id)
+      ? connected.filter((m) => m !== peer && room.files.canAssist(m.id))
+      : []
   const [preparing, setPreparing] = useState(false)
   const [error, setError] = useState('')
   const draft = useRef(0)
@@ -110,12 +116,20 @@ function NewFile({
     return () => {
       draft.current++
     }
-  }, [room, files, target])
+  }, [room, files, target, additional])
+  useLayoutEffect(() => setAdditional([]), [room, files, target])
   async function send() {
     if (!files.length || !peer || preparing) return
     const generation = draft.current
     setError('')
     try {
+      if (additional.length) {
+        if (additional.some((id) => !candidates.some((m) => m.id === id)))
+          throw Error(t('文件连接尚未就绪，请稍后重试'))
+        room.files.sendGroup([peer.id, ...additional], files[0])
+        close()
+        return
+      }
       if (!room.canShare(peer.id)) {
         setPreparing(true)
         await room.ensureSharing(peer.id)
@@ -165,6 +179,34 @@ function NewFile({
           ))}
         </select>
       </label>
+      {(candidates.length > 0 || additional.length > 0) && (
+        <fieldset className="file-assist" disabled={preparing}>
+          <legend>{t('增加接收者（互助实验）')}</legend>
+          {candidates.map((m) => (
+            <label className="row" key={m.id}>
+              <input
+                type="checkbox"
+                checked={additional.includes(m.id)}
+                disabled={!additional.includes(m.id) && additional.length >= 6}
+                onChange={(e) =>
+                  setAdditional(
+                    e.target.checked ? [...additional, m.id] : additional.filter((id) => id !== m.id),
+                  )
+                }
+              />
+              <bdi>
+                {m.name} · {m.ip}
+              </bdi>
+            </label>
+          ))}
+          {additional.some((id) => !candidates.some((m) => m.id === id)) && (
+            <button className="link" onClick={() => setAdditional([])}>
+              {t('队友已断开，清除额外接收者')}
+            </button>
+          )}
+          <p>{t('按选择顺序两人一组，双方同意后可直传文件块。未加入互助的接收者仍由你发送。')}</p>
+        </fieldset>
+      )}
       <input
         ref={input}
         type="file"
@@ -224,6 +266,8 @@ function NewFile({
 
 function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
   const incoming = f.direction === 'receive'
+  const [assist, setAssist] = useState(false)
+  const other = f.assist && room.state.members.find((m) => m.id === f.assist?.other)
   const peer = room.state.members.find((m) => m.id === f.peer)
   const progress = ['transferring', 'paused', 'reconnecting'].includes(f.status)
   async function run(action: 'accept' | 'reject' | 'cancel' | 'dismiss' | 'save' | 'pause' | 'resume') {
@@ -231,7 +275,8 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
       if (action === 'save') {
         save(f)
         room.files.downloadRequested(f.id)
-      } else await room.files[action](f.id)
+      } else if (action === 'accept') await room.files.accept(f.id, assist && !!other)
+      else await room.files[action](f.id)
     } catch (error) {
       notice(err(error))
     }
@@ -254,11 +299,30 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
       </small>
       {incoming && f.status === 'pending' && (
         <p>
-          {canChooseFile()
+          {canChooseFile() && !(f.assist?.seed && assist)
             ? t('接收时请选择空间足够的保存位置，文件校验通过后自动保存。')
             : t('请预留足够的磁盘空间。文件会暂存在本机，校验通过后请点击「保存文件」。')}
         </p>
       )}
+      {incoming && f.status === 'pending' && f.assist && other && (
+        <label className="row">
+          <input type="checkbox" checked={assist} onChange={(e) => setAssist(e.target.checked)} />
+          <span>
+            {f.assist.seed
+              ? t('同意在 2 分钟内将已核验的文件块直传给另一接收者，文件请手动保存：')
+              : t('同意从另一接收者直连接收文件块：')}{' '}
+            <bdi>
+              {other.name} · {other.ip}
+            </bdi>
+          </span>
+        </label>
+      )}
+      {incoming && f.assisting && (
+        <button className="link" onClick={() => room.files.revoke(f.id)}>
+          {t('停止文件互助')}
+        </button>
+      )}
+      {!!f.assistedBytes && <small>{t('已通过互助校验 {size}', { size: size(f.assistedBytes) })}</small>}
       {f.blob && (
         <p>
           {f.downloadRequestedAt === undefined

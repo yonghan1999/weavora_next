@@ -639,3 +639,30 @@ test('a one-sided ICE interruption recovers on the same authenticated channel', 
     }),
   ).toBe(true)
 })
+
+test('device budget pauses both endpoints, then resumes with small frames at exact ACK boundaries', async ({
+  page,
+}) => {
+  const linked = await peers(page)
+  await linked.evaluate(({ a, payload }) => {
+    a.owner['priority'] = () => ({ active: true, congested: false, paused: true, maxBps: 0 })
+    a.owner.send('B', new File([payload], 'budget.bin'))
+  })
+  await expect.poll(() => linked.evaluate(({ b }) => b.files[0]?.status)).toBe('pending')
+  await linked.evaluate(({ b }) => b.owner.accept(b.files[0].id))
+  await expect
+    .poll(() => linked.evaluate(({ a, b }) => [a.files[0]?.status, b.files[0]?.status, b.sizes.length]))
+    .toEqual(['paused', 'paused', 0])
+  await linked.evaluate(({ a }) => {
+    a.owner['priority'] = () => ({ active: false, congested: false, chunkBytes: 2048, maxBps: 4_000_000 })
+  })
+  await expect
+    .poll(() => linked.evaluate(({ a, b }) => [a.files[0]?.status, b.files[0]?.status]))
+    .toEqual(['complete', 'complete'])
+  expect(
+    await linked.evaluate(async ({ b, payload }) => {
+      const data = new Uint8Array(await b.files[0].blob!.arrayBuffer())
+      return [Math.max(...b.sizes), data.length === payload.length && data.every((n, i) => n === payload[i])]
+    }),
+  ).toEqual([2078, true])
+})

@@ -1,3 +1,12 @@
+import {
+  AssistedCopy,
+  eligibleSize,
+  offerFor,
+  prefixHash,
+  type AssistOffer,
+  type AssistContext,
+  type Route,
+} from './fileAssist'
 import type { FilePressure } from './filePressure'
 import { FilePacer, header, chunkSize, ackSize } from './filePacer'
 import { t } from './i18n'
@@ -29,6 +38,10 @@ export interface FileTransfer {
   blob?: Blob
   finishedAt?: number
   downloadRequestedAt?: number
+  assist?: AssistOffer
+  assisting?: boolean
+  assistedBytes?: number
+  budgetPaused?: boolean
 }
 
 const maxCards = 16
@@ -55,6 +68,14 @@ type Job = {
   key?: string
   epoch: number
   checkpoints: Map<number, Uint8Array<ArrayBuffer>>
+  throttled?: boolean
+  consent?: boolean
+  copy?: AssistedCopy
+  seed?: Job
+  assistLimit?: number
+  storedBlocks?: number
+  granting?: boolean
+  assistTimer?: number
   remotePaused?: boolean
   pauseAt?: number
   sample?: { time: number; offset: number }
@@ -78,13 +99,10 @@ function valid(name: unknown, size: unknown) {
   )
 }
 
-// A rolling checksum over the fixed-size, ordered frames. Both ends keep
+// A rolling checksum over the ordered wire frames. Both ends keep
 // a bounded window of 32-byte digests, regardless of file size.
 async function nextHash(job: Job, bytes: Uint8Array<ArrayBuffer>) {
-  const block = new Uint8Array(32 + bytes.length)
-  block.set(job.hash)
-  block.set(bytes, 32)
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', block))
+  return prefixHash(job.hash, bytes)
 }
 
 function checksum(hash: Uint8Array) {
@@ -101,12 +119,138 @@ export class FileTransfers {
   private channels = new Map<string, RTCDataChannel>()
   private jobs = new Map<string, Job>()
   private closed = false
+  private serving = false
 
   constructor(
     private changed: (files: FileTransfer[]) => void,
     private priority: (peer: string) => FilePressure = () => ({ active: false, congested: false }),
+    private context?: () => AssistContext,
   ) {}
 
+  private route(id: string): Route | undefined {
+    const ctx = this.context?.(),
+      key = this.devices.get(id),
+      channel = this.channels.get(id)
+    if (ctx && ctx.direct(id) && key && channel?.readyState === 'open' && !this.metered.has(id))
+      return { ctx: { ...ctx }, key, channel }
+  }
+  canAssist(peer: string) {
+    return !!this.route(peer)
+  }
+  private copy(source: string, other: string, group: string) {
+    return new AssistedCopy(
+      {
+        route: (id) => this.route(id),
+        post: (id, p) => this.post(id, p),
+        pressure: (id) => (this.busy('send') ? { active: false, congested: true } : this.priority(id)),
+      },
+      source,
+      other,
+      group,
+    )
+  }
+  private assistant(peer: string, group: string) {
+    for (const job of this.jobs.values()) {
+      const offer = job.info.assist
+      if (job.consent && offer?.group === group && offer.other === peer && job.info.direction === 'receive')
+        return job
+    }
+  }
+  private releaseAssist(job: Job) {
+    clearTimeout(job.assistTimer)
+    job.copy?.stop()
+    job.copy = undefined
+    job.consent = job.granting = job.info.assisting = false
+  }
+  revoke(id: string) {
+    const job = this.jobs.get(id)
+    if (!job?.consent || job.info.direction !== 'receive') return
+    this.control(job, 'assistStop')
+    if (job.info.assist?.seed) this.releaseAssist(job)
+    else {
+      if (job.info.assist)
+        this.post(job.info.assist.other, { type: 'assistRevoke', id: job.info.assist.group })
+      job.copy?.stop()
+      job.info.assisting = false
+    }
+    this.emit()
+  }
+  private async startAssisted(job: Job) {
+    const { info, seed, copy, file } = job
+    const epoch = job.epoch
+    this.pauseChanged(job)
+    const checkpoints = new Map<number, Uint8Array<ArrayBuffer>>()
+    if (seed?.consent && seed.info.status === 'complete' && file && copy?.live()) {
+      const granted = await copy.issue(file, [seed.wire, job.wire], checkpoints).catch(() => false)
+      if (!active(job) || epoch !== job.epoch) return
+      if (granted) {
+        job.assistLimit = info.size
+        job.checkpoints = new Map([...job.checkpoints, ...checkpoints])
+        info.assisting = true
+        this.progress(job, true)
+        return
+      }
+    }
+    this.releaseAssist(job)
+    if (!this.control(job, 'assistPlain')) return this.fail(job, t(disconnected))
+    this.begin(job)
+  }
+  private grant(job: Job, body: string, signature: string) {
+    const { info, copy } = job,
+      offer = info.assist
+    if (
+      !offer ||
+      !job.consent ||
+      job.granting ||
+      !copy ||
+      info.direction !== 'receive' ||
+      (offer.seed ? info.status !== 'complete' : !active(job))
+    )
+      return
+    job.granting = true
+    const epoch = job.epoch
+    job.writes = job.writes
+      .then(async () => {
+        const verified = await copy
+          .authorize(offer, job.wire, info.name, info.size, body, signature)
+          .catch(() => false)
+        if (epoch !== job.epoch || this.closed) return
+        if (offer.seed) {
+          if (!verified || !info.blob || !job.consent) return this.revoke(info.id)
+          return copy.seed(info.blob, () => this.revoke(info.id))
+        }
+        if (verified) {
+          await copy.collect(
+            () => job.epoch === epoch && info.status === 'transferring',
+            (index) => {
+              this.control(job, 'assistSaved', { index })
+              this.progress(job)
+            },
+            async (part) => {
+              if (!active(job) || job.epoch !== epoch) return
+              const hash = await nextHash(job, part)
+              if (!active(job) || job.epoch !== epoch) return
+              await job.destination!.write(part)
+              job.hash = hash
+              job.cursor = info.bytes += part.length
+              info.assistedBytes = info.bytes
+              if (active(job)) this.progress(job, true)
+            },
+          )
+        }
+        if (epoch !== job.epoch || !active(job)) return
+        this.releaseAssist(job)
+        if (!this.control(job, 'assistPrefix', { bytes: info.bytes, sum: checksum(job.hash) }))
+          return this.fail(job, t(disconnected))
+        this.progress(job, true)
+      })
+      .catch(() => this.fail(job, t(storageError)))
+  }
+  metrics(peer: string) {
+    for (const job of this.jobs.values())
+      if (job.file && job.info.peer === peer && job.pacer)
+        return { fileInFlight: Math.max(0, job.info.bytes - job.cursor), fileAckMs: job.pacer.lastAckMs }
+  }
   // Only an admitted, authenticated per-peer channel can carry file data.
   // A teammate forwarding game or voice packets cannot initiate transfers.
   busyWith(peer: string) {
@@ -164,8 +308,15 @@ export class FileTransfers {
     }
     channel.onmessage = ({ data }) => {
       if (this.channels.get(peer) !== channel) return
-      if (data instanceof ArrayBuffer) return this.chunk(peer, data)
-      if (typeof data !== 'string' || data.length > 1024) return
+      if (data instanceof ArrayBuffer) {
+        if (data.byteLength >= 28 && new Uint8Array(data, 0, 1)[0] === 0) {
+          const group = String.fromCharCode(...new Uint8Array(data, 1, 22))
+          this.assistant(peer, group)?.copy?.receive(data)
+          return
+        }
+        return this.chunk(peer, data)
+      }
+      if (typeof data !== 'string' || data.length > 4096) return
       let packet
       try {
         packet = JSON.parse(data)
@@ -174,6 +325,34 @@ export class FileTransfers {
       }
       if (typeof packet?.id !== 'string' || !/^[\w-]{22}$/.test(packet.id)) return
       const { id, type, name, size, sum, bytes } = packet
+      if (data.length > 1024 && type !== 'assistGrant') return
+      if (type === 'assistRevoke') {
+        const target = this.assistant(peer, id)
+        if (target?.info.assist?.seed) this.revoke(target.info.id)
+        return
+      }
+      if (type === 'assistPull' || type === 'assistHave' || type === 'assistStored') {
+        const target = this.assistant(peer, id)
+        if (!target || !commands.take(1, 10)) return
+        if (
+          type === 'assistPull' &&
+          target.info.assist?.seed &&
+          target.copy &&
+          !this.serving &&
+          !this.busy('send')
+        ) {
+          this.serving = true
+          void target.copy
+            .supply(packet.index)
+            .catch(() => this.revoke(target.info.id))
+            .finally(() => {
+              this.serving = false
+            })
+        }
+        if (type === 'assistHave' && !target.info.assist?.seed) target.copy?.have(packet.mask)
+        if (type === 'assistStored' && target.info.assist?.seed) target.copy?.stored(packet.index)
+        return
+      }
       const job = this.lookup(peer, id)
       if (type === 'offer') {
         if (job || !valid(name, size) || !offers.take(1, 2)) return
@@ -181,11 +360,55 @@ export class FileTransfers {
           this.post(peer, { type: 'busy', id })
           return
         }
-        this.add(peer, id, name, size)
+        const offer = offerFor(packet.assist, size)
+        const eligible =
+          offer &&
+          offer.other !== peer &&
+          this.route(peer) &&
+          this.route(offer.other) &&
+          !this.assistant(offer.other, offer.group)
+        this.add(peer, id, name, size, undefined, eligible ? offer : undefined)
         return
       }
       if (!job) return
       const { direction, status } = job.info
+      if (type === 'assistGrant') return this.grant(job, packet.body, packet.signature)
+      if (type === 'assistStop' && job.info.assist && commands.take(1, 5)) {
+        if (job.info.assist.seed) this.releaseAssist(job)
+        else if (job.seed?.consent) {
+          this.control(job.seed, 'assistStop')
+          this.releaseAssist(job.seed)
+        }
+        this.emit()
+        return
+      }
+      if (type === 'assistPlain' && direction === 'receive' && job.consent && !job.granting) {
+        this.releaseAssist(job)
+        this.emit()
+        return
+      }
+      if (
+        type === 'assistSaved' &&
+        direction === 'send' &&
+        job.info.assisting &&
+        packet.index === (job.storedBlocks ?? 0) &&
+        packet.index < 16
+      ) {
+        job.storedBlocks = packet.index + 1
+        this.progress(job)
+        return
+      }
+      if (type === 'assistPrefix' && job.info.assisting && direction === 'send' && active(job)) {
+        const hash = job.checkpoints.get(bytes)
+        if (!hash || checksum(hash) !== sum) return this.fail(job, t(invalid))
+        job.assistLimit = undefined
+        job.cursor = job.info.bytes = job.info.assistedBytes = bytes
+        job.hash = hash
+        job.checkpoints.clear()
+        job.checkpoints.set(bytes, hash)
+        this.releaseAssist(job)
+        return this.begin(job)
+      }
       // ICE can briefly disconnect on just one end. A receiver announces
       // readiness, then waits for the sender's ordered barrier before
       // reporting its checkpoint. This also handles an early, lost resync.
@@ -233,7 +456,7 @@ export class FileTransfers {
           Number.isSafeInteger(bytes) &&
           bytes > job.cursor &&
           bytes <= job.info.bytes &&
-          (bytes === job.info.size || bytes % chunkSize === 0)
+          job.checkpoints.has(bytes)
         ) {
           job.cursor = bytes
           job.pacer?.acknowledged(performance.now(), bytes)
@@ -243,7 +466,9 @@ export class FileTransfers {
           if (type === 'busy') this.finish(job, 'failed', t('对方正在传输其他文件，请稍后重试'))
           if (type === 'accept') {
             job.checkpoints.set(job.info.bytes, job.hash)
-            this.begin(job)
+            job.consent = !!job.info.assist && packet.assist === true
+            if (job.seed && job.consent) void this.startAssisted(job).catch(() => this.fail(job, t(invalid)))
+            else this.begin(job)
           }
         }
       } else if (type === 'end' && status !== 'reconnecting') {
@@ -269,6 +494,10 @@ export class FileTransfers {
     this.devices.delete(peer)
     for (const job of this.jobs.values()) {
       const info = job.info
+      if (info.assist && (info.peer === peer || info.assist.other === peer)) {
+        job.copy?.stop()
+        if (info.assist.seed && job.consent) this.releaseAssist(job)
+      }
       if (info.peer !== peer || !active(job) || info.status === 'reconnecting') continue
       if (job.key && info.status === 'queued') continue
       // Retain only an accepted stream for this room and authenticated key.
@@ -284,6 +513,8 @@ export class FileTransfers {
   private suspend(job: Job) {
     if (job.info.status === 'reconnecting') return
     ++job.epoch
+    this.releaseAssist(job)
+    job.throttled = false
     job.info.status = 'reconnecting'
     job.info.rate = undefined
     job.sample = undefined
@@ -331,11 +562,12 @@ export class FileTransfers {
         type !== 'checkpoint' ||
         !hash ||
         bytes < job.cursor ||
-        bytes > info.bytes ||
+        bytes > (job.assistLimit ?? info.bytes) ||
         checksum(hash) !== sum
       )
         return this.fail(job, t(invalid))
       job.hash = hash
+      job.assistLimit = undefined
       info.bytes = job.cursor = bytes
       job.checkpoints.clear()
       job.checkpoints.set(bytes, hash)
@@ -367,7 +599,8 @@ export class FileTransfers {
   private pauseChanged(job: Job) {
     const { info } = job
     const wasPaused = info.status === 'paused'
-    const paused = info.pausedHere || job.remotePaused
+    info.budgetPaused = job.throttled
+    const paused = info.pausedHere || job.remotePaused || job.throttled
     info.status = paused ? 'paused' : 'transferring'
     job.pauseAt = paused ? (job.pauseAt ?? info.bytes) : undefined
     info.rate = undefined
@@ -399,13 +632,49 @@ export class FileTransfers {
       !!job.info.pausedHere === paused
     )
       return
-    if (!this.control(job, paused ? 'pause' : 'continue')) return this.fail(job, t(disconnected))
+    if (!job.throttled && !this.control(job, paused ? 'pause' : 'continue'))
+      return this.fail(job, t(disconnected))
     job.info.pausedHere = paused
     this.pauseChanged(job)
   }
 
   send(peer: string, file: File) {
     this.sendMany(peer, [file])
+  }
+
+  // Pair recipients in selection order. Each grant is scoped to one pair,
+  // so a helper never learns the rest of the distribution list or serves
+  // more than one peer. An unpaired recipient gets an ordinary transfer.
+  sendGroup(recipients: string[], file: File) {
+    if (
+      recipients.length < 2 ||
+      recipients.length > 7 ||
+      new Set(recipients).size !== recipients.length ||
+      !eligibleSize(file.size) ||
+      recipients.some((id) => !this.route(id))
+    )
+      throw Error(t('文件互助需要 2 到 7 名直连队友和一份 256 KiB 到 4 MiB 的文件。'))
+    if (!valid(file.name, file.size)) throw Error(t('文件名无效，请重命名后再发送'))
+    if (this.busy('send')) throw Error(t('请等待上一个文件发送完成'))
+    if (!this.space(recipients.length)) throw Error(t('请先清理已完成的文件'))
+    for (let i = 0; i < recipients.length; i += 2) {
+      const seed = recipients[i],
+        target = recipients[i + 1]
+      if (!target) {
+        this.add(seed, nonce(), file.name, file.size, file)
+        break
+      }
+      const group = nonce()
+      const first = this.add(seed, nonce(), file.name, file.size, file, { group, seed: true, other: target })
+      const second = this.add(target, nonce(), file.name, file.size, file, {
+        group,
+        seed: false,
+        other: seed,
+      })
+      second.copy = this.copy(seed, target, group)
+      second.seed = first
+    }
+    this.next()
   }
 
   sendMany(peer: string, files: File[]) {
@@ -433,30 +702,44 @@ export class FileTransfers {
       return this.finish(queued, 'failed', t(disconnected))
     queued.info.status = 'pending'
     const { name, size } = queued.info
-    if (!this.control(queued, 'offer', { name, size })) this.finish(queued, 'failed', t(disconnected))
+    if (!this.control(queued, 'offer', { name, size, assist: queued.info.assist }))
+      this.finish(queued, 'failed', t(disconnected))
     else this.progress(queued, true)
   }
 
-  async accept(id: string) {
+  async accept(id: string, assist = false) {
     const job = this.incoming(id)
     if (!job) return
     job.info.status = 'choosing'
     this.emit()
     try {
-      const destination = await openDestination(id, job.info.name, () => active(job))
+      const { peer, assist: offer } = job.info
+      if (assist && offer && !this.assistant(offer.other, offer.group)) {
+        job.copy = this.copy(peer, offer.other, offer.group)
+        job.consent = job.copy.live()
+      }
+      const destination = await openDestination(
+        id,
+        job.info.name,
+        () => active(job),
+        !!job.consent && !!offer?.seed,
+      )
       if (!destination) return
       if (!active(job)) return destination.discard()
       job.destination = destination
     } catch (error) {
       if (!active(job)) return
       if (error instanceof DOMException && error.name === 'AbortError') {
+        this.releaseAssist(job)
         job.info.status = 'pending'
         this.emit()
         return
       }
       return this.fail(job, t(storageError))
     }
-    if (!this.control(job, 'accept')) return this.finish(job, 'failed', t(disconnected))
+    job.info.assisting = job.consent = !!job.consent && !!job.copy?.live()
+    if (!this.control(job, 'accept', { assist: job.consent }))
+      return this.finish(job, 'failed', t(disconnected))
     this.begin(job)
   }
 
@@ -470,6 +753,7 @@ export class FileTransfers {
   cancel(id: string) {
     const job = this.jobs.get(id)
     if (!job || !active(job)) return
+    if (job.consent && job.info.direction === 'receive') this.revoke(id)
     if (job.info.status !== 'queued') this.control(job, 'cancel')
     this.finish(job, 'cancelled')
   }
@@ -486,6 +770,7 @@ export class FileTransfers {
   dismiss(id: string) {
     const job = this.jobs.get(id)
     if (!job || active(job)) return
+    this.revoke(id)
     void job.destination?.discard()
     this.jobs.delete(id)
     this.emit()
@@ -495,6 +780,7 @@ export class FileTransfers {
     if (this.closed) return
     this.closed = true
     for (const job of this.jobs.values()) {
+      this.releaseAssist(job)
       if (active(job)) this.control(job, 'cancel')
       clearTimeout(job.timer)
       job.info.status = 'cancelled'
@@ -530,7 +816,7 @@ export class FileTransfers {
     return true
   }
 
-  private add(peer: string, wire: string, name: string, size: number, file?: File) {
+  private add(peer: string, wire: string, name: string, size: number, file?: File, assist?: AssistOffer) {
     // Receiver's local ID is independent of the counterparty's chosen nonce.
     const info: FileTransfer = {
       id: nonce(),
@@ -539,6 +825,7 @@ export class FileTransfers {
       name,
       size,
       bytes: 0,
+      assist,
       status: file ? 'queued' : 'pending',
     }
     const job: Job = {
@@ -596,6 +883,15 @@ export class FileTransfers {
 
   private finish(job: Job, status: FileTransfer['status'], error?: string) {
     clearTimeout(job.timer)
+    if (job.seed) {
+      if (job.seed.consent) this.control(job.seed, 'assistStop')
+      this.releaseAssist(job.seed)
+      job.seed = undefined
+    }
+    if (job.info.assist?.seed && status === 'complete' && job.consent) {
+      if (job.info.direction === 'receive')
+        job.assistTimer = window.setTimeout(() => this.revoke(job.info.id), 120_000)
+    } else this.releaseAssist(job)
     job.file = undefined
     ++job.epoch
     job.checkpoints.clear()
@@ -642,8 +938,11 @@ export class FileTransfers {
     let batch = new Uint8Array()
     const ready = () => {
       const pressure = this.priority(info.peer)
-      const limit = pressure.active || pressure.congested ? bufferLimit / 2 : bufferLimit
+      const limit =
+        pressure.chunkBytes ?? (pressure.active || pressure.congested ? bufferLimit / 2 : bufferLimit)
       return (
+        !pressure.paused &&
+        pressure.maxBps !== 0 &&
         info.status !== 'paused' &&
         channel.bufferedAmount <= limit &&
         info.bytes - job.cursor < pacer.window(pressure)
@@ -653,7 +952,15 @@ export class FileTransfers {
       const started = performance.now()
       while (current() && !ready()) {
         const now = performance.now()
-        const paused = info.status === 'paused'
+        const allowance = this.priority(info.peer)
+        const throttled = !!allowance.paused || allowance.maxBps === 0
+        if (throttled !== !!job.throttled) {
+          job.throttled = throttled
+          if (!info.pausedHere && !this.control(job, throttled ? 'pause' : 'continue'))
+            return this.fail(job, t(disconnected))
+          this.pauseChanged(job)
+        }
+        const paused = info.status === 'paused' || throttled
         if (paused || now - started >= 80) pacer.blocked(now, paused)
         await pause(paused ? 100 : 5)
       }
@@ -661,17 +968,20 @@ export class FileTransfers {
       // Amortize disk reads without reserving channel capacity. A restart
       // discards this local batch and reads from the verified offset.
       if (!batch.length) {
-        const end = Math.min(info.size, info.bytes + 8 * chunkSize)
+        const end = Math.min(info.size, (Math.floor(info.bytes / chunkSize) + 8) * chunkSize)
         batch = new Uint8Array(await file!.slice(info.bytes, end).arrayBuffer())
         if (!current()) return
         if (batch.length !== end - info.bytes) throw Error()
       }
-      const part = batch.subarray(0, chunkSize)
+      // Keep the original acknowledgement boundaries so resume checkpoints
+      // remain exact when the device budget changes in mid-transfer.
+      const size = Math.max(1024, Math.min(this.priority(info.peer).chunkBytes ?? chunkSize, chunkSize))
+      const part = batch.subarray(0, Math.min(size, chunkSize - (info.bytes % chunkSize)))
       const hash = await nextHash(job, part)
       const wait = next - performance.now()
       if (wait >= 1) await pause(Math.floor(wait))
       if (!current()) return
-      if (!ready()) continue
+      if (!ready() || part.length > (this.priority(info.peer).chunkBytes ?? chunkSize)) continue
       const frame = new Uint8Array(header + part.byteLength)
       frame.set(key)
       new DataView(frame.buffer).setBigUint64(key.length, BigInt(info.bytes))
@@ -712,11 +1022,13 @@ export class FileTransfers {
     const length = data.byteLength - header
     if (
       !destination ||
+      (job.consent && !info.assist?.seed) ||
       (info.status !== 'transferring' && info.status !== 'paused') ||
       (job.pauseAt !== undefined && job.cursor + length - job.pauseAt > receiveWindow) ||
       job.finishing ||
       !length ||
-      length !== Math.min(chunkSize, info.size - job.cursor) ||
+      length > Math.min(chunkSize - (job.cursor % chunkSize), info.size - job.cursor) ||
+      (length < 1024 && job.cursor + length !== info.size && (job.cursor + length) % chunkSize !== 0) ||
       new DataView(data).getBigUint64(22) !== BigInt(job.cursor) ||
       job.cursor - info.bytes + length > receiveWindow
     )

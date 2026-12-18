@@ -12,6 +12,7 @@ import {
   ScanLine,
   ShieldCheck,
 } from 'lucide-react'
+import { ConnectionReport } from './ConnectionReport'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
 import { joinLink, signalInvite } from './inviteLink'
 import { NumberCard } from './NumberInvite'
@@ -170,6 +171,7 @@ function AnswerTime({ deadline, confirm = false }: { deadline: number; confirm?:
 
 export function ConnectionProblem({
   issue,
+  report,
   notice,
   host,
   close,
@@ -177,6 +179,7 @@ export function ConnectionProblem({
   retry,
 }: {
   issue: ConnectionIssue
+  report?: RoomEngine | string
   notice: Notice
   host: boolean
   close: () => void
@@ -199,6 +202,7 @@ export function ConnectionProblem({
           text={[issue.title, issue.candidates, issue.advice].join('\n')}
         />
         <small>{t('不会复制 IP 地址、邀请码或密码。')}</small>
+        {report && <ConnectionReport source={report} notice={notice} inline />}
       </details>
       <div className="row actions">
         <button className="link" onClick={settings}>

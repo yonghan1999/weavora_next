@@ -6,7 +6,7 @@ const maxUrl = 34_000
 const longestSide = 640
 const header = 'data:image/jpeg;base64,'
 
-export async function chatImage(file: File) {
+export async function chatImage(file: File, budget = maxUrl) {
   if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || !file.size || file.size > 16 * 1024 ** 2)
     throw Error(t('聊天图片支持 16 MB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。'))
   let bitmap: ImageBitmap | undefined
@@ -34,7 +34,7 @@ export async function chatImage(file: File) {
           raw = raw.slice(0, start) + raw.slice(start + 2 + length)
         }
         const image = header + btoa(raw)
-        if (image.length <= maxUrl && validImage(image)) return image
+        if (image.length <= Math.min(maxUrl, budget) && validImage(image)) return image
       }
     }
   } catch {

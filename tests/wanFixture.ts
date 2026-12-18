@@ -210,6 +210,12 @@ export async function peer(
       const iceKey = (sdp: string) => sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1] ?? ''
       async function authorize(packet: string) {
         const signed = await verify(packet)
+        if (signed.ipv6) {
+          const extra = candidates(signed.ipv6)
+          if (!remote6 || !extra.length || !iceKey(signed.ipv6) || iceKey(signed.ipv6) === iceKey(signed.sdp))
+            throw Error('Expected independent IPv6 credentials')
+          for (const line of extra) checkCandidate(line, [remote6])
+        }
         if (signed.turn) {
           if (
             (!service && !granted) ||
@@ -250,10 +256,19 @@ export async function peer(
       let sawHost = false
       window.RTCPeerConnection = class extends RTCPeerConnection {
         private delayedInterface = false
+        private helperOnly = false
         constructor(config?: RTCConfiguration) {
           if (fault === 'unavailable relay' && config?.iceTransportPolicy === 'relay')
             throw Error('TURN not supported on this device')
           const urls = config?.iceServers ?? []
+          // An automatic IPv6 probe may use just the configured v6 endpoint
+          // or start empty and install only the authenticated desktop helper.
+          const helperOnly = !!desktop && !urls.length
+          const probe =
+            signal &&
+            local6 &&
+            !config?.iceCandidatePoolSize &&
+            (helperOnly || (configured.includes(local6) && urls.length === 1 && urls[0].urls === local6.url))
           if (granted && config?.iceTransportPolicy === 'relay') {
             if (
               urls.length !== 1 ||
@@ -264,11 +279,15 @@ export async function peer(
               throw Error('Only the isolated coturn instance is allowed')
             if (plain && service) config = { ...config, iceServers: [{ ...urls[0], urls: service.turnUrl }] }
           } else if (
-            urls.length !== configured.length ||
-            !configured.every((e) => urls.some((server) => server.urls === e.url))
-          )
+            !probe &&
+            (urls.length !== configured.length ||
+              !configured.every((e) => urls.some((server) => server.urls === e.url)))
+          ) {
+            violations.push('unexpected STUN endpoints')
             throw Error('Only the test STUN endpoints are allowed')
+          }
           super(config)
+          this.helperOnly = helperOnly
           nativePCs.push(this)
           if (fault === 'slow reverse interface' && this === nativePCs[1]) {
             this.delayedInterface = true
@@ -289,8 +308,8 @@ export async function peer(
           if (
             !desktop ||
             self?.urls !== nativeURL ||
-            rest.length !== 1 ||
-            ![rest[0].urls].flat().includes(local.url)
+            rest.length !== (this.helperOnly ? 0 : 1) ||
+            (!this.helperOnly && String(rest[0].urls) !== local.url)
           ) {
             violations.push('unexpected local endpoint')
             throw Error('Unexpected desktop discovery endpoint')
@@ -403,6 +422,7 @@ export async function peer(
         round: number
         turn: boolean
         candidates: number
+        independentV6: boolean
         type: string
         call: string
         previous?: string
@@ -468,6 +488,7 @@ export async function peer(
                   round: signed.round!,
                   turn: !!signed.turn,
                   candidates: candidates(signed.sdp).length,
+                  independentV6: !!signed.ipv6,
                   previous: signed.previous,
                   call: signed.call,
                   key: signed.key,

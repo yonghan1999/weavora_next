@@ -17,6 +17,7 @@ import {
   Volume2,
   Waypoints,
 } from 'lucide-react'
+import { ConnectionReport } from './ConnectionReport'
 import { type RoomEngine, type Member } from './contract'
 import { type Voice } from './audio'
 import { Chat } from './Chat'
@@ -169,6 +170,7 @@ export function RoomView({
                     : t('等待队友加入')}
               </small>
             )}
+            <ConnectionReport source={room} notice={notice} />
             {!!s.relayPairs && (
               <small className="row relay-status">
                 <Waypoints size={15} />

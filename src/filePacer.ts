@@ -14,6 +14,7 @@ export class FilePacer {
   private target = MiB
   private ceiling = idle
   private sample?: { at: number; bytes: number }
+  lastAckMs?: number
   private lastBackoff = -Infinity
   private minPing = Infinity
   private baselineAt = 0
@@ -62,6 +63,7 @@ export class FilePacer {
     }
     if (sent === undefined) return
     const delay = now - sent
+    this.lastAckMs = delay
     if (delay <= this.bestAck || now - this.bestAt >= 30000) {
       this.bestAck = delay
       this.bestAt = now
@@ -121,6 +123,6 @@ export class FilePacer {
       }
       this.sample = { at: now, bytes: written }
     }
-    return this.target
+    return Math.min(this.target, (pressure.maxBps ?? Infinity) / 8)
   }
 }

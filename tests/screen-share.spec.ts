@@ -102,10 +102,7 @@ async function setup(browser: Browser, page: Page, count: number, run: (players:
       players.map(({ client }) =>
         expect
           .poll(() =>
-            client.evaluate(
-              ({ room }) =>
-                [...room['links'].values()].filter((l) => l.active && l.screen.readyState === 'open').length,
-            ),
+            client.evaluate(({ room }) => [...room['links'].keys()].filter((id) => room.canShare(id)).length),
           )
           .toBe(count - 1),
       ),
@@ -153,6 +150,44 @@ async function encoding(sender: Player, viewer: Player, fps: number, bitrate: nu
     )
     .toEqual([fps, bitrate])
 }
+
+test('open channels alone cannot authorize a stale or disconnected sharing path', async ({
+  browser,
+  page,
+}) => {
+  await setup(browser, page, 2, async ([a, b]) => {
+    const states = await a.client.evaluate(({ room }, peer) => {
+      const link = room['links'].get(peer)!
+      const pc = link.pc
+      const eligible = () => [room.canShare(peer), room.files.canAssist(peer)]
+      const states = [eligible()]
+      Object.defineProperty(pc, 'connectionState', { configurable: true, value: 'disconnected' })
+      states.push(eligible())
+      Reflect.deleteProperty(pc, 'connectionState')
+      room['keys'].set(peer, 'other-device')
+      states.push(eligible())
+      room['keys'].set(peer, link.key)
+      link.selected = undefined
+      states.push(eligible())
+      link.selected = { relay: 1, host: 1, srflx: 0, prflx: 0 }
+      states.push(eligible())
+      link.selected = { relay: 0, host: 2, srflx: 0, prflx: 0 }
+      states.push(eligible())
+      room['detachSharing'](link)
+      states.push(eligible())
+      return states
+    }, b.id)
+    expect(states[0][0]).toBe(true)
+    expect(states.slice(1)).toEqual([
+      [false, false],
+      [false, false],
+      [true, false],
+      [true, false],
+      [true, true],
+      [false, false],
+    ])
+  })
+})
 
 test('1080p30 honors the shared upload cap and live changes keep the same source and viewers', async ({
   browser,

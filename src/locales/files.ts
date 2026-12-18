@@ -1,4 +1,16 @@
 export default {
+  '文件互助需要 2 到 7 名直连队友和一份 256 KiB 到 4 MiB 的文件。':
+    'File assistance requires 2–7 direct peers and one file between 256 KiB and 4 MiB.',
+  '网络拥挤，自动暂停': 'Paused automatically due to congestion',
+  '增加接收者（互助实验）': 'Additional recipients (experimental assistance)',
+  '队友已断开，清除额外接收者': 'A teammate disconnected. Clear additional recipients',
+  '按选择顺序两人一组，双方同意后可直传文件块。未加入互助的接收者仍由你发送。':
+    'Recipients are paired in selection order. Each pair can exchange blocks if both opt in. You send directly to anyone who opts out.',
+  '同意在 2 分钟内将已核验的文件块直传给另一接收者，文件请手动保存：':
+    'Allow direct uploads of verified blocks to this recipient for up to 2 minutes. Save your copy manually:',
+  '同意从另一接收者直连接收文件块：': 'Allow direct downloads of file blocks from this recipient:',
+  停止文件互助: 'Stop file assistance',
+  '已通过互助校验 {size}': 'Verified {size} from another recipient',
   '文件连接已断开，请重新发送': 'File transfer disconnected. Send the file again.',
   '无法写入文件，请检查磁盘空间和保存权限后重试':
     'Can’t write the file. Check disk space and save permissions.',

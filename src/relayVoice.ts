@@ -1,3 +1,4 @@
+import { notifyVoice } from './voiceHealth'
 import { t } from './i18n'
 
 // Relay the same processed mono track used for direct WebRTC. Each encrypted
@@ -29,11 +30,16 @@ export class RelayVoice {
   private receivers = new Set<() => void>()
   private closed = false
   private warned = false
+  private ceiling = bitrate
+  setLimit(bps: number) {
+    this.ceiling = Math.min(bitrate, Math.max(16_000, bps))
+  }
 
   constructor(
     private track: MediaStreamTrack,
     private send: (data: Uint8Array) => void,
     private report: (msg: string) => void,
+    private encoderFailed?: () => void,
   ) {}
 
   private unavailable() {
@@ -51,20 +57,23 @@ export class RelayVoice {
     try {
       const Processor = (window as Window & { MediaStreamTrackProcessor?: TrackProcessor })
         .MediaStreamTrackProcessor
-      if (!Processor || typeof AudioEncoder === 'undefined') return this.unavailable()
+      if (!Processor || typeof AudioEncoder === 'undefined') throw Error()
       const processor = new Processor({ track: this.track, maxBufferSize: 2 })
       this.reader = processor.readable.getReader()
       void this.encode(this.reader)
     } catch {
+      this.encoderFailed?.()
       this.unavailable()
     }
   }
 
   private async encode(reader: ReadableStreamDefaultReader<AudioData>) {
     let encoder: AudioEncoder | undefined
+    let rate = 0
     const fail = () => {
       if (reader !== this.reader) return
       this.stop()
+      this.encoderFailed?.()
       this.unavailable()
     }
     try {
@@ -80,7 +89,12 @@ export class RelayVoice {
             encoder = undefined
             continue
           }
+          if (encoder && rate !== this.ceiling) {
+            encoder.close()
+            encoder = undefined
+          }
           if (!encoder) {
+            rate = this.ceiling
             // A new talkspurt must not be mistaken for an isolated packet
             // loss, even after a brief mute or a quick PTT release.
             if (this.sequence) this.sequence += 2
@@ -96,7 +110,7 @@ export class RelayVoice {
             })
             encoder.configure({
               ...codec,
-              bitrate,
+              bitrate: rate,
               bitrateMode: 'constant',
               opus: { frameDuration: frameUs },
             })
@@ -127,7 +141,7 @@ export class RelayVoice {
       latencyHint: 'interactive',
       sampleRate: codec.sampleRate,
     }))
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => this.unavailable())
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => failed())
     const output = ctx.createMediaStreamDestination()
     output.channelCount = 1
     const track = output.stream.getAudioTracks()[0]
@@ -177,46 +191,57 @@ export class RelayVoice {
         gain.setValueAtTime(1, nextAt - fade)
         gain.linearRampToValueAtTime(0, nextAt)
         played = seq
+        if (!concealed && ctx.state === 'running') notifyVoice(track, 'progress')
       } finally {
         audio.close()
       }
     }
 
+    const failed = () => {
+      if (closed) return
+      this.unavailable()
+      notifyVoice(track, 'failed')
+    }
     try {
-      decoder = new AudioDecoder({ output: play, error: () => this.unavailable() })
+      decoder = new AudioDecoder({ output: play, error: failed })
       decoder.configure(codec)
     } catch {
-      this.unavailable()
+      queueMicrotask(failed)
     }
 
     // Let the audio clock absorb arrival jitter. Decode consecutive packets
     // immediately. Only wait for reordering when a sequence is missing.
     const flush = (deadline = false) => {
-      const order = [...queue.keys()].sort((a, b) => a - b)
-      for (const seq of order) {
-        if (!deadline && seq !== last + 1 && order.length <= 2) break
-        const { data, arrived } = queue.get(seq)!
-        queue.delete(seq)
-        const isolated = last >= 0 && seq === last + 2
-        last = seq
-        if (decoder?.state !== 'configured' || decoding.length >= 6) continue
-        // Only bridge a single hole with authenticated audio on both sides,
-        // while the missing slot is still ahead of the speaker clock.
-        if (isolated && nextAt > ctx.currentTime + fade && decoding.length < 5) {
-          decoding.push({ seq: seq - 1, arrived, concealed: true })
-          decoder.decode(
-            new EncodedAudioChunk({ type: 'key', timestamp: (seq - 1) * frameUs, data: lostFrame }),
-          )
+      try {
+        const order = [...queue.keys()].sort((a, b) => a - b)
+        for (const seq of order) {
+          if (!deadline && seq !== last + 1 && order.length <= 2) break
+          const { data, arrived } = queue.get(seq)!
+          queue.delete(seq)
+          const isolated = last >= 0 && seq === last + 2
+          last = seq
+          if (decoder?.state !== 'configured' || decoding.length >= 6) continue
+          // Only bridge a single hole with authenticated audio on both sides,
+          // while the missing slot is still ahead of the speaker clock.
+          if (isolated && nextAt > ctx.currentTime + fade && decoding.length < 5) {
+            decoding.push({ seq: seq - 1, arrived, concealed: true })
+            decoder.decode(
+              new EncodedAudioChunk({ type: 'key', timestamp: (seq - 1) * frameUs, data: lostFrame }),
+            )
+          }
+          decoding.push({ seq, arrived, concealed: false })
+          decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * frameUs, data }))
         }
-        decoding.push({ seq, arrived, concealed: false })
-        decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: seq * frameUs, data }))
-      }
-      if (!queue.size) {
-        clearTimeout(timer)
-        timer = undefined
-      } else if (timer === undefined) {
-        // Newer arrivals never extend the oldest packet's deadline.
-        timer = window.setTimeout(() => flush(true), frameUs / 1000)
+        if (!queue.size) {
+          clearTimeout(timer)
+          timer = undefined
+        } else if (timer === undefined) {
+          // Newer arrivals never extend the oldest packet's deadline.
+          timer = window.setTimeout(() => flush(true), frameUs / 1000)
+        }
+      } catch {
+        queue.clear()
+        failed()
       }
     }
 

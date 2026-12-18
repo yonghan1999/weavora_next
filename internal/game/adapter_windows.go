@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -176,10 +177,37 @@ func serve(pipe *os.File, ip address) {
 		return
 	}
 
-	done := make(chan struct{}, 2)
-	go func() { inject(pipe, ip, session); done <- struct{}{} }()
+	done := make(chan struct{}, 3)
+	var counters [13]struct{ sent, dropped atomic.Uint32 }
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		defer func() { done <- struct{}{} }()
+		for range ticker.C {
+			if state, err := windows.WaitForSingleObject(stop, 0); err != nil || state == windows.WAIT_OBJECT_0 {
+				return
+			}
+			for i := 1; i < len(counters); i++ {
+				sent, dropped := counters[i].sent.Swap(0), counters[i].dropped.Swap(0)
+				// A single Write contains both the frame header and body, as in capture.
+				if (sent|dropped) != 0 && writeFrame(pipe, counterFrame(byte(i), sent, dropped)) != nil {
+					return
+				}
+			}
+		}
+	}()
+	go func() {
+		inject(pipe, ip, session, func(slot byte, ok bool) {
+			if ok {
+				counters[slot].sent.Add(1)
+			} else {
+				counters[slot].dropped.Add(1)
+			}
+		})
+		done <- struct{}{}
+	}()
 	go func() { capture(pipe, ip, session, stop); done <- struct{}{} }()
-	for pending := 2; pending > 0; {
+	for pending := 3; pending > 0; {
 		select {
 		case <-changes:
 			if checkRoutes(ip, luid) == nil {
@@ -194,7 +222,7 @@ func serve(pipe *os.File, ip address) {
 	}
 }
 
-func inject(pipe *os.File, ip address, session wintun.Session) {
+func inject(pipe *os.File, ip address, session wintun.Session, count func(byte, bool)) {
 	for {
 		p, err := readFrame(pipe)
 		if err != nil || !ip.valid(p, true) {
@@ -202,6 +230,7 @@ func inject(pipe *os.File, ip address, session wintun.Session) {
 		}
 		data, err := session.AllocateSendPacket(len(p))
 		if errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
+			count(p[15], false)
 			continue
 		}
 		if err != nil {
@@ -209,6 +238,7 @@ func inject(pipe *os.File, ip address, session wintun.Session) {
 		}
 		copy(data, p)
 		session.SendPacket(data)
+		count(p[15], true)
 	}
 }
 

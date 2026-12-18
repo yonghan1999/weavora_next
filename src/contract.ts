@@ -80,6 +80,8 @@ export interface RoomState {
   error: string
 }
 export interface Network {
+  // Isolated timing trials only; never supplied by an invitation or a peer.
+  relayExperiment?: 'early' | 200 | 350 | 500
   localIPv6?: (signal: AbortSignal) => Promise<string | undefined>
   turn?: () => Promise<RTCIceServer[]> // fetch a short-lived credential only on fallback
   admission?: {
@@ -98,10 +100,18 @@ export interface Network {
   directory?: 'auto' | 'node' // public room service, only for hosts
   lan: string // optional ws://127.0.0.1:port/ws on hosts
   track: MediaStreamTrack
+  uplinkMode?: 'shadow' | 'active'
+  uplinkLimitBps?: number
   voiceQuality?: VoiceQuality
 }
 export interface RoomEngine {
   state: RoomState
+  diagnosticReport(): string
+  bridgeCount(
+    id: string,
+    event: 'bridgeSent' | 'bridgeRejected' | 'bridgeRead' | 'injectOK' | 'injectRejected',
+    count?: number,
+  ): void
   readonly files: FileTransfers
   readonly screens: ScreenShare
   create(name: string, max: number, password?: string): void

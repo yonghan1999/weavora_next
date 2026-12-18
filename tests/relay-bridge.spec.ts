@@ -9,7 +9,7 @@ test('two-helper wire format refuses ambiguous stages, invalid IDs and channel c
     const path = '/src/relaySwitch.ts'
     const { Kind, readFrame, sendFrame }: typeof import('../src/relaySwitch') = await import(path)
     const [a, b, c] = [...'ABC'].map((k) => k.repeat(22))
-    const payload = new Uint8Array(40).fill(20)
+    const payload = new Uint8Array(44).fill(20)
     let frame = new Uint8Array()
     const link = {
       sendRelay(data: Uint8Array) {
@@ -26,7 +26,7 @@ test('two-helper wire format refuses ambiguous stages, invalid IDs and channel c
       request.extra &&
       'via' in request.extra &&
       request.extra.via === c &&
-      request.body.length === 40 &&
+      request.body.length === 44 &&
       !request.delivery
     const rejected = [!readFrame(frame.slice().buffer, false), !readFrame(frame.slice(0, -1).buffer, true)]
     for (const stage of [0x60, 0xa0, 0xe0]) {
@@ -86,7 +86,7 @@ test('each helper enforces local consent, matches the exact path and releases bo
     const load = () => [...switches.values()].map((s) => s.load)
     const send = (from: string, kind: number) => {
       const [one, two, to] = from === a ? [c, d, b] : [d, c, a]
-      sendFrame(wire(from, one), kind, to, new Uint8Array(40), { via: two })
+      sendFrame(wire(from, one), kind, to, new Uint8Array(kind === Kind.game ? 64 : 40), { via: two })
     }
     send(a, Kind.offer)
     const stale = load()
@@ -112,8 +112,8 @@ test('each helper enforces local consent, matches the exact path and releases bo
     send(a, Kind.voice)
     // An unrelated direct link cannot join or remove the existing circuit.
     sendFrame(wire(x, d), Kind.control, b, new Uint8Array(33), { origin: a })
-    sendFrame(wire(x, d), Kind.stop, b, undefined, { origin: a })
-    sendFrame(wire(a, c), Kind.stop, b)
+    sendFrame(wire(x, d), Kind.stop, b, new Uint8Array(22), { origin: a })
+    sendFrame(wire(a, c), Kind.stop, b, new Uint8Array(22))
     const preserved = load()
     const sent = [...delivered]
     switches.get(c)!.drop(a)
@@ -135,10 +135,10 @@ test('each helper enforces local consent, matches the exact path and releases bo
     active: [1, 1],
     privateNomination: true,
     pending: ['ACDB140', 'BDCA240'],
-    sent: ['ACDB140', 'BDCA240', 'ACDB440', 'BDCA440', 'ACDB540'],
+    sent: ['ACDB140', 'BDCA240', 'ACDB464', 'BDCA464', 'ACDB540'],
     preserved: [1, 1],
     removed: [0, 0],
-    after: ['BDCA60', 'ACDB60'],
+    after: ['BDCA622', 'ACDB622'],
   })
 })
 

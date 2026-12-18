@@ -14,6 +14,16 @@ dialog:has(.file-history) .dialogbar {
   font-size: 12px;
   margin: 10px 0;
 }
+.file-assist {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 10px 12px 0;
+  border: 1px solid var(--soft);
+  border-radius: 10px;
+}
+.file-assist .row {
+  margin-block: 5px;
+}
 .file-pick {
   width: 100%;
   display: flex;

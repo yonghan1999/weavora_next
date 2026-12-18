@@ -1,4 +1,13 @@
 export default {
+  '网络拥挤，请稍后再发送图片。': 'Network busy. Try sending the image later.',
+  '无法导出文件，请复制诊断信息。': 'Could not export the file. Copy the diagnostics instead.',
+  '暂无可用的诊断报告。': 'No diagnostic report is available.',
+  '报告仅在本机生成，不会自动上传。不含 IP 地址、邀请、密码或聊天内容。':
+    'Generated locally and never uploaded automatically. Excludes IP addresses, invites, passwords and chat.',
+  '连接失败后仅保留 5 分钟。': 'Kept for just 5 minutes after a failed connection.',
+  脱敏诊断预览: 'Redacted report preview',
+  '导出 JSON': 'Export JSON',
+  连接诊断: 'Connection diagnostics',
   有公网映射: 'Public IP found',
   仅返回非公网地址: 'Private IP only',
   节点不可达: 'Unreachable',

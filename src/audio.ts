@@ -1,3 +1,4 @@
+import { watchVoice, notifyVoice } from './voiceHealth'
 import modelUrl from '@micdrop/rnnoise/rnnoise.wasm?url'
 import { t } from './i18n'
 
@@ -76,6 +77,7 @@ class Meter {
 }
 
 interface Peer {
+  track: MediaStreamTrack
   meter: Meter
   gain: GainNode
   disconnect: () => void
@@ -117,6 +119,7 @@ export class Voice {
   private readonly monitor = this.ctx.createGain()
   private readonly uplink = this.ctx.createGain()
   private readonly peers = new Map<string, Peer>()
+  private readonly candidates = new Map<string, Peer>()
   private readonly volumes = new Map<string, number>()
   private limiter?: AudioWorkletNode
   private gate?: AudioWorkletNode
@@ -487,37 +490,104 @@ export class Voice {
 
   remote(id: string, track: MediaStreamTrack | null) {
     if (this.closed) return
-    this.peers.get(id)?.disconnect()
-    this.peers.delete(id)
-    if (!track || track.readyState === 'ended') return
+    let old = this.peers.get(id)
+    this.candidates.get(id)?.disconnect()
+    this.candidates.delete(id)
+    if (!track || track.readyState === 'ended') {
+      old?.disconnect()
+      this.peers.delete(id)
+      return
+    }
+    if (old?.track === track) return
     const stream = new MediaStream([track])
-    // Chromium pulls remote WebRTC samples only after a media element starts
-    // playout. Keep it muted so only the Web Audio mix reaches the speakers.
+    // A muted media element starts Chromium's WebRTC receiver. Never attach
+    // a second gain to the mix before the replacement proves it can play.
     const playout = new Audio()
     playout.muted = true
     playout.srcObject = stream
-    void playout.play().catch(() => {
-      if (playout.srcObject && !this.closed) this.onError(t('语音播放失败，请检查设备权限。'))
-    })
     const source = this.ctx.createMediaStreamSource(stream)
     const gain = this.ctx.createGain()
     const meter = new Meter(this.ctx)
-    gain.gain.value = ratio(this.volumes.get(id) ?? 100)
-    source.connect(meter.node).connect(gain).connect(this.mix)
-    const ended = () => this.remote(id, null)
-    track.addEventListener('ended', ended)
-    this.peers.set(id, {
+    source.connect(meter.node).connect(gain)
+    let timer: number | undefined,
+      started = false,
+      progress = false,
+      disposed = false
+    const commit = () => {
+      if (!started || disposed || this.closed || this.candidates.get(id) !== peer) return
+      if (old && old.track.readyState !== 'ended' && !progress && track.enabled && id !== 'screen-share')
+        return
+      clearTimeout(timer)
+      old?.track.removeEventListener('ended', oldEnded)
+      old = undefined
+      this.peers.get(id)?.disconnect()
+      this.candidates.delete(id)
+      gain.gain.value = ratio(this.volumes.get(id) ?? 100)
+      gain.connect(this.mix)
+      this.peers.set(id, peer)
+    }
+    const reject = () => {
+      if (disposed) return
+      if (this.candidates.get(id) === peer) this.candidates.delete(id)
+      if (this.peers.get(id) === peer) this.peers.delete(id)
+      peer.disconnect()
+    }
+    const ended = () => reject()
+    const oldEnded = () => commit()
+    const unwatch = watchVoice(track, (event) => {
+      if (event === 'failed') return reject()
+      if (event === 'silenced' && old) old.track.enabled = false
+      if (event === 'progress') progress = true
+      commit()
+    })
+    const peer: Peer = {
+      track,
       meter,
       gain,
       disconnect: () => {
+        if (disposed) return
+        disposed = true
+        clearTimeout(timer)
+        unwatch()
         track.removeEventListener('ended', ended)
+        old?.track.removeEventListener('ended', oldEnded)
         playout.pause()
         playout.srcObject = null
         source.disconnect()
         meter.node.disconnect()
         gain.disconnect()
       },
-    })
+    }
+    track.addEventListener('ended', ended)
+    old?.track.addEventListener('ended', oldEnded, { once: true })
+    this.candidates.set(id, peer)
+    // With an idle/muted talker there may never be a first frame. Release
+    // obsolete resources without opening the microphone to solicit a probe.
+    if (old)
+      timer = window.setTimeout(() => {
+        if (disposed) return
+        if (!old || old.track.readyState === 'ended' || !track.enabled) {
+          progress = true
+          commit()
+        } else if (!started) notifyVoice(track, 'failed')
+        else if (old.track.muted && !track.muted) {
+          progress = true
+          commit()
+        }
+        // A silent but live talker can stay muted past the warm-up window.
+        // Keep the single pending candidate until progress, replacement or close.
+      }, 4000)
+    void playout
+      .play()
+      .then(() => {
+        started = true
+        commit()
+      })
+      .catch(() => {
+        if (disposed || this.closed) return
+        notifyVoice(track, 'failed')
+        this.onError(t('语音播放失败，请检查设备权限。'))
+      })
   }
 
   setVolume(id: string, percent: number) {
@@ -543,6 +613,8 @@ export class Voice {
     this.release()
     for (const peer of this.peers.values()) peer.disconnect()
     this.peers.clear()
+    for (const peer of this.candidates.values()) peer.disconnect()
+    this.candidates.clear()
     this.track.stop()
     this.mix.disconnect()
     const retired = [stopProcessor(this.gate), stopProcessor(this.limiter)]

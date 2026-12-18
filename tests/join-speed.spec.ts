@@ -11,7 +11,6 @@ for (const mode of ['direct', 'blocked direct routes', 'no discovery', 'first po
   const relay = mode === 'blocked direct routes' || mode === 'no discovery'
   const fault = mode === 'no discovery' ? mode : undefined
   for (const dualHosts of [false, true]) {
-    if (dualHosts && (fault || mode === 'first port blocked')) continue
     const scenario = `${dualHosts ? 'dual-stack' : 'IPv4'} host, ${mode}`
     test(`IP WS join under two seconds, ${scenario}`, async ({ page, baseURL, launchOptions, club }) => {
       const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
@@ -32,16 +31,7 @@ for (const mode of ['direct', 'blocked direct routes', 'no discovery', 'first po
         const other = await second.newPage({ baseURL })
         const [a, b] = await Promise.all([
           peer(page, dualHosts ? 'Guest' : 'Host', single, dual, undefined, v6, service, fault),
-          peer(
-            other,
-            dualHosts ? 'Host' : 'Guest',
-            dual,
-            single,
-            mode === 'first port blocked' ? undefined : v6,
-            undefined,
-            service,
-            fault,
-          ),
+          peer(other, dualHosts ? 'Host' : 'Guest', dual, single, v6, undefined, service, fault),
         ])
         const [host, guest] = dualHosts ? [b, a] : [a, b]
         await host.evaluate(({ room }) => room.create('Speed', 2))

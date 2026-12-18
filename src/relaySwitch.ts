@@ -1,3 +1,4 @@
+import { gameHeader } from './gameDelivery'
 import { gameRate, maxPairs, maxRate, rateThreshold, voiceRate } from './relayPolicy'
 import type { Link } from './rtcLink'
 
@@ -39,19 +40,19 @@ export function readFrame(data: ArrayBuffer, fast: boolean) {
   switch (kind) {
     case Kind.offer:
     case Kind.answer:
-      if (size < 1 || size > 1024) return
+      if (size <= idLength || size > 1024) return
       break
     case Kind.control:
       if (size <= 20 || size > 40_000) return
       break
     case Kind.game:
-      if (size < 40 || size > 1520) return
+      if (size < 20 + gameHeader || size > 1520 + gameHeader) return
       break
     case Kind.voice:
       if (size < 25 || size > 1120) return
       break
     case Kind.stop:
-      if (size !== 0) return
+      if (size !== idLength) return
       break
     default:
       return
@@ -90,6 +91,7 @@ export class Budget {
 type End = { id: string; via?: string }
 type Queued = { from: End; to: End; body: Uint8Array; size: number; since: number }
 type Pair = {
+  instance: Uint8Array
   low: End
   high: End
   active: boolean
@@ -108,6 +110,7 @@ export class RelaySwitch {
   private bytes = 0
   private last = performance.now()
   rate = 0
+  allowNew = true
   private nominated?: Pair
   private rotateAt = 0
 
@@ -187,8 +190,8 @@ export class RelaySwitch {
       this.drain = undefined
     }
     if (this.nominated === pair) this.nominated = undefined
-    this.send(pair.high, pair.low, Kind.stop)
-    this.send(pair.low, pair.high, Kind.stop)
+    this.send(pair.high, pair.low, Kind.stop, pair.instance)
+    this.send(pair.low, pair.high, Kind.stop, pair.instance)
     if (pair.active) this.publish()
   }
 
@@ -203,9 +206,11 @@ export class RelaySwitch {
     let pair = this.pairs.get(key)
     const now = Date.now()
     if (kind === Kind.offer) {
-      if (from !== low || pair) return
+      if (from !== low || pair || body.length <= idLength) return
+      const instance = body.slice(0, idLength)
       if (
         !this.direct(to.via ?? to.id) ||
+        !this.allowNew ||
         this.load >= maxPairs ||
         this.waiting.size ||
         this.rate >= maxRate * rateThreshold ||
@@ -213,10 +218,11 @@ export class RelaySwitch {
         (this.pressure.get(to.via ?? to.id) ?? 0) >= 100 ||
         (helper && !this.advertised(helper, from.via ? from.id : to.id))
       ) {
-        this.send(to, from, Kind.stop)
+        this.send(to, from, Kind.stop, instance)
         return
       }
       pair = {
+        instance,
         low,
         high,
         active: false,
@@ -228,6 +234,8 @@ export class RelaySwitch {
       this.pairs.set(key, pair)
     }
     if (!pair) return
+    if ((kind === Kind.answer || kind === Kind.stop) && !pair.instance.every((byte, i) => body[i] === byte))
+      return
     if (!this.direct(to.via ?? to.id) || kind === Kind.stop) return this.remove(key, pair)
     if (kind === Kind.answer) {
       if (from !== high || pair.active) return

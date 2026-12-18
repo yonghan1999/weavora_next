@@ -38,6 +38,7 @@ import { InternetPanel } from './InternetPanel'
 import { defaultStun, servers, diagnose } from './stun'
 import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
+import { ConnectionReport, readConnectionReport } from './ConnectionReport'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, localIPv6, native, post } from './platform'
 import { Avatar, err, Modal, readSettings, type Settings, Title, Toggle } from './shared'
@@ -123,6 +124,12 @@ function App() {
   const [editingLogin, setEditingLogin] = useState(false)
   const [panel, open] = useState<Panel>(''),
     [page, tab] = useState(0)
+  const [failedReport, setFailedReport] = useState('')
+  useEffect(() => {
+    if (!failedReport) return
+    const timer = window.setTimeout(() => setFailedReport(''), 300_000)
+    return () => clearTimeout(timer)
+  }, [failedReport])
   const [problem, setProblem] = useState<ConnectionIssue>()
   const [toast, setToast] = useState(''),
     timer = useRef<number>(0)
@@ -234,6 +241,7 @@ function App() {
     setAccountMuted(true)
     setJoinMuted(false)
     setProblem(undefined)
+    setFailedReport('')
     game.current?.close()
     game.current = null
     busy(false)
@@ -423,6 +431,7 @@ function App() {
         const active = current.current
         if (active?.voice === voice) active?.room.flags({ muted })
       })
+      setFailedReport('')
       const room: Room = new Room(
         p,
         {
@@ -542,7 +551,9 @@ function App() {
     if (session && current.current !== session) return
     if (s?.phase === 'closed') {
       if (s.error && !s.issue) notice(s.error)
+      const report = session && (s.issue || s.error) ? readConnectionReport(session.room) : ''
       leave()
+      setFailedReport(report)
     }
     // Keep failed connection details visible even after the guest room is gone.
     if (s?.issue) setProblem(s.issue)
@@ -708,6 +719,9 @@ function App() {
             <ShieldAlert size={14} />
             {t('IP 测试模式')}
           </span>
+        )}
+        {failedReport && !problem && !session && (
+          <ConnectionReport key={failedReport.length} source={failedReport} notice={notice} />
         )}
         <Language compact />
         <button title={t('组队指南')} aria-haspopup="dialog" onClick={() => open('guide')}>
@@ -1289,6 +1303,7 @@ function App() {
       {problem && !panel && (
         <ConnectionProblem
           issue={problem}
+          report={session?.room || failedReport}
           notice={notice}
           host={!!inside}
           close={() => setProblem(undefined)}

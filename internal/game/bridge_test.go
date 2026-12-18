@@ -72,6 +72,14 @@ func TestBridge(t *testing.T) {
 	if err != nil || !bytes.Equal(inbound, got) {
 		t.Fatalf("adapter receive %v", err)
 	}
+	feedback := counterFrame(host[3], 3, 1)
+	if err = writeFrame(adapter, feedback); err != nil {
+		t.Fatal(err)
+	}
+	kind, data, err = ws.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(data, feedback) {
+		t.Fatal("missing adapter counters")
+	}
 	outgoing := datagram(me, host, 6)
 	if err = writeFrame(adapter, outgoing); err != nil {
 		t.Fatal(err)

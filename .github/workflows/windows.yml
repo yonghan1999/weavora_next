@@ -95,18 +95,10 @@ jobs:
           export WEAVORA_TEST_COTURN_LIB="$turn_root/local/usr/lib/$arch:$turn_root/local/lib/$arch"
           export WEAVORA_SIGNAL_BIN="$RUNNER_TEMP/signal/weavora-signald"
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$turn_root/results.json"
-          cases='center-issued coturn|two guests keep|isolated guest mesh|working TURN allocation'
-          cases+='|live screen with muted system sound|approved download migrates|only the fallback round|relay routes isolate'
-          cases+='|signed TURN purposes|sharing retries direct ICE|strict hotspot only uses coturn'
-          cases+='|anonymous center|IPv4 host, blocked direct routes|dual-stack host, blocked direct routes'
-          cases+='|IPv4 host, no discovery'
+          cases=$(node scripts/check-turn-cases.mjs --grep)
           npm run test:turn -- tests/rtc-turn.spec.ts tests/rtc-club.spec.ts tests/mesh-turn.spec.ts tests/hotspot.spec.ts tests/join-speed.spec.ts \
             --output="$turn_root/results" --workers=1 --forbid-only --reporter=list,json --grep "$cases"
-          node -e 'const { suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
-            const collect = groups => groups.flatMap(s => [...s.specs, ...collect(s.suites || [])])
-            const passed = collect(suites).filter(s => s.tests.some(t => t.results.some(r => r.status === "passed")))
-            for (const name of process.argv[1].split("|"))
-              if (!passed.some(s => s.title.includes(name))) throw Error("Missing or skipped TURN test " + name)' "$cases"
+          node scripts/check-turn-cases.mjs "$PLAYWRIGHT_JSON_OUTPUT_FILE"
       - name: Verify pause, resume and SHA-256 for an 8 MiB file
         timeout-minutes: 4
         run: node scripts/test-large-transfer.mjs --smoke

@@ -72,12 +72,30 @@ export class GameLink {
         return
       }
       const packet = new Uint8Array(data)
+      if (packet.length === 10 && packet[0] === 0x57) {
+        const member = room.state.members.find(
+          (m) => m.id !== room.state.me && m.ip.endsWith('.' + packet[1]),
+        )
+        if (member) {
+          const view = new DataView(packet.buffer)
+          room.bridgeCount(member.id, 'injectOK', view.getUint32(2))
+          room.bridgeCount(member.id, 'injectRejected', view.getUint32(6))
+        }
+        return
+      }
       if (packet.length < 20 || packet.length > 1500) return
       const dst = packet.slice(16, 20)
       const flood = dst[3] === 255 || (dst[0] >= 224 && dst[0] <= 239)
       for (const m of room.state.members) {
-        if (m.game && m.status === 'connected' && m.id !== room.state.me && (flood || m.ip === dst.join('.')))
+        if (
+          m.game &&
+          m.status === 'connected' &&
+          m.id !== room.state.me &&
+          (flood || m.ip === dst.join('.'))
+        ) {
+          room.bridgeCount(m.id, 'bridgeRead')
           room.game(m.id, packet)
+        }
       }
     }
     ws.onclose = () => ready(false, localError(reason, '游戏联机已断开，请重试'))
@@ -92,11 +110,16 @@ export class GameLink {
       this.ws.readyState !== 1 ||
       this.ws.bufferedAmount > 262144
     )
-      return
+      return this.room.bridgeCount(id, 'bridgeRejected')
     const message = new Uint8Array(data.length + 4)
     message.set(peer.ip.split('.').map(Number))
     message.set(data, 4)
-    this.ws.send(message)
+    try {
+      this.ws.send(message)
+      this.room.bridgeCount(id, 'bridgeSent')
+    } catch {
+      this.room.bridgeCount(id, 'bridgeRejected')
+    }
   }
   close() {
     this.ws.onclose = null

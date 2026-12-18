@@ -50,16 +50,18 @@ test('late addresses are bound to the signed direct socket, room and two origina
           [[0, line + '\r\na=end-of-candidates']],
           [[-1, line]],
           [[1, line]],
+          [[0, line.padEnd(513, ' ')]],
           [
             [0, line],
             [0, 'invalid'],
           ],
           [[]],
+          [],
           {},
           Array(13).fill(address[0]),
         ].map(sign),
       )
-      rejected.push(valid.replace('40000', '40001'))
+      rejected.push(valid.replace('40000', '40001'), await signIce(d, recipient, '{'), valid.padEnd(8193))
       return { d, line, valid, newer, rejected, wrongDevice }
     }, recipient)
     expect(signed.wrongDevice).toBe(false)
@@ -95,7 +97,8 @@ test('late addresses are bound to the signed direct socket, room and two origina
         },
       })
       const link = { pc } as unknown as import('../src/rtcLink').Link
-      const updates = new CandidateUpdates(link, d)
+      const events: [string, number][] = []
+      const updates = new CandidateUpdates(link, d, (...args) => events.push(args))
       updates.sent(async () => {})
       updates.verified(d)
       for (const bad of rejected) await updates.receive(bad)
@@ -121,12 +124,13 @@ test('late addresses are bound to the signed direct socket, room and two origina
       stopped.verified(d)
       stopped.stop()
       await stopped.receive(valid)
-      return { mismatched: mismatched.filter(Boolean).length, invalid, deferred, calls }
+      return { mismatched: mismatched.filter(Boolean).length, invalid, deferred, calls, events }
     }, signed)
     expect(result).toEqual({
       mismatched: 0,
       invalid: 0,
       deferred: 0,
+      events: [...signed.rejected.map(() => ['ice.invalid', 1]), ['ice.verified', 1], ['ice.applied', 1]],
       calls: [40000, 40000, 40001].map((port) => ({
         sdpMLineIndex: 0,
         candidate: signed.line.slice(2).replace('40000', String(port)),
@@ -137,13 +141,17 @@ test('late addresses are bound to the signed direct socket, room and two origina
   }
 })
 
-async function reporting(page: Page, gathering = false) {
+async function candidates(page: Page, gathering = false) {
+  const time = Date.now()
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 5000)
   await page.goto('/mark.svg')
-  await page.clock.install()
   return page.evaluateHandle(async (gathering) => {
     const identity = '/src/rtcIdentity.ts'
     const late = '/src/rtcCandidates.ts'
-    const { deviceKey, nonce, verifyIce }: typeof import('../src/rtcIdentity') = await import(identity)
+    const { deviceKey, nonce, signIce, verifyIce }: typeof import('../src/rtcIdentity') = await import(
+      identity
+    )
     const { CandidateUpdates }: typeof import('../src/rtcCandidates') = await import(late)
     const line = 'a=candidate:1 1 udp 1685921535 8.8.8.8 40000 typ srflx'
     const d: import('../src/rtcIdentity').Verified = {
@@ -161,11 +169,27 @@ async function reporting(page: Page, gathering = false) {
       ipv6: null,
     }
     const reports: string[] = []
+    const events: [string, number][] = []
+    const calls: { port: number; resolve: () => void; reject: (error: Error) => void }[] = []
     const pc = Object.assign(new EventTarget(), {
       iceGatheringState: gathering ? 'gathering' : 'complete',
       localDescription: { sdp: d.sdp },
+      remoteDescription: { sdp: d.sdp } as { sdp: string } | null,
+      signalingState: 'stable',
+      addIceCandidate: ({ candidate }: RTCIceCandidateInit) =>
+        new Promise<void>((resolve, reject) => {
+          calls.push({ port: Number(candidate!.split(' ')[5]), resolve, reject })
+        }),
     })
-    const updates = new CandidateUpdates({ pc } as unknown as import('../src/rtcLink').Link, d)
+    const link = {
+      pc,
+      call: d.call,
+      remoteCandidates: { families: ['IPv4'], multiplePorts: false },
+      localCandidates: { families: ['IPv4'], multiplePorts: false },
+    }
+    const updates = new CandidateUpdates(link as unknown as import('../src/rtcLink').Link, d, (...args) =>
+      events.push(args),
+    )
     updates.sent(async (packet) => {
       reports.push(await verifyIce(d, packet))
     })
@@ -175,11 +199,23 @@ async function reporting(page: Page, gathering = false) {
     }
     add(line.replace('8.8.8.8', '10.0.0.1'))
     add(line.replace('srflx', 'relay'))
+    const v4 = (port: number) => line.replace('40000', String(port))
+    const v6 = line.replace('8.8.8.8', '2400:3200::1')
     return {
       reports,
+      events,
+      calls,
+      pc,
+      link,
+      updates,
+      v4,
+      v6,
+      sign: (...lines: string[]) => signIce(d, d.key, JSON.stringify(lines.map((line) => [0, line]))),
+      signal: () => pc.dispatchEvent(new Event('signalingstatechange')),
+      snapshot: () => ({ ports: calls.map((c) => c.port), events, summary: link.remoteCandidates }),
       verified: () => updates.verified(d),
-      more: (number: number) => add(line.replace('40000', String(number)) + ' raddr 10.0.0.1 rport 1000'),
-      ipv6: () => add(line.replace('8.8.8.8', '2400:3200::1')),
+      more: (port: number) => add(v4(port) + ' raddr 10.0.0.1 rport 1000'),
+      ipv6: () => add(v6),
       complete: () => {
         pc.iceGatheringState = 'complete'
         pc.dispatchEvent(new Event('icegatheringstatechange'))
@@ -189,10 +225,225 @@ async function reporting(page: Page, gathering = false) {
   }, gathering)
 }
 
+test('only successful additions extend the signed summary, even when promises settle out of order', async ({
+  page,
+}) => {
+  const state = await candidates(page)
+  const before = await state.evaluate(async (s) => {
+    s.verified()
+    s.pc.remoteDescription = null
+    const newer = await s.sign(s.v4(40000), s.v4(40001), s.v6, s.v4(40001), s.v4(40002))
+    await Promise.all([s.updates.receive(newer), s.updates.receive(newer)])
+    await s.updates.receive(await s.sign(s.v4(40001)))
+    return s.snapshot()
+  })
+  expect(before).toEqual({
+    ports: [],
+    events: [['ice.verified', 3]],
+    summary: { families: ['IPv4'], multiplePorts: false },
+  })
+  const pending = await state.evaluate(async (s) => {
+    s.pc.remoteDescription = s.pc.localDescription
+    s.signal()
+    s.signal()
+    await s.updates.receive(await s.sign(s.v4(40001), s.v6))
+    return s.snapshot()
+  })
+  expect(pending).toEqual({ ...before, ports: [40001, 40000, 40002] })
+  await state.evaluate((s) => {
+    s.calls[1].resolve()
+    s.calls[2].reject(new DOMException('bad candidate', 'OperationError'))
+  })
+  expect(await state.evaluate((s) => s.snapshot())).toEqual({
+    ...pending,
+    events: [...before.events, ['ice.applied', 1], ['ice.rejected', 1]],
+    summary: { families: ['IPv4', 'IPv6'], multiplePorts: false },
+  })
+  await state.evaluate(async (s) => {
+    s.calls[0].resolve()
+    s.signal()
+    await s.updates.receive(await s.sign(s.v4(40002), s.v6, s.v4(40001)))
+  })
+  await page.clock.runFor(5000)
+  expect(await state.evaluate((s) => s.snapshot())).toEqual({
+    ...pending,
+    events: [...before.events, ['ice.applied', 1], ['ice.rejected', 1], ['ice.applied', 1]],
+    summary: { families: ['IPv4', 'IPv6'], multiplePorts: true },
+  })
+  await state.evaluate((s) => s.close())
+})
+
+test('only InvalidStateError retries once; a missing description waits for signaling again', async ({
+  page,
+}) => {
+  const state = await candidates(page)
+  await state.evaluate(async (s) => {
+    s.verified()
+    await s.updates.receive(await s.sign(s.v4(40001), s.v6, s.v4(40002)))
+    s.calls[0].reject(new DOMException('', 'InvalidStateError'))
+    s.calls[1].reject(new DOMException('', 'InvalidStateError'))
+    s.calls[2].reject(new TypeError('permanent'))
+  })
+  await page.clock.runFor(100)
+  expect(await state.evaluate((s) => s.snapshot().ports)).toEqual([40001, 40000, 40002, 40001, 40000])
+  await state.evaluate(async (s) => {
+    s.calls[3].reject(new DOMException('', 'InvalidStateError'))
+    s.calls[4].resolve()
+    s.signal()
+    await s.updates.receive(await s.sign(s.v4(40001), s.v4(40002), s.v6, s.v4(40003)))
+    s.pc.remoteDescription = null
+    s.calls[5].reject(new DOMException('', 'InvalidStateError'))
+  })
+  await page.clock.runFor(1000)
+  const before = await state.evaluate((s) => s.snapshot())
+  expect(before.ports).toEqual([40001, 40000, 40002, 40001, 40000, 40003])
+  expect(before.summary).toEqual({ families: ['IPv4', 'IPv6'], multiplePorts: false })
+  expect(before.events.filter(([stage]) => stage === 'ice.rejected')).toHaveLength(5)
+  await state.evaluate((s) => {
+    s.pc.remoteDescription = s.pc.localDescription
+    s.signal()
+    s.signal()
+    s.calls[6].resolve()
+  })
+  await page.clock.runFor(5000)
+  expect(await state.evaluate((s) => s.snapshot())).toEqual({
+    ports: [...before.ports, 40003],
+    events: [...before.events, ['ice.applied', 1]],
+    summary: { families: ['IPv4', 'IPv6'], multiplePorts: true },
+  })
+  await state.evaluate((s) => s.close())
+})
+
+test('concurrent signed batches share twelve slots including in-flight and failed candidates', async ({
+  page,
+}) => {
+  const state = await candidates(page)
+  await state.evaluate(async (s) => {
+    s.verified()
+    const packets = await Promise.all(
+      [1, 9, 17].map((n) => s.sign(...Array.from({ length: 8 }, (_, i) => s.v4(40000 + n + i)))),
+    )
+    await Promise.all(packets.map((packet) => s.updates.receive(packet)))
+    for (const call of s.calls) call.reject(new DOMException('', 'InvalidStateError'))
+  })
+  await page.clock.runFor(500)
+  await state.evaluate(async (s) => {
+    for (const call of s.calls.slice(12)) call.reject(new DOMException('', 'InvalidStateError'))
+    await s.updates.receive(await s.sign(s.v6))
+    s.signal()
+  })
+  await page.clock.runFor(5000)
+  const { ports, events, summary } = await state.evaluate((s) => s.snapshot())
+  expect(ports).toHaveLength(24)
+  expect(new Set(ports).size).toBe(12)
+  expect(ports.slice(12)).toEqual(ports.slice(0, 12))
+  expect(events.filter(([stage]) => stage === 'ice.verified')).toEqual([
+    ['ice.verified', 8],
+    ['ice.verified', 4],
+  ])
+  expect(events.filter(([stage]) => stage === 'ice.rejected')).toHaveLength(24)
+  expect(summary).toEqual({ families: ['IPv4'], multiplePorts: false })
+  await state.evaluate((s) => s.close())
+})
+
+for (const end of ['stop', 'closed PC', 'replaced PC', 'new call']) {
+  test(`late verification, adds and retries cannot update a retired attempt: ${end}`, async ({ page }) => {
+    const state = await candidates(page)
+    await state.evaluate(async (s, end) => {
+      s.verified()
+      await s.updates.receive(await s.sign(s.v4(40001), s.v6, s.v4(40002)))
+      s.calls[0].reject(new DOMException('', 'InvalidStateError'))
+      const pending = s.updates.receive(await s.sign(s.v4(40003)))
+      s.more(40004)
+      if (end === 'stop') s.close()
+      if (end === 'closed PC') s.pc.signalingState = 'closed'
+      if (end === 'replaced PC') s.link.pc = Object.assign(new EventTarget(), s.pc)
+      if (end === 'new call') s.link.call = 'another'
+      s.signal()
+      s.calls[1].resolve()
+      s.calls[2].reject(new DOMException('', 'InvalidStateError'))
+      await pending
+    }, end)
+    await page.clock.runFor(5000)
+    expect(await state.evaluate((s) => s.snapshot())).toEqual({
+      ports: [40001, 40000, 40002],
+      events: [
+        ['ice.verified', 3],
+        ['ice.rejected', 1],
+      ],
+      summary: { families: ['IPv4'], multiplePorts: false },
+    })
+    await state.evaluate((s) => s.close())
+  })
+}
+
+test('expired descriptions cannot release queued candidates or retry a rejected add', async ({ page }) => {
+  const state = await candidates(page)
+  await state.evaluate(async (s) => {
+    s.verified()
+    await s.updates.receive(await s.sign(s.v4(40001)))
+    s.pc.remoteDescription = null
+    s.calls[0].reject(new DOMException('', 'InvalidStateError'))
+    await s.updates.receive(await s.sign(s.v6))
+  })
+  await page.clock.fastForward(61000)
+  const result = await state.evaluate(async (s) => {
+    s.pc.remoteDescription = s.pc.localDescription
+    s.signal()
+    await s.updates.receive(await s.sign(s.v4(40002)))
+    s.close()
+    return s.snapshot()
+  })
+  expect(result.ports).toEqual([40001])
+  expect(result.events.at(-1)).toEqual(['ice.invalid', 1])
+  expect(result.summary).toEqual({ families: ['IPv4'], multiplePorts: false })
+})
+
+test('only completed sends publish a local summary, in batch order rather than completion order', async ({
+  page,
+}) => {
+  const state = await candidates(page, true)
+  const sends = await state.evaluateHandle((s) => {
+    const pending: Array<(ok: boolean) => void> = []
+    s.updates.sent(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          pending.push((ok) => (ok ? resolve() : reject(new Error('not sent'))))
+        }),
+    )
+    s.verified()
+    s.more(40001)
+    s.more(40001)
+    return pending
+  })
+  for (let n = 1; n <= 3; n++) {
+    if (n === 2) await state.evaluate((s) => s.more(40002))
+    if (n === 3) await state.evaluate((s) => s.ipv6())
+    await page.clock.runFor(50)
+    await expect.poll(() => sends.evaluate((pending) => pending.length)).toBe(n)
+  }
+  await sends.evaluate((pending) => pending[1](false))
+  expect(await state.evaluate((s) => s.events)).toEqual([])
+  expect(await state.evaluate((s) => s.link.localCandidates.multiplePorts)).toBe(false)
+  await sends.evaluate((pending) => {
+    pending[2](true)
+    pending[0](true)
+  })
+  expect(await state.evaluate((s) => s.events)).toEqual([
+    ['ice.sent', 3],
+    ['ice.sent', 1],
+  ])
+  expect(await state.evaluate((s) => s.link.localCandidates)).toEqual({
+    families: ['IPv4', 'IPv6'],
+    multiplePorts: true,
+  })
+  await state.evaluate((s) => s.close())
+})
+
 test('only new public mappings are signed and reporting is bounded even on a flapping connection', async ({
   page,
 }) => {
-  const state = await reporting(page)
+  const state = await candidates(page)
   await page.clock.fastForward(300)
   expect(await state.evaluate((s) => s.reports.length)).toBe(0)
   await state.evaluate((s) => s.verified())
@@ -207,13 +458,17 @@ test('only new public mappings are signed and reporting is bounded even on a fla
   expect(reports.join('')).not.toMatch(/10\.0\.0|40000|40003|40004|raddr|rport|relay/)
   expect(reports[1]).toContain('40001')
   expect(reports[1]).toContain('40002')
+  expect(await state.evaluate((s) => s.events)).toEqual([
+    ['ice.sent', 1],
+    ['ice.sent', 2],
+  ])
   await state.evaluate((s) => s.close())
 })
 
 test('the second mapping is sent while gathering and only late IPv6 can trigger a third batch', async ({
   page,
 }) => {
-  const state = await reporting(page, true)
+  const state = await candidates(page, true)
   await state.evaluate((s) => s.verified())
   for (let i = 1; i <= 3; i++) {
     await state.evaluate((s, i) => s.more(40000 + i), i)
@@ -240,7 +495,7 @@ for (const ipv6 of [true, false]) {
   test(`multiple STUN mappings reserve the last signed batch until ${ipv6 ? 'late IPv6' : 'gathering ends'}`, async ({
     page,
   }) => {
-    const state = await reporting(page, true)
+    const state = await candidates(page, true)
     await state.evaluate((s) => {
       s.verified()
       for (let i = 1; i <= 12; i++) s.more(40000 + i)
