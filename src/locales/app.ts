@@ -163,8 +163,8 @@ export default {
   确认离开: 'Confirm and leave',
   '离开房间？': 'Leave room?',
   我的游戏地址: 'My game address',
-  '双方开启后，在游戏里输入开服队友的游戏地址。只聊天或开麦无需开启。':
-    'Once you’ve both turned on Game link, enter the game host’s address in the game. Text and voice chat work without it.',
+  '双方点「开始连接」后，直接在游戏里建房或加入。只聊天或开麦无需连接。':
+    'Once you’ve both selected Connect, host or join in the game. Text and voice chat work without a game connection.',
   '开启后，已开启联机的队友可能访问你电脑上开放的游戏和其他网络服务。请只和信任的人联机，并保持防火墙开启。':
     'Players with Game link enabled may be able to access games and other services open on your computer. Only play with people you trust and keep your firewall on.',
   '请在 Windows 电脑版中开启游戏联机。': 'Use Weavora for Windows to turn on Game link.',
@@ -173,7 +173,15 @@ export default {
   查看技术细节: 'Technical details',
   '织界使用 Wintun 为本房间创建临时虚拟网卡。游戏地址是你的虚拟 IP，部分游戏还需要填写端口。联机测试只在虚拟 IP 的 UDP 45320 端口响应队友。':
     'Weavora uses Wintun to create a temporary network adapter for this room. Your game address is a virtual IP. Some games also require a port. The connection test only responds to teammates on UDP port 45320 on this virtual IP.',
-  授权并开启联机: 'Allow and connect',
+  '自动搜房仅在联机期间检查本机的游戏搜房请求和 UDP 6112 端口所属的程序。程序名称、路径和进程号不会发给队友。':
+    'Only while connected, automatic discovery checks local game searches and the app using UDP port 6112. App names, paths and process IDs stay on your PC.',
+  '请只和信任的队友联机。': 'Play only with trusted players.',
+  '队友可能访问本机开放的服务。': 'They may access local services.',
+  '联机期间在本机识别支持的游戏。': 'We detect games locally.',
+  开始连接: 'Connect',
+  等待队友联机: 'Waiting for players',
+  已连接: 'Connected',
+  联机详情: 'Game link details',
   游戏联机: 'Game link',
   我: 'You',
   房主: 'Host',
@@ -207,7 +215,7 @@ export default {
   音量: 'Volume',
   音频设置: 'Audio settings',
   复制游戏地址: 'Copy game address',
-  关闭联机: 'Disconnect',
+  断开连接: 'Disconnect',
   取消连接: 'Cancel',
   离开房间: 'Leave room',
   连接详情: 'Connection details',
@@ -226,8 +234,8 @@ export default {
     'Using a relay server. We’ll switch back to a direct connection when it’s available.',
   '游戏联机　未开启': 'Game link is off',
   游戏地址: 'Game address',
-  '在游戏中输入开服队友的地址。请用房间邀请带队友进织界。':
-    'Enter the game host’s address in the game. Use a room invite to bring players into Weavora.',
+  '仅在游戏要求输入地址时，复制开服队友的游戏地址。':
+    'Copy the game host’s address only if the game asks for one.',
   '双方都开启游戏联机后，就能在这里测试连接。':
     'When both players turn on Game link, you can test the connection here.',
   成员音量: 'Player volume',

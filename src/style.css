@@ -1066,7 +1066,17 @@ footer .myprofile {
   background: #f54d631b;
 }
 .volume {
-  max-width: 86px;
+  width: 86px;
+}
+.game-summary {
+  color: var(--muted);
+  text-align: right;
+  line-height: 1.45;
+}
+.game-summary .link {
+  display: flex;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 .toast {
   position: fixed;
@@ -1159,6 +1169,18 @@ footer .myprofile {
     background-size:
       auto,
       85% auto;
+  }
+}
+@media (min-width: 681px) and (max-width: 1000px) {
+  footer.row:has(.game-summary) {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  footer:has(.game-summary) .btn {
+    padding-inline: 10px;
+  }
+  footer:has(.game-summary) .myprofile {
+    min-width: 106px;
   }
 }
 @media (max-width: 680px) {

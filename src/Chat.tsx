@@ -329,7 +329,7 @@ function Conversation({
           <h2>{t('欢迎来到 {room}', { room: lease?.details.room.name ?? s.name })}</h2>
           <p>
             {s.members.length > 1
-              ? t('点队友头像可以调音量。一起玩时，双方都打开「游戏联机」。')
+              ? t('点队友头像可以调音量。双方连接后，在游戏里建房或加入。')
               : lease
                 ? t('队友随时可以回来，你可以先试试麦克风。')
                 : !s.host

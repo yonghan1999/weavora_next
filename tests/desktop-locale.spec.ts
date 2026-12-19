@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { audit } from './uiAudit'
 
 test('close to tray is independent of minimize, follows language changes and allows an explicit quit', async ({
   page,
@@ -137,10 +138,7 @@ test('local failures use the UI language and never treat room or device data as 
   expect(JSON.stringify(values)).not.toContain('secret')
 })
 
-test('game setup guide works in a compact desktop window without requesting authorization', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 760, height: 520 })
+async function enterGameRoom(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem('weavora', JSON.stringify({ name: 'Game Host', lanMode: true, stun: '' }))
   })
@@ -148,20 +146,34 @@ test('game setup guide works in a compact desktop window without requesting auth
   await page.route('**/lan/**', (r) =>
     r.fulfill({ json: { local: '', addresses: [], rooms: [], warning: '' } }),
   )
-  let attempts = 0
-  await page.routeWebSocket(/\/game\?ip=/, () => {
-    attempts++
-  })
   await page.goto('/#native=' + 'b'.repeat(64))
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   await button('创建房间').click()
   await button('创建并进入').click()
-  await button('游戏联机').click()
+  await expect(button('开始连接')).toBeVisible()
+  return button
+}
+
+test('game setup guide works in a compact desktop window without requesting authorization', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  let attempts = 0
+  await page.routeWebSocket(/\/game\?ip=/, () => {
+    attempts++
+  })
+  const button = await enterGameRoom(page)
+  await expect(button('开始连接')).toHaveAccessibleDescription(/信任.*本机开放的服务.*识别支持的游戏/)
+  await audit(page, 'game-start-zh-compact')
+  await button('联机详情').click()
   const modal = page.getByRole('dialog')
+  await expect(modal).toContainText('Windows 管理员授权')
   const guide = modal.locator('.game-guide')
   await expect(guide.locator('ol')).toBeHidden()
   await guide.getByText('怎样加入队友的游戏？').click()
   await expect(guide).toContainText('测试联机')
+  await expect(guide).toContainText('自动搜房')
+  await expect(guide).not.toContainText('辅助搜房')
   await expect(guide.locator('code')).toHaveText('10.20.30.2:54321')
   await page.evaluate(async () => {
     const path = '/src/i18n.ts'
@@ -174,7 +186,58 @@ test('game setup guide works in a compact desktop window without requesting auth
   expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
   await guide.locator('summary').click()
   await expect(guide.locator('ol')).toBeHidden()
-  await button('Allow and connect').scrollIntoViewIfNeeded()
-  await expect(button('Allow and connect')).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(button('Connect')).toBeInViewport({ ratio: 1 })
+  await expect(button('Connect')).toHaveAccessibleDescription(/trusted players.*locally/)
+  await audit(page, 'game-start-en-compact')
+  await page.setViewportSize({ width: 960, height: 640 })
+  await audit(page, 'game-start-en')
   expect(attempts).toBe(0)
+})
+
+test('game link can be canceled, denied and retried without leaving or restarting the room', async ({
+  page,
+}) => {
+  let attempts = 0
+  let closed = 0
+  await page.routeWebSocket(/\/game\?ip=/, async (ws) => {
+    attempts++
+    if (attempts === 2) {
+      ws.send('已取消授权，游戏联机未开启')
+      await ws.close()
+      return
+    }
+    ws.onClose(() => {
+      closed++
+    })
+    if (attempts > 2) ws.send('ready')
+  })
+  const button = await enterGameRoom(page)
+  const start = button('开始连接')
+  await audit(page, 'game-start-zh')
+  expect(attempts).toBe(0)
+  await start.click()
+  await expect.poll(() => attempts).toBe(1)
+  await expect(page.locator('footer [role=status]')).toHaveText('连接中…')
+  await button('取消连接').click()
+  await expect.poll(() => closed).toBe(1)
+  await start.click()
+  await expect(page.getByText('已取消授权，游戏联机未开启')).toBeVisible()
+  await expect(page.getByTitle('复制游戏地址')).toHaveCount(0)
+  await start.click()
+  await expect(page.locator('footer [role=status]')).toHaveText('等待队友联机')
+  await expect(page.getByText('已取消授权，游戏联机未开启')).toHaveCount(0)
+  await expect(page.getByTitle('复制游戏地址')).toBeVisible()
+  await button('联机详情').click()
+  await expect(page.getByRole('dialog')).toContainText('我的游戏地址')
+  await page.keyboard.press('Escape')
+  expect(attempts).toBe(3)
+  await button('断开连接').click()
+  await expect.poll(() => closed).toBe(2)
+  await start.click()
+  await expect(button('断开连接')).toBeVisible()
+  await button('离开房间').click()
+  await button('确认离开').click()
+  await expect.poll(() => closed).toBe(3)
+  expect(attempts).toBe(4)
 })

@@ -44,7 +44,7 @@ func TestBridge(t *testing.T) {
 	}
 	finished := make(chan struct{}, 2)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bridge(w, r, open)
+		bridge(w, r, open, func() activity { return nil })
 		finished <- struct{}{}
 	}))
 	defer s.Close()
@@ -102,7 +102,10 @@ func TestBridgeStartupFailure(t *testing.T) {
 	finished := make(chan struct{})
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
-		bridge(w, r, func(context.Context, string) (*Tunnel, error) { return nil, errors.New("授权失败") })
+		bridge(w, r, func(context.Context, string) (*Tunnel, error) { return nil, errors.New("授权失败") }, func() activity {
+			t.Error("activity checked before consent")
+			return nil
+		})
 	}))
 	defer s.Close()
 	ws := dial(t, s)
@@ -114,6 +117,34 @@ func TestBridgeStartupFailure(t *testing.T) {
 	case <-finished:
 	case <-time.After(3 * time.Second):
 		t.Fatal("startup did not return")
+	}
+}
+
+func TestBridgeActivityAfterReady(t *testing.T) {
+	local, adapter := net.Pipe()
+	defer adapter.Close()
+	open := func(ctx context.Context, ip string) (*Tunnel, error) {
+		context.AfterFunc(ctx, func() { local.Close() })
+		return &Tunnel{ip: me, pipe: local, shutdown: local.Close}, nil
+	}
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		bridge(w, r, open, func() activity { return activity{"war3": true} })
+	}))
+	defer server.Close()
+	ws := dial(t, server)
+	for _, want := range []string{"ready", "activity:war3:on"} {
+		kind, msg, err := ws.ReadMessage()
+		if err != nil || kind != websocket.TextMessage || string(msg) != want {
+			t.Fatalf("expected %q, got %d %q %v", want, kind, msg, err)
+		}
+	}
+	ws.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher outlived game link")
 	}
 }
 

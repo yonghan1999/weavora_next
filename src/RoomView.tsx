@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   AudioLines,
+  CircleHelp,
   Copy,
   Crown,
   Gamepad2,
@@ -25,8 +26,8 @@ import { MemberFriendAction, type useFriends } from './Friends'
 import { type RoomLease } from './roomLease'
 import { type Role, roleName } from './account'
 import { t } from './i18n'
-import { GameProbe, War3Finder } from './GameProbe'
-import type { GameLink } from './platform'
+import { GameProbe } from './GameProbe'
+import { native } from './platform'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from './shared'
 
 function Person({
@@ -91,7 +92,7 @@ interface Props {
   invite: (mode?: 'number') => void
   settings: (tab: number) => void
   game: () => void
-  gameLink: GameLink | null
+  gameDetails: () => void
   loading: boolean
   lease?: RoomLease
   social?: ReturnType<typeof useFriends>
@@ -108,7 +109,7 @@ export function RoomView({
   invite,
   settings,
   game,
-  gameLink,
+  gameDetails,
   loading,
   leave,
   lease,
@@ -146,6 +147,7 @@ export function RoomView({
     m?.path === 'relay' ? [m.path, m.via, m.viaSecond].join('/') : m?.path === 'turn' ? 'turn' : 'direct'
   const silenced = !!(me?.silenced || lease?.mine?.muted)
   const connected = s.members.filter((m) => m.id !== s.me && m.status === 'connected').length
+  const gamePeer = me?.game && s.members.some((m) => m.id !== s.me && m.game && m.status === 'connected')
   return (
     <>
       <div className="room">
@@ -271,16 +273,47 @@ export function RoomView({
           <Gear />
         </button>
         <div className="grow" />
-        {me?.game && (
-          <button className="link" title={t('复制游戏地址')} onClick={() => copy(me.ip, notice)}>
-            {me.ip}
-            <Copy size={14} />
+        {native ? (
+          <>
+            {me?.game || loading ? (
+              <div className="game-summary">
+                <small role="status" className={gamePeer ? 'green' : ''}>
+                  {loading ? t('连接中…') : gamePeer ? t('已连接') : t('等待队友联机')}
+                </small>
+                {me?.game && (
+                  <button className="link" title={t('复制游戏地址')} onClick={() => copy(me.ip, notice)}>
+                    {me.ip}
+                    <Copy size={14} />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <small className="game-summary" id="game-consent">
+                {t('请只和信任的队友联机。')}
+                <br />
+                {t('队友可能访问本机开放的服务。')}
+                <br />
+                {t('联机期间在本机识别支持的游戏。')}
+              </small>
+            )}
+            <button className="icon" title={t('联机详情')} onClick={gameDetails}>
+              <CircleHelp />
+            </button>
+            <button
+              className={'btn ' + (loading ? '' : me?.game ? 'enabled' : 'primary')}
+              aria-describedby={me?.game || loading ? undefined : 'game-consent'}
+              onClick={game}
+            >
+              <Gamepad2 />
+              {loading ? t('取消连接') : me?.game ? t('断开连接') : t('开始连接')}
+            </button>
+          </>
+        ) : (
+          <button className="btn" onClick={gameDetails}>
+            <Gamepad2 />
+            {t('游戏联机')}
           </button>
         )}
-        <button className={'btn ' + (me?.game ? 'enabled' : '')} onClick={game}>
-          <Gamepad2 />
-          {loading ? t('取消连接') : me?.game ? t('关闭联机') : t('游戏联机')}
-        </button>
         <button className="btn danger" onClick={leave}>
           <LogOut />
           {t('离开房间')}
@@ -354,7 +387,7 @@ export function RoomView({
                 <Copy size={14} />
               </button>
               <br />
-              <small>{t('在游戏中输入开服队友的地址。请用房间邀请带队友进织界。')}</small>
+              <small>{t('仅在游戏要求输入地址时，复制开服队友的游戏地址。')}</small>
             </p>
           ) : (
             <p>{t('游戏联机　未开启')}</p>
@@ -363,10 +396,7 @@ export function RoomView({
             m.game &&
             m.status === 'connected' &&
             (me?.game && s.phase === 'connected' ? (
-              <>
-                <GameProbe key={[m.id, m.ip, me.ip, probePath].join(':')} local={me.ip} peer={m.ip} />
-                {gameLink && <War3Finder key={[m.id, m.ip, me.ip].join(':')} link={gameLink} id={m.id} />}
-              </>
+              <GameProbe key={[m.id, m.ip, me.ip, probePath].join(':')} local={me.ip} peer={m.ip} />
             ) : (
               <small>{t('双方都开启游戏联机后，就能在这里测试连接。')}</small>
             ))}

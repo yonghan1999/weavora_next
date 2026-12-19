@@ -463,7 +463,9 @@ function App() {
           }
         },
         (id, track) => voice?.remote(id, track),
-        (id, bytes) => game.current?.receive(id, bytes),
+        (id, bytes) => {
+          if (current.current?.room === room) game.current?.receive(id, bytes)
+        },
       )
       current.current = { room, voice, broadcast: !lease && host && broadcast, lease }
       lease?.attach(room, {
@@ -665,27 +667,30 @@ function App() {
     }
   }, [inside, p, joinMuted, silenced])
   function toggleGame() {
-    if (!session || !me) return
+    if (!native || !session || current.current !== session || !me) return
     if (game.current) {
-      game.current.close()
+      const previous = game.current
       game.current = null
+      previous.close()
       busy(false)
       session.room.flags({ game: false })
       return
     }
-    if (panel !== 'game') {
-      open('game')
-      return
-    }
-    close()
+    setToast('')
     busy(true)
-    game.current = new GameLink(session.room, me.ip, (ok, error) => {
-      if (current.current !== session) return
+    try {
+      const link = new GameLink(session.room, me.ip, (ok, error) => {
+        if (current.current !== session || game.current !== link) return
+        busy(false)
+        if (!ok) game.current = null
+        session.room.flags({ game: ok })
+        if (error) notice(error)
+      })
+      game.current = link
+    } catch {
       busy(false)
-      session.room.flags({ game: ok })
-      if (!ok) game.current = null
-      if (error) notice(error)
-    })
+      notice(t('游戏联机已断开，请重试'))
+    }
   }
   function editInvite(text: string) {
     if (text.trim() !== joinText.trim()) pwd('')
@@ -835,7 +840,7 @@ function App() {
           settings={setting}
           leave={() => open('leave')}
           game={toggleGame}
-          gameLink={game.current}
+          gameDetails={() => open('game')}
           loading={loading}
         />
       ) : client && !quick ? (
@@ -1369,20 +1374,26 @@ function App() {
         </Modal>
       )}
       {panel === 'game' && (
-        <Modal title={t('游戏联机')} close={close}>
-          <div className="invite-origin">
-            <span>{t('我的游戏地址')}</span>
-            <b>{me?.ip}</b>
-            <small>{t('双方开启后，在游戏里输入开服队友的游戏地址。只聊天或开麦无需开启。')}</small>
-          </div>
+        <Modal title={t('联机详情')} close={close}>
+          {me?.game && (
+            <div className="invite-origin">
+              <span>{t('我的游戏地址')}</span>
+              <b>{me.ip}</b>
+            </div>
+          )}
           <p>
-            {t(
-              '开启后，已开启联机的队友可能访问你电脑上开放的游戏和其他网络服务。请只和信任的人联机，并保持防火墙开启。',
-            )}
+            {native
+              ? t('双方点「开始连接」后，直接在游戏里建房或加入。只聊天或开麦无需连接。')
+              : t('请在 Windows 电脑版中开启游戏联机。')}
           </p>
           <GameHelp />
-          {native ? (
+          {native && (
             <>
+              <p>
+                {t(
+                  '开启后，已开启联机的队友可能访问你电脑上开放的游戏和其他网络服务。请只和信任的人联机，并保持防火墙开启。',
+                )}
+              </p>
               <p>{t('需要 Windows 管理员授权，离开房间后自动关闭联机。')}</p>
               <details className="game-details">
                 <summary>{t('查看技术细节')}</summary>
@@ -1391,13 +1402,13 @@ function App() {
                     '织界使用 Wintun 为本房间创建临时虚拟网卡。游戏地址是你的虚拟 IP，部分游戏还需要填写端口。联机测试只在虚拟 IP 的 UDP 45320 端口响应队友。',
                   )}
                 </p>
+                <p>
+                  {t(
+                    '自动搜房仅在联机期间检查本机的游戏搜房请求和 UDP 6112 端口所属的程序。程序名称、路径和进程号不会发给队友。',
+                  )}
+                </p>
               </details>
-              <button className="btn primary full" onClick={toggleGame}>
-                {t('授权并开启联机')}
-              </button>
             </>
-          ) : (
-            <p>{t('请在 Windows 电脑版中开启游戏联机。')}</p>
           )}
         </Modal>
       )}

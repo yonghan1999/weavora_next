@@ -53,12 +53,17 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     await click(host, '关闭弹窗')
 
     for (const page of [guest, host]) {
-      await click(page, '游戏联机')
-      await click(page, '授权并开启联机')
+      await click(page, '开始连接')
       await expect(page.getByTitle('复制游戏地址')).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      if (page === guest) await expect(page.locator('footer [role=status]')).toHaveText('等待队友联机')
     }
+    await expect(host.locator('footer [role=status]')).toHaveText('已连接')
+    await expect(guest.locator('footer [role=status]')).toHaveText('已连接')
+    await audit(host, 'game-connected-zh')
     await peer.click()
     await expect(host.getByText('测试联机')).toBeVisible()
+    await expect(host.getByText('辅助搜房')).toHaveCount(0)
     expect(requests).toEqual([])
     await click(host, '测试联机')
     const probe = host.locator('.game-probe')
@@ -115,9 +120,11 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     })
     await expect(probe).toContainText('测试通过 · 10/10 次回复')
     await audit(host, 'game-success-zh')
-    await click(guest, '关闭联机')
+    await click(guest, '断开连接')
     await expect(host.locator('.game-probe')).toHaveCount(0)
     await expect(host.getByText('游戏联机　未开启')).toBeVisible()
+    await expect(host.locator('footer [role=status]')).toHaveText('等待队友联机')
+    await expect(guest.getByTitle('复制游戏地址')).toHaveCount(0)
   } finally {
     await host.close()
     await guest.close()
@@ -150,8 +157,7 @@ test('game checks survive routine stats refreshes but never carry over to a diff
   })
   await click(page, '创建房间')
   await click(page, '创建并进入')
-  await click(page, '游戏联机')
-  await click(page, '授权并开启联机')
+  await click(page, '开始连接')
   await expect(page.getByTitle('复制游戏地址')).toBeVisible()
   await page.locator('.person').filter({ hasText: '山风' }).click()
   const probe = page.locator('.game-probe')
@@ -170,4 +176,37 @@ test('game checks survive routine stats refreshes but never carry over to a diff
     await click(page, '测试联机')
     await expect(probe).toContainText('测试通过')
   }
+})
+
+test('a late packet from the previous room cannot reach a new game link', async ({ page }) => {
+  await desktop(page, '晴朗')
+  const callbacks = await page.evaluateHandle(async () => {
+    const rtc = '/src/rtc.ts'
+    const platform = '/src/platform.ts'
+    const { Room }: typeof import('../src/rtc') = await import(rtc)
+    const { GameLink }: typeof import('../src/platform') = await import(platform)
+    const create = Room.prototype.create
+    const deliver: ((id: string, packet: Uint8Array) => void)[] = []
+    const received: number[] = []
+    Room.prototype.create = function (...args) {
+      create.apply(this, args)
+      deliver.push(this['onGame'])
+    }
+    GameLink.prototype.receive = (_, bytes) => received.push(bytes[0])
+    return () => {
+      deliver.forEach((send, i) => send('peer', new Uint8Array([i])))
+      return received
+    }
+  })
+  for (let i = 0; i < 2; i++) {
+    await click(page, '创建房间')
+    await click(page, '创建并进入')
+    await click(page, '开始连接')
+    await expect(page.getByTitle('复制游戏地址')).toBeVisible()
+    if (i === 0) {
+      await click(page, '离开房间')
+      await click(page, '确认离开')
+    }
+  }
+  expect(await callbacks.evaluate((send) => send())).toEqual([1])
 })

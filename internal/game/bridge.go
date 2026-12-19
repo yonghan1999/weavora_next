@@ -17,10 +17,10 @@ var adapterLease sync.Mutex
 // Bridge is mounted only after the desktop server has authenticated its
 // per-process WebSocket subprotocol and verified the exact application origin.
 func Bridge(w http.ResponseWriter, r *http.Request) {
-	bridge(w, r, Open)
+	bridge(w, r, Open, localActivity)
 }
 
-func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, string) (*Tunnel, error)) {
+func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, string) (*Tunnel, error), detect func() activity) {
 	protocol := r.Header.Get("Sec-WebSocket-Protocol")
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil || !peer.Addr().IsLoopback() || protocol == "" || r.Header.Get("Origin") == "" {
@@ -33,7 +33,11 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		return
 	}
 	defer ws.Close()
+	// Serialize activity hints with the adapter stream, including deadlines.
+	var writeMu sync.Mutex
 	write := func(kind int, payload []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		ws.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		return ws.WriteMessage(kind, payload)
 	}
@@ -101,6 +105,17 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 	if ctx.Err() != nil || write(websocket.TextMessage, []byte("ready")) != nil {
 		return
 	}
+	var watcher sync.WaitGroup
+	watcher.Go(func() {
+		defer cancel() // a WebSocket write failure terminates the bridge
+		watchActivity(ctx, detect, func(signal string) error {
+			return write(websocket.TextMessage, []byte(signal))
+		})
+	})
+	defer func() {
+		cancel()
+		watcher.Wait()
+	}()
 	for {
 		packet, err := t.readBridge()
 		if err != nil {

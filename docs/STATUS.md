@@ -3,7 +3,9 @@
 ## 本次交接 · 2026-12-19
 
 - **1.3.0 Alpha**。正式版要求账号登录、仅官方多节点、隐藏技术线路和节点地址。现阶段保留联调入口。见[决策](DECISIONS.md#2026-12-19--正式版的账号节点和邀请)和[房间娱乐草案](room-activities.md)。娱乐功能尚未开发。
-- **邀请与搜房**。已整合至 `6334c89` 的网络改动。公网 IP 或非默认端口的分享改为可逆的应用内邀请码，确认时仍核对来源。全员须更新到同一构建，重新建房和复制邀请，主站无需改动。新增[冰封王座 1.27 定向搜房](play-games.md#冰封王座-127-辅助搜房)。下一步用同版 Windows 双机互换开服者，验证真实补丁、列表显示、加入、开局和散房。自动化只模拟网卡和游戏公告。
+- **一键联机与 War3 自动搜房**。基于 `a18c158`。Windows 玩家点「开始连接」并确认系统授权后，后台按本机游戏活动和已联机队友自动查询。已移除成员页手动搜房。见[接入方法](game-adapters.md)、[玩家说明](play-games.md#冰封王座-127-自动搜房)和[决策](DECISIONS.md#2026-12-19--一次授权与按游戏适配)。对战仍走现有游戏通道。下一步用同补丁 1.27 的两台 Windows 电脑，跨网互换开服者，验证托盘、列表出现、加入、持续对战、散房和再建。未实测真实 War3 或双机 Wintun，未部署。
+- **本轮验证**。Windows `npm run check:languages`、`npm run check:tests`、`npm run build`、启用 `WEAVORA_BROWSER_TEST=1` 的 `go test -count=1 ./...`、`go vet ./...`、`go test -race -count=1 ./internal/game/...` 通过。Playwright 的 `tests/{game-adapters,war3,game-delivery,game-probe,desktop-locale,client}.spec.ts` 在 Windows 通过 27 项。加上 `languages.spec.ts` 后在 WSL 同版 Rust 测试中心通过 34 项。真实 Windows API 仅验本地回环 UDP 端点归属，WebRTC 测试使用模拟网卡和合成公告。已校验本机未签名的便携测试包、内嵌界面和 Wintun 签名。
+- **邀请**。已整合至 `6334c89` 的网络改动。公网 IP 或非默认端口的分享改为可逆的应用内邀请码，确认时仍核对来源。全员须更新到同一构建，重新建房和复制邀请，主站无需改动。
 - **整合后验证**。Windows 语言、类型、构建和 `go test -count=1 ./internal/game/...` 通过。WSL 同版 Rust 中心下 Playwright 的 `tests/{war3,game-probe,game-delivery,ip-test-mode,invite-link,directory,connection-trace,desktop-locale}.spec.ts` 共 40 项通过。未部署。
 - **整合前验证**。基于 `d3bff90` 的账号、邀请和桌面等 94 项 Playwright 通过，补充扫码、超时、关闭后复测 20 项通过。隔离 Caddy 2.11.2 的 `server/check/https.mjs`、Windows 构建、Go 单测、vet、内嵌联机通过。已核对本机未签名 test4 隔离包的内嵌资源、内容、驱动签名和校验值。该包不含后续网络协议改动，不能与整合后的客户端混用。
 

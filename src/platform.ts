@@ -1,7 +1,7 @@
 import { t } from './i18n'
 import desktop from './locales/desktop'
 import type { RoomEngine } from './contract'
-import { war3Announcement, war3Query } from './war3'
+import { GameCoordinator } from './gameAdapters/coordinator'
 
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')
@@ -52,11 +52,10 @@ export type LAN = {
   warning: string
 }
 export const emptyLAN: LAN = { local: '', addresses: [], rooms: [], warning: '' }
-export type SearchResult = 'found' | 'finished' | 'timeout' | 'stopped'
 
 export class GameLink {
   private ws: WebSocket
-  private search?: { observe: (from: string, data: Uint8Array) => void; stop: () => void }
+  private adapters?: GameCoordinator
   constructor(
     private room: RoomEngine,
     ip: string,
@@ -70,8 +69,14 @@ export class GameLink {
     let reason = ''
     ws.onmessage = ({ data }) => {
       if (typeof data === 'string') {
-        if (data === 'ready') ready(true)
-        else reason = data
+        if (data === 'ready') {
+          if (this.adapters) return
+          this.adapters = new GameCoordinator(room, ip)
+          ready(true)
+        } else if (data.startsWith('activity:')) {
+          const signal = /^activity:([a-z0-9-]+):(on|off)$/.exec(data)
+          if (signal) this.adapters?.activity(signal[1], signal[2] === 'on')
+        } else reason = data
         return
       }
       const packet = new Uint8Array(data)
@@ -87,6 +92,7 @@ export class GameLink {
         return
       }
       if (packet.length < 20 || packet.length > 1500) return
+      this.adapters?.outgoing(packet)
       const dst = packet.slice(16, 20)
       const flood = dst[3] === 255 || (dst[0] >= 224 && dst[0] <= 239)
       for (const m of room.state.members) {
@@ -102,56 +108,9 @@ export class GameLink {
       }
     }
     ws.onclose = () => {
-      this.search?.stop()
+      this.adapters?.close()
       ready(false, localError(reason, '游戏联机已断开，请重试'))
     }
-  }
-  findWar3(id: string, report: (result: SearchResult) => void) {
-    this.search?.stop()
-    const { me, members } = this.room.state
-    const local = members.find((m) => m.id === me)?.ip
-    const peer = members.find((m) => m.id === id)?.ip
-    const query = local && peer && war3Query(local, peer)
-    if (!local || !peer || !query || me === id) {
-      report('stopped')
-      return
-    }
-    const deadline = performance.now() + 60_000
-    let found = false
-    const stop = () => {
-      window.clearInterval(timer)
-      if (this.search?.stop === stop) this.search = undefined
-    }
-    const tick = () => {
-      const s = this.room.state
-      const enabled = (player: string, ip: string) =>
-        s.members.some((m) => m.id === player && m.ip === ip && m.game && m.status === 'connected')
-      if (
-        this.ws.readyState !== 1 ||
-        s.phase !== 'connected' ||
-        s.me !== me ||
-        !enabled(me, local) ||
-        !enabled(id, peer)
-      ) {
-        stop()
-        report('stopped')
-      } else if (performance.now() >= deadline) {
-        stop()
-        report(found ? 'finished' : 'timeout')
-      } else this.room.game(id, query)
-    }
-    const timer = window.setInterval(tick, 3000)
-    this.search = {
-      stop,
-      observe: (from, data) => {
-        if (!found && from === id && war3Announcement(data, query)) {
-          found = true
-          report('found')
-        }
-      },
-    }
-    tick()
-    return stop
   }
   receive(id: string, data: Uint8Array) {
     const peer = this.room.state.members.find((m) => m.id === id)
@@ -173,10 +132,10 @@ export class GameLink {
     } catch {
       return this.room.bridgeCount(id, 'bridgeRejected')
     }
-    this.search?.observe(id, data)
+    this.adapters?.received(id, peer.ip, data)
   }
   close() {
-    this.search?.stop()
+    this.adapters?.close()
     this.ws.onclose = null
     this.ws.onmessage = null
     this.ws.close()

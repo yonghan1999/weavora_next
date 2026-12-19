@@ -1,5 +1,5 @@
 // Warcraft III: The Frozen Throne 1.27 LAN discovery (W3GS_SEARCHGAME).
-// Send the usual lobby query directly to the selected player's virtual
+// Send the usual lobby query directly to a connected player's virtual
 // adapter. This avoids depending on which adapter Windows used for broadcast.
 const port = 6112
 const tft = 0x50583357 // PX3W on the wire
@@ -49,17 +49,38 @@ export function war3Query(local: string, peer: string) {
   return bytes
 }
 
-// Only recognize a matching GAMEINFO envelope for UI feedback. Never read
+// Only a search from the local adapter counts as local activity. A remote
+// player sending a similar packet must never start a search on this PC.
+export function localSearch(data: Uint8Array) {
+  if (data.length !== 44 || data[0] !== 0x45 || data[9] !== 17) return
+  const v = new DataView(data.buffer, data.byteOffset, data.length)
+  if (
+    v.getUint16(2) !== data.length ||
+    (v.getUint16(6) & ~0x4000) !== 0 ||
+    v.getUint16(20) !== port ||
+    v.getUint16(22) !== port ||
+    v.getUint16(24) !== 24 ||
+    v.getUint16(28) !== 0xf72f ||
+    v.getUint16(30, true) !== 16 ||
+    v.getUint32(32) !== tft
+  )
+    return
+  return v.getUint32(36, true) === version ? 'active' : 'incompatible'
+}
+
+// Only recognize a matching GAMEINFO envelope to pace retries. Never read
 // the game name or map, save the payload, or change the packet sent to Wintun.
 export function war3Announcement(data: Uint8Array, query: Uint8Array) {
   if (data.length < 74 || data.length > 1500 || data[0] !== 0x45 || data[9] !== 17) return false
   const v = new DataView(data.buffer, data.byteOffset, data.length)
   const sent = new DataView(query.buffer, query.byteOffset, query.length)
+  const dst = v.getUint32(16)
+  const local = sent.getUint32(12)
   return (
     v.getUint16(2) === data.length &&
     (v.getUint16(6) & ~0x4000) === 0 &&
     v.getUint32(12) === sent.getUint32(16) &&
-    v.getUint32(16) === sent.getUint32(12) &&
+    (dst === local || dst === 0xffffffff || dst === (local | 255)) &&
     v.getUint16(20) === port &&
     v.getUint16(22) === port &&
     v.getUint16(24) === data.length - 20 &&

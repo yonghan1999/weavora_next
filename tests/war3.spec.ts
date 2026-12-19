@@ -1,9 +1,10 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
+import { war3Query } from '../src/gameAdapters/war3/protocol'
 
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
 const address = (ip: string) => Buffer.from(ip.split('.').map(Number))
 
-// Real WebRTC between the two players. Only the desktop and virtual adapters are simulated.
+// Real WebRTC between players. Only the desktop and virtual adapters are simulated.
 async function desktop(page: Page, name: string) {
   await page.addInitScript((name) => {
     localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
@@ -20,7 +21,34 @@ async function desktop(page: Page, name: string) {
     ws.send('ready')
   })
   await page.goto('/#native=' + 'a'.repeat(64))
-  return { frames, send: (packet: Buffer) => adapter.send(packet) }
+  return {
+    frames,
+    send: (packet: Buffer) => adapter.send(packet),
+    war3: (state: 'on' | 'off') => adapter.send('activity:war3:' + state),
+  }
+}
+
+async function createRoom(host: Page, ...guests: Page[]) {
+  await click(host, '创建房间')
+  await click(host, '创建并进入')
+  for (const peer of guests) {
+    await click(host, '邀请队友')
+    const invite = await host.getByLabel('邀请', { exact: true }).inputValue({ timeout: 12000 })
+    await peer.getByPlaceholder('粘贴完整邀请').fill(invite)
+    await click(peer, '加入')
+    await click(peer, '确认加入')
+    const answer = await peer.getByLabel('应答', { exact: true }).inputValue({ timeout: 12000 })
+    await host.getByPlaceholder('在这里粘贴应答').fill(answer)
+    await click(host, '确认连接')
+    await expect(peer.getByRole('button', { name: '开始连接', exact: true })).toBeVisible()
+  }
+}
+
+async function connect(page: Page) {
+  await click(page, '开始连接')
+  const button = page.getByTitle('复制游戏地址')
+  await expect(button).toBeVisible()
+  return address(await button.innerText())
 }
 
 function checksum(bytes: Buffer) {
@@ -82,7 +110,7 @@ function announcement(from: Buffer, to: Buffer, version: number) {
   return packet
 }
 
-test('WAR3 discovery targets the selected teammate and preserves replies on the game link', async ({
+test('WAR3 starts after a long idle link, survives closing player info and stops with the game', async ({
   page,
   browser,
 }) => {
@@ -91,76 +119,147 @@ test('WAR3 discovery targets the selected teammate and preserves replies on the 
     await page.clock.install()
     const player = await desktop(page, '晴朗')
     const server = await desktop(peer, '雨滴')
-    await click(page, '创建房间')
-    await click(page, '创建并进入')
-    await click(page, '邀请队友')
-    const invite = await page.getByLabel('邀请', { exact: true }).inputValue({ timeout: 12000 })
-    await peer.getByPlaceholder('粘贴完整邀请').fill(invite)
-    await click(peer, '加入')
-    await click(peer, '确认加入')
-    const answer = await peer.getByLabel('应答', { exact: true }).inputValue({ timeout: 12000 })
-    await page.getByPlaceholder('在这里粘贴应答').fill(answer)
-    await click(page, '确认连接')
-
-    const teammate = page.locator('.person').filter({ hasText: '雨滴' })
-    const search = page.getByRole('button', { name: '辅助搜房', exact: true })
-    const found = page.getByText('已收到游戏房间公告', { exact: false })
-    await teammate.click()
-    await expect(search).toHaveCount(0)
-    await click(page, '关闭弹窗')
-    for (const tab of [peer, page]) {
-      await click(tab, '游戏联机')
-      await click(tab, '授权并开启联机')
-      await expect(tab.getByTitle('复制游戏地址')).toBeVisible()
-    }
-    const local = address(await page.getByTitle('复制游戏地址').innerText())
-    const remote = address(await peer.getByTitle('复制游戏地址').innerText())
-    await teammate.click()
-    await expect(search).toBeVisible()
+    await createRoom(page, peer)
+    const remote = await connect(peer)
+    const local = await connect(page)
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remote.join('.'))
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
+    await page.clock.fastForward(90_000)
     expect(server.frames).toHaveLength(0)
     expect(player.frames).toHaveLength(0)
 
-    await search.click()
+    // No player selection or manual search. Repeated native heartbeats must not start extra loops.
+    player.war3('on')
     await expect.poll(() => server.frames.length).toBe(1)
     expectSearch(server.frames[0], local, remote)
-    await page.clock.runFor(3000)
+    player.war3('on')
+    await page.locator('.person').filter({ hasText: '雨滴' }).click()
+    await expect(page.getByRole('button', { name: '辅助搜房' })).toHaveCount(0)
+    await click(page, '关闭弹窗')
+    await page.clock.runFor(3500)
     await expect.poll(() => server.frames.length).toBe(2)
     expectSearch(server.frames[1], local, remote)
-    await click(page, '关闭弹窗')
-    await page.clock.fastForward(4000)
-    await teammate.click()
-    await expect(search).toBeVisible()
-    expect(server.frames).toHaveLength(2)
-    await search.click()
-    await expect.poll(() => server.frames.length).toBe(3)
 
-    // A different game version must still be delivered to Windows without reporting a match.
+    // Neither a different version nor a matching announcement may be swallowed or modified.
     const other = announcement(remote, local, 26)
     server.send(other)
     await expect.poll(() => player.frames[0]).toEqual(Buffer.concat([remote, other]))
-    await expect(found).toHaveCount(0)
+    await page.clock.runFor(3000)
+    await expect.poll(() => server.frames.length).toBe(3)
     const match = announcement(remote, local, 27)
     server.send(match)
     await expect.poll(() => player.frames[1]).toEqual(Buffer.concat([remote, match]))
-    await expect(found).toBeVisible()
 
-    await page.clock.fastForward(60_000)
-    await page.clock.fastForward(4000)
-    await expect(search).toBeVisible()
-    expect(server.frames).toHaveLength(3)
-    await search.click()
-    await expect.poll(() => server.frames.length).toBe(4)
-    await page.clock.fastForward(60_000)
-    await expect(page.getByText(/未收到公告/)).toBeVisible()
-    await search.click()
+    player.war3('off')
+    // A different version still works. Its frame also orders the stop before time advances.
+    const unrelated = announcement(local, remote, 26)
+    player.send(unrelated)
+    await expect.poll(() => server.frames[3]).toEqual(Buffer.concat([local, unrelated]))
+    await page.clock.runFor(20_000)
+    expect(server.frames).toHaveLength(4)
+    player.war3('on')
     await expect.poll(() => server.frames.length).toBe(5)
-    await click(peer, '关闭联机')
-    await expect(page.getByText('游戏联机　未开启')).toBeVisible()
-    await expect(search).toHaveCount(0)
-    await page.clock.fastForward(4000)
-    expect(server.frames).toHaveLength(5)
+    expectSearch(server.frames[4], local, remote)
+
+    // The old 60-second timeout must never end an active session.
+    await page.clock.fastForward(65_000)
+    await page.clock.runFor(9000)
+    await expect.poll(() => server.frames.length).toBeGreaterThan(5)
+    await click(page, '断开连接')
+    await expect(page.getByRole('button', { name: '开始连接' })).toBeVisible()
+    const stopped = server.frames.length
+    await page.clock.runFor(12_000)
+    expect(server.frames).toHaveLength(stopped)
   } finally {
     await peer.close()
+  }
+})
+
+test('a native LAN broadcast works without an executable hint and never starts a search on the receiver', async ({
+  page,
+  browser,
+}) => {
+  const peer = await browser.newPage()
+  try {
+    await page.clock.install()
+    const player = await desktop(page, '晴朗')
+    const server = await desktop(peer, '雨滴')
+    await createRoom(page, peer)
+    const remote = await connect(peer)
+    const local = await connect(page)
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remote.join('.'))
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
+
+    const broadcast = Buffer.from(war3Query(local.join('.'), remote.join('.'))!)
+    broadcast.fill(255, 16, 20)
+    broadcast.writeUInt16BE(0, 10)
+    broadcast.writeUInt16BE(0, 26)
+    broadcast.writeUInt16BE(checksum(broadcast.subarray(0, 20)), 10)
+    broadcast.writeUInt16BE(udpChecksum(broadcast) || 0xffff, 26)
+    player.send(broadcast)
+    await expect.poll(() => server.frames[0]).toEqual(Buffer.concat([local, broadcast]))
+    await page.clock.runFor(750)
+    expect(server.frames).toHaveLength(1)
+    await page.clock.runFor(750)
+    await expect.poll(() => server.frames.length).toBe(2)
+    expectSearch(server.frames[1], local, remote)
+    await page.clock.fastForward(20_000)
+    await page.clock.runFor(9000)
+    expect(server.frames).toHaveLength(2)
+    expect(player.frames).toHaveLength(0)
+  } finally {
+    await peer.close()
+  }
+})
+
+test('WAR3 follows multiple teammates as each enables or disables the game link', async ({
+  page,
+  browser,
+}) => {
+  const first = await browser.newPage()
+  const second = await browser.newPage()
+  try {
+    await page.clock.install()
+    const player = await desktop(page, '晴朗')
+    const a = await desktop(first, '雨滴')
+    const b = await desktop(second, '山风')
+    await createRoom(page, first, second)
+    const local = await connect(page)
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
+    player.war3('on')
+    await page.clock.runFor(4000)
+    const remoteA = await connect(first)
+    const remoteB = await connect(second)
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remoteA.join('.'))
+    await expect(page.locator('.person').filter({ hasText: '山风' })).toContainText(remoteB.join('.'))
+    await page.clock.runFor(2000)
+    await expect.poll(() => [a.frames.length, b.frames.length]).toEqual([1, 1])
+    expectSearch(a.frames[0], local, remoteA)
+    expectSearch(b.frames[0], local, remoteB)
+
+    // A's room announcement should not hide a different teammate's next game.
+    const lobbyA = announcement(remoteA, local, 27)
+    a.send(lobbyA)
+    await expect.poll(() => player.frames[0]).toEqual(Buffer.concat([remoteA, lobbyA]))
+    await page.clock.runFor(3000)
+    await expect.poll(() => b.frames.length).toBe(2)
+    expect(a.frames).toHaveLength(1)
+    expectSearch(b.frames[1], local, remoteB)
+
+    // B takes over in the game without changing the Weavora room owner.
+    const lobbyB = announcement(remoteB, local, 27)
+    b.send(lobbyB)
+    await expect.poll(() => player.frames[1]).toEqual(Buffer.concat([remoteB, lobbyB]))
+    await click(first, '断开连接')
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).not.toContainText(remoteA.join('.'))
+    await page.clock.runFor(7000)
+    expect(b.frames).toHaveLength(2)
+    await page.clock.runFor(1500)
+    await expect.poll(() => b.frames.length).toBe(3)
+    expectSearch(b.frames[2], local, remoteB)
+    expect(a.frames).toHaveLength(1)
+    expect(player.frames).toHaveLength(2)
+  } finally {
+    await Promise.all([first.close(), second.close()])
   }
 })

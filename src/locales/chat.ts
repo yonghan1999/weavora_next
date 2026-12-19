@@ -9,8 +9,8 @@ export default {
   撤回消息: 'Recall message',
   聊天记录: 'Chat history',
   '欢迎来到 {room}': 'Welcome to {room}',
-  '点队友头像可以调音量。一起玩时，双方都打开「游戏联机」。':
-    'Click a teammate’s avatar to adjust their volume. Turn on Game link on both devices to play together.',
+  '点队友头像可以调音量。双方连接后，在游戏里建房或加入。':
+    'Click a teammate’s avatar to adjust their volume. Once you both connect, host or join in the game.',
   '队友随时可以回来，你可以先试试麦克风。': 'Teammates can come back anytime. Try your mic while you wait.',
   '房间里只剩你一人，可以继续查看聊天记录。': 'You’re the last one here. You can still read the chat.',
   '把房间号发给队友，收到申请后一起核对六位数字。':

@@ -54,27 +54,13 @@ export default {
 
   // Player guide
   '怎样加入队友的游戏？': 'How do I join a teammate’s game?',
-  '《冰封王座》1.27 搜不到房间？双方开启联机后，点开房队友的头像，选择「辅助搜房」。':
-    'Missing a Frozen Throne 1.27 game? Once both players enable Game link, select the game host’s avatar and choose Find game.',
-  '冰封王座 1.27 · 实验功能': 'Frozen Throne 1.27 · Experimental',
-  辅助搜房: 'Find game',
-  停止搜房: 'Stop looking',
-  '如果局域网列表里看不到这位队友开的游戏，可以试试辅助搜房。':
-    'Try this if the game hosted by this teammate is missing from your LAN list.',
-  '正在向这位队友搜房，最多 60 秒。保持此窗口打开，切回游戏查看局域网列表。':
-    'Checking with this teammate for up to 60 seconds. Keep this panel open and check the LAN list in the game.',
-  '已收到游戏房间公告，请切回游戏查看局域网列表。':
-    'Game announcement received. Check the LAN list in the game.',
-  '未收到公告。请确认对方已建好游戏、双方版本一致，再重试。':
-    'No announcement received. Check that your teammate is hosting a game and that your versions match, then retry.',
-  '搜房已停止，请检查双方的游戏联机状态。': 'Search stopped. Check that Game link is on for both players.',
-  '只和信任的队友联机。双方用同一版本的织界和游戏，进入同一房间并开启「游戏联机」。':
-    'Play only with people you trust. Use matching versions of Weavora and the game. Join the same room and turn on Game link.',
-  '点开服队友的头像，选择「测试联机」。收到回复后，点「游戏地址」旁的数字复制。':
-    'Click the game host’s avatar and select Test link. Once you get a reply, click the Game address to copy it.',
-  '在游戏里选「直接连接」，粘贴地址。需要端口时，填写开服队友在游戏里看到的端口。':
-    'In the game, choose Direct Connect and paste the address. If a port is required, use the one shown in the host’s game.',
+  '双方使用相同版本的织界和游戏，进入同一房间，点「开始连接」。':
+    'Use matching versions of Weavora and the game. Join the same room and both select Connect.',
+  '一人在游戏里创建局域网房间，其他人打开局域网列表加入。《冰封王座》1.27 自动搜房仍在试验中。':
+    'One player hosts a LAN game. Others join from the in-game LAN list. Automatic discovery for The Frozen Throne 1.27 is experimental.',
+  '如果游戏要求输入地址，点开服队友的头像，复制「游戏地址」并粘贴到游戏里。端口以开服方游戏显示为准。':
+    'If the game asks for an address, select the game host’s avatar, copy the Game address and paste it into the game. Use the port shown in the host’s game.',
   地址和端口填在同一栏的示例: 'Example for a single address and port field',
-  '连不上时，先核对地址、端口和游戏模组。保持防火墙开启，检查是否允许织界和游戏联网。':
-    'If you can’t join, check the address, port and mods. Keep the firewall on and check that it allows Weavora and the game.',
+  '连不上时，可点队友头像，选择「测试联机」。核对游戏版本和模组，保持防火墙开启，检查是否允许织界和游戏联网。':
+    'If you can’t join, select a teammate’s avatar and choose Test link. Check the game version and mods. Keep the firewall on and check that it allows Weavora and the game.',
 }
