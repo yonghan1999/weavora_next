@@ -1,11 +1,40 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from './i18n'
 import { Activity, LoaderCircle } from 'lucide-react'
-import { post } from './platform'
+import { post, type GameLink, type SearchResult } from './platform'
 import { err } from './shared'
 import './GameProbe.css'
 
 type Result = { sent: number; received: number; averageMs: number }
+
+export function War3Finder({ link, id }: { link: GameLink; id: string }) {
+  const [status, setStatus] = useState<SearchResult | 'idle' | 'searching'>('idle')
+  const active = status === 'searching' || status === 'found'
+  useEffect(() => {
+    if (active) return link.findWar3(id, setStatus)
+  }, [active, link, id])
+  return (
+    <section className="game-tool war3-finder">
+      <div className="row">
+        <b>{t('冰封王座 1.27 · 实验功能')}</b>
+        <button className="btn" onClick={() => setStatus(active ? 'idle' : 'searching')}>
+          {active ? t('停止搜房') : t('辅助搜房')}
+        </button>
+      </div>
+      <div role="status">
+        {status === 'found' || status === 'finished'
+          ? t('已收到游戏房间公告，请切回游戏查看局域网列表。')
+          : status === 'searching'
+            ? t('正在向这位队友搜房，最多 60 秒。保持此窗口打开，切回游戏查看局域网列表。')
+            : status === 'timeout'
+              ? t('未收到公告。请确认对方已建好游戏、双方版本一致，再重试。')
+              : status === 'stopped'
+                ? t('搜房已停止，请检查双方的游戏联机状态。')
+                : t('如果局域网列表里看不到这位队友开的游戏，可以试试辅助搜房。')}
+      </div>
+    </section>
+  )
+}
 
 export function GameProbe({ local, peer }: { local: string; peer: string }) {
   const request = useRef<AbortController | null>(null)
@@ -35,7 +64,7 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
   const partial = result && result.received > 0 && !complete
 
   return (
-    <section className="game-probe">
+    <section className="game-tool game-probe">
       <div className="row">
         <div className="grow">
           <b>{t('游戏连接测试')}</b>

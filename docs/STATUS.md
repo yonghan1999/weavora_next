@@ -1,6 +1,15 @@
 # 织界 Lite 当前进度
 
-## 本次交接 · 2026-12-18
+## 本次交接 · 2026-12-19
+
+- **1.3.0 Alpha**。正式版要求账号登录、仅官方多节点、隐藏技术线路和节点地址。现阶段保留联调入口。见[决策](DECISIONS.md#2026-12-19--正式版的账号节点和邀请)和[房间娱乐草案](room-activities.md)。娱乐功能尚未开发。
+- **邀请与搜房**。已整合至 `6334c89` 的网络改动。公网 IP 或非默认端口的分享改为可逆的应用内邀请码，确认时仍核对来源。全员须更新到同一构建，重新建房和复制邀请，主站无需改动。新增[冰封王座 1.27 定向搜房](play-games.md#冰封王座-127-辅助搜房)。下一步用同版 Windows 双机互换开服者，验证真实补丁、列表显示、加入、开局和散房。自动化只模拟网卡和游戏公告。
+- **整合后验证**。Windows 语言、类型、构建和 `go test -count=1 ./internal/game/...` 通过。WSL 同版 Rust 中心下 Playwright 的 `tests/{war3,game-probe,game-delivery,ip-test-mode,invite-link,directory,connection-trace,desktop-locale}.spec.ts` 共 40 项通过。未部署。
+- **整合前验证**。基于 `d3bff90` 的账号、邀请和桌面等 94 项 Playwright 通过，补充扫码、超时、关闭后复测 20 项通过。隔离 Caddy 2.11.2 的 `server/check/https.mjs`、Windows 构建、Go 单测、vet、内嵌联机通过。已核对本机未签名 test4 隔离包的内嵌资源、内容、驱动签名和校验值。该包不含后续网络协议改动，不能与整合后的客户端混用。
+
+## 2026-12-18
+
+- **基础功能评估**。商业功能暂缓，见[优先级草案](ROADMAP.md#基础功能优先级草案)。基于 `d3bff90` 的[四人隔离实验](network-lab.md#四人同时组队)中，三人并发进房均在 0.4 秒内，单对受阻时全员连通约 6～9 秒。临时缩短等待仍有一轮约 6 秒，未改产品参数。建议先补并发回归并定位队友中转等待，再完善失败重试。Windows 上 `go test -count=1 ./internal/game/...` 和 Playwright 的 game-probe、connection-help、guest-signal 共 12 项通过。已校正游戏测试说明。跨网实机、真人通话和真实游戏待验。
 
 - **直连恢复（基线 `697ce38`）**。[Actions #35](https://github.com/yonghan1999/weavora_next/actions/runs/50264464025) 在下载切回直连时超时。网络变化时只替换已发出、无可用候选且未收到有效应答的探测，保留 TURN 和探测限速。新增仅对端恢复的真实 coturn 回归，已加入 26 项 CI 清单。本机回环中旧版在释放探测的断言失败，修复后 `npm run test:turn -- tests/rtc-club.spec.ts -g "stranded direct|approved download" --repeat-each=2 --workers=1` 四次通过。待 CI 全量验证和公网双机复核。
 - **CI 修复（基线 `4ac0da7`）**：Actions [第 15 步](https://github.com/yonghan1999/weavora_next/actions/runs/50255353587/job/155000415018) 失败，未取得逐项日志。本地复现并修正热点轮次采样和 TURN 切回直连时的共享中断；另修正断网测试快进合并定时器。改用请求当时的签名轮次核对中转，双方在新连接确认迁移后再回收旧通道，旧连接立即停发，最多保留 2.5 秒。

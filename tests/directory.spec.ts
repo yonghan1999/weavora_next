@@ -295,9 +295,12 @@ test('a saved WSS center handles directory refresh, number requests, publication
       [numbers, 'publish'],
     ])
   await click('邀请队友')
-  await expect(page.getByLabel('邀请链接', { exact: true })).toHaveValue(
-    /^https:\/\/center\.example\.org:8443\/#[\w-]{22}$/,
+  const shared = await page.getByLabel('邀请', { exact: true }).inputValue()
+  expect(shared).toMatch(/^WVI\.[\w-]+$/)
+  expect(Buffer.from(shared.slice(4), 'base64url').toString()).toMatch(
+    /^wss:\/\/center\.example\.org:8443\/ws#[\w-]{22}$/,
   )
+  await expect(page.locator('dialog')).not.toContainText('center.example.org:8443')
   await click('手动交换')
   const manual = page.getByLabel('邀请', { exact: true })
   await expect(manual).toHaveValue(/^WV1\./)
@@ -379,7 +382,12 @@ for (const unavailable of [false, true]) {
       const invitation = page.getByLabel('邀请', { exact: true })
       if (unavailable) {
         expect(created).toEqual([plain.url, ipCenter.url])
-        await expect(invitation).toHaveValue(/^101\.42\.1\.164:18080#[\w-]{22}$/)
+        await expect(invitation).toHaveValue(/^WVI\.[\w-]+$/)
+        const encoded = await invitation.inputValue()
+        expect(Buffer.from(encoded.slice(4), 'base64url').toString()).toMatch(
+          /^ws:\/\/101\.42\.1\.164:18080\/ws#[\w-]{22}$/,
+        )
+        await expect(page.locator('dialog')).not.toContainText(ipCenter.name)
       } else {
         const original = await invitation.inputValue()
         expect(original).toMatch(/^wss:\/\/node\.example\.org\/ws#[\w-]{22}$/)

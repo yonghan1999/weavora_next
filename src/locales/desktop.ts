@@ -54,6 +54,20 @@ export default {
 
   // Player guide
   '怎样加入队友的游戏？': 'How do I join a teammate’s game?',
+  '《冰封王座》1.27 搜不到房间？双方开启联机后，点开房队友的头像，选择「辅助搜房」。':
+    'Missing a Frozen Throne 1.27 game? Once both players enable Game link, select the game host’s avatar and choose Find game.',
+  '冰封王座 1.27 · 实验功能': 'Frozen Throne 1.27 · Experimental',
+  辅助搜房: 'Find game',
+  停止搜房: 'Stop looking',
+  '如果局域网列表里看不到这位队友开的游戏，可以试试辅助搜房。':
+    'Try this if the game hosted by this teammate is missing from your LAN list.',
+  '正在向这位队友搜房，最多 60 秒。保持此窗口打开，切回游戏查看局域网列表。':
+    'Checking with this teammate for up to 60 seconds. Keep this panel open and check the LAN list in the game.',
+  '已收到游戏房间公告，请切回游戏查看局域网列表。':
+    'Game announcement received. Check the LAN list in the game.',
+  '未收到公告。请确认对方已建好游戏、双方版本一致，再重试。':
+    'No announcement received. Check that your teammate is hosting a game and that your versions match, then retry.',
+  '搜房已停止，请检查双方的游戏联机状态。': 'Search stopped. Check that Game link is on for both players.',
   '只和信任的队友联机。双方用同一版本的织界和游戏，进入同一房间并开启「游戏联机」。':
     'Play only with people you trust. Use matching versions of Weavora and the game. Join the same room and turn on Game link.',
   '点开服队友的头像，选择「测试联机」。收到回复后，点「游戏地址」旁的数字复制。':

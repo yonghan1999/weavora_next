@@ -81,7 +81,8 @@ test('HTTPS links only allow the public HTTPS authority, a root path and a 128-b
       return {
         invalid: invalid.filter((input) => parseJoinLink(input)),
         parsed: parseJoinLink(invitation),
-        link: joinLink(url, code),
+        link: joinLink(url.replace(':8675', ''), code),
+        customPortLink: !!joinLink(url, code),
         v6: parseJoinLink('https://[2606:4700:4700::1111]#' + code)?.url,
         badServer: [
           'ws://a.b/ws',
@@ -97,20 +98,26 @@ test('HTTPS links only allow the public HTTPS authority, a root path and a 128-b
   expect(result).toEqual({
     invalid: [],
     parsed: { host: 'signal.example.org:8675', url, code },
-    link: invitation,
+    link: invitation.replace(':8675', ''),
+    customPortLink: false,
     v6: 'wss://[2606:4700:4700::1111]/ws',
     badServer: false,
   })
 })
 
-test('short WS invites round-trip only public standard nodes without changing TLS, LAN or custom paths', async ({
+test('online codes hide IPs and custom ports while preserving the chosen endpoint and transport', async ({
   page,
 }) => {
   await page.goto('/mark.svg')
   const result = await page.evaluate(async (code) => {
     const path = '/src/inviteLink.ts'
     const { signalInvite, parseSignalInvite }: typeof import('../src/inviteLink') = await import(path)
-    const cases = ['9.9.9.9:8080', '[2606:4700:4700::1111]:8080']
+    const cases = [
+      'ws://9.9.9.9:8080/ws',
+      'ws://[2606:4700:4700::1111]:8080/ws',
+      'wss://9.9.9.9/ws',
+      'wss://games.example.org:8443/custom',
+    ]
     const unchanged = [
       'wss://games.example.org/ws',
       'ws://games.example.org/ws',
@@ -128,12 +135,13 @@ test('short WS invites round-trip only public standard nodes without changing TL
       'a.b?x',
     ]
     return {
-      valid: cases.every((host) => {
-        const url = 'ws://' + host + '/ws'
+      valid: cases.every((url) => {
         const invite = signalInvite(url, code)
         const parsed = parseSignalInvite(invite)
         return (
-          invite === host + '#' + code &&
+          /^WVI\.[\w-]+$/.test(invite) &&
+          !invite.includes(new URL(url).host) &&
+          typeof parseSignalInvite(invite + '!') === 'string' &&
           typeof parsed !== 'string' &&
           parsed.url === url &&
           parsed.code === code &&
@@ -172,6 +180,9 @@ test('a pasted WS invitation warns before connecting and never opens an HTTP pag
   await expect(confirm).toBeEnabled()
   await field.fill(new URL(server).host + '#' + code)
   await expect(confirm).toBeEnabled()
+  await field.fill('WVI.' + Buffer.from(server + '#' + code).toString('base64url'))
+  await expect(confirm).toBeEnabled()
+  await expect(page.locator('.invite-origin b')).toHaveText(new URL(server).host)
   await expect(page.locator('.invite-origin')).toContainText('未加密')
   expect(attempts).toEqual([])
   await confirm.click()

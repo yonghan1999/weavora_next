@@ -82,6 +82,12 @@ export default {
   也可以发送完整邀请: 'Or send the full invite',
   发送完整邀请: 'Send the full invite',
   邀请链接: 'Invite link',
+  房间邀请码: 'Room invite code',
+  生成邀请码: 'Create invite code',
+  重新生成邀请码: 'Replace invite code',
+  '请队友在织界里粘贴邀请码或扫码。邀请码 24 小时内有效，重新生成后旧码失效。':
+    'Ask teammates to paste the code or scan the QR code in Weavora. It expires in 24 hours or when replaced.',
+  '邀请码只隐藏地址，接收者可以解码查看。': 'The code hides the address from view. Recipients can decode it.',
   '网页能读取邀请。只在可信页面打开，也可以粘贴到大厅。':
     'Sites can read invites. Use trusted sites or paste in the lobby.',
   '让队友把整段邀请粘贴到大厅，或扫描二维码。':

@@ -15,6 +15,7 @@ import {
 import { ConnectionReport } from './ConnectionReport'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
 import { joinLink, signalInvite } from './inviteLink'
+import { needsInviteCode } from './inviteCode'
 import { NumberCard } from './NumberInvite'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
@@ -413,6 +414,7 @@ export function Invite({
   const address = allowLocal ? (addresses.includes(target) ? target : addresses[0]) : server
   const credential = allowLocal ? s.lanCode : s.code
   const link = !allowLocal && s.link && joinLink(server, s.code)
+  const encoded = !allowLocal && needsInviteCode(server)
   return (
     <Modal title={t('邀请队友')} close={close}>
       {autoAvailable ? (
@@ -551,7 +553,7 @@ export function Invite({
             </h4>
           )}
           <Code
-            text={link || signalInvite(address, credential)}
+            text={allowLocal ? address + '#' + credential : link || signalInvite(address, credential)}
             label={link ? t('邀请链接') : t('邀请')}
             notice={notice}
           />
@@ -565,7 +567,13 @@ export function Invite({
                   : t('让队友把整段邀请粘贴到大厅，或扫描二维码。')}
               </small>
               <small className="invite-endpoint">
-                {t('邀请服务')} <b dir="ltr">{new URL(address).host}</b>
+                {encoded ? (
+                  t('邀请码只隐藏地址，接收者可以解码查看。')
+                ) : (
+                  <>
+                    {t('邀请服务')} <b dir="ltr">{new URL(address).host}</b>
+                  </>
+                )}
                 {address.startsWith('ws:') && (
                   <span className="diagnostic-error">{t('未加密，连接信息可能被截获或篡改。')}</span>
                 )}

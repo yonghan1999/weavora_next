@@ -1,4 +1,5 @@
-import { isIpTestCenter, shortIpCenter } from './directory'
+import { shortIpCenter } from './directory'
+import { inviteCode, needsInviteCode, partyTag, readInviteCode } from './inviteCode'
 import { t } from './i18n'
 import { endpoint } from './rtcSignal'
 import { endpointScope, internetEndpoint } from './stun'
@@ -25,22 +26,32 @@ export function parseJoinLink(input: string) {
 
 export function joinLink(server: string, code: string) {
   const match = /^wss:\/\/([^/?#]+)(?:\/ws|\/)?$/.exec(server)
-  if (!match) return
+  if (!match || needsInviteCode(server)) return
   const link = 'https://' + match[1] + '/#' + code
   if (parseJoinLink(link)) return link
 }
 
-// The short form is reserved for numeric IP test nodes on the standard path.
-// Keep the exact host and port, since the directory may select another node.
+// Carry the host's chosen node even when the guest would pick another one.
 export function signalInvite(server: string, code: string) {
-  const prefix = isIpTestCenter(server) ? new URL(server).host : server
-  return prefix + '#' + code
+  const full = server + '#' + code
+  return needsInviteCode(server) ? inviteCode(partyTag, full) : full
 }
 
 // The join dialog and the room engine use the same checks. Never infer
 // plaintext from an HTTPS link or from an arbitrary path.
 export function parseSignalInvite(input: string, allowLocal = false) {
   const text = input.trim()
+  if (!text.startsWith(partyTag)) return parseSignalText(text, allowLocal)
+  if (allowLocal) return t('请先在大厅切回在线联机，再打开邀请链接')
+  const decoded = readInviteCode(partyTag, text)
+  if (decoded) {
+    const target = parseSignalText(decoded, false)
+    if (typeof target !== 'string' && signalInvite(target.url, target.code) === text) return target
+  }
+  return t('邀请地址无效，请房主重新发送')
+}
+
+function parseSignalText(text: string, allowLocal: boolean) {
   if (/^https?:/i.test(text)) {
     if (allowLocal) return t('请先在大厅切回在线联机，再打开邀请链接')
     return parseJoinLink(text) ?? t('链接无效，请粘贴房主发来的完整邀请链接')

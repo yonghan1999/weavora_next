@@ -1,6 +1,7 @@
 import { t } from './i18n'
 import desktop from './locales/desktop'
 import type { RoomEngine } from './contract'
+import { war3Announcement, war3Query } from './war3'
 
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')
@@ -51,9 +52,11 @@ export type LAN = {
   warning: string
 }
 export const emptyLAN: LAN = { local: '', addresses: [], rooms: [], warning: '' }
+export type SearchResult = 'found' | 'finished' | 'timeout' | 'stopped'
 
 export class GameLink {
   private ws: WebSocket
+  private search?: { observe: (from: string, data: Uint8Array) => void; stop: () => void }
   constructor(
     private room: RoomEngine,
     ip: string,
@@ -98,7 +101,57 @@ export class GameLink {
         }
       }
     }
-    ws.onclose = () => ready(false, localError(reason, '游戏联机已断开，请重试'))
+    ws.onclose = () => {
+      this.search?.stop()
+      ready(false, localError(reason, '游戏联机已断开，请重试'))
+    }
+  }
+  findWar3(id: string, report: (result: SearchResult) => void) {
+    this.search?.stop()
+    const { me, members } = this.room.state
+    const local = members.find((m) => m.id === me)?.ip
+    const peer = members.find((m) => m.id === id)?.ip
+    const query = local && peer && war3Query(local, peer)
+    if (!local || !peer || !query || me === id) {
+      report('stopped')
+      return
+    }
+    const deadline = performance.now() + 60_000
+    let found = false
+    const stop = () => {
+      window.clearInterval(timer)
+      if (this.search?.stop === stop) this.search = undefined
+    }
+    const tick = () => {
+      const s = this.room.state
+      const enabled = (player: string, ip: string) =>
+        s.members.some((m) => m.id === player && m.ip === ip && m.game && m.status === 'connected')
+      if (
+        this.ws.readyState !== 1 ||
+        s.phase !== 'connected' ||
+        s.me !== me ||
+        !enabled(me, local) ||
+        !enabled(id, peer)
+      ) {
+        stop()
+        report('stopped')
+      } else if (performance.now() >= deadline) {
+        stop()
+        report(found ? 'finished' : 'timeout')
+      } else this.room.game(id, query)
+    }
+    const timer = window.setInterval(tick, 3000)
+    this.search = {
+      stop,
+      observe: (from, data) => {
+        if (!found && from === id && war3Announcement(data, query)) {
+          found = true
+          report('found')
+        }
+      },
+    }
+    tick()
+    return stop
   }
   receive(id: string, data: Uint8Array) {
     const peer = this.room.state.members.find((m) => m.id === id)
@@ -118,10 +171,12 @@ export class GameLink {
       this.ws.send(message)
       this.room.bridgeCount(id, 'bridgeSent')
     } catch {
-      this.room.bridgeCount(id, 'bridgeRejected')
+      return this.room.bridgeCount(id, 'bridgeRejected')
     }
+    this.search?.observe(id, data)
   }
   close() {
+    this.search?.stop()
     this.ws.onclose = null
     this.ws.onmessage = null
     this.ws.close()

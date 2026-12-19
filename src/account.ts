@@ -1,4 +1,5 @@
 import { isIpTestCenter, OFFICIAL, publicNode, shortIpCenter } from './directory'
+import { inviteCode, needsInviteCode, readInviteCode, roomTag } from './inviteCode'
 import { locale, t } from './i18n'
 import { validResponse } from './accountResponse'
 import { native } from './platform'
@@ -104,14 +105,28 @@ function apiBase(server: LoginServer) {
   return 'http://' + new URL(server.ipTest).host + '/v1/ip-test/'
 }
 
-export function parseRoomInvite(text: string) {
+export function roomInvite(center: string, invite: string) {
+  const origin = isIpTestCenter(center) ? center : secureOrigin(center) + '/'
+  const text = origin + '#room=' + invite
+  return needsInviteCode(center) ? inviteCode(roomTag, text) : text
+}
+
+export function parseRoomInvite(input: string) {
+  const text = input.trim()
+  if (!text.startsWith(roomTag)) return parseRoomText(text)
+  const decoded = readInviteCode(roomTag, text)
+  const room = decoded && parseRoomText(decoded)
+  if (room && roomInvite(room.center, room.invite) === text) return room
+}
+
+function parseRoomText(text: string) {
   // Test invites are pasted into the app, never opened as an HTTP webpage.
-  const test = /^([^#]+)#room=([0-9a-f]{32})$/.exec(text.trim())
+  const test = /^([^#]+)#room=([0-9a-f]{32})$/.exec(text)
   if (test) {
     const center = isIpTestCenter(test[1]) ? test[1] : shortIpCenter(test[1])
     if (center) return { center, invite: test[2] }
   }
-  const match = /^https:\/\/([^/?#\\@\s]+)\/#room=([0-9a-f]{32})$/.exec(text.trim())
+  const match = /^https:\/\/([^/?#\\@\s]+)\/#room=([0-9a-f]{32})$/.exec(text)
   if (!match) return
   try {
     const center = accountServer(match[1])

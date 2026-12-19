@@ -12,6 +12,18 @@
 4. **其他人直接加入。** 在织界点开服队友的头像，点击「游戏地址」旁的数字复制。在游戏的「直接连接」或「通过 IP 加入」中粘贴，按游戏要求输入端口。房间邀请只用于进入织界。
 5. **结束后点击「关闭联机」。** 离开织界房间也会自动关闭。下次开服时重新复制当前地址和端口。
 
+### 冰封王座 1.27 辅助搜房
+
+这是 Windows 实验功能。双方使用相同补丁，在同一个织界房间开启「游戏联机」。谁在游戏里开房由玩家决定，可以和织界房主不同。
+
+1. 一人在《魔兽争霸 III：冰封王座》1.27 的「局域网」里创建游戏，另一人打开局域网列表。
+2. 列表里没有房间时，加入者切到织界，点击**开游戏的队友头像 → 辅助搜房**。保留成员窗口，切回游戏查看列表。找到房间后在游戏内加入。
+3. 只向选中的队友查询，每 3 秒一次，最长 60 秒。「停止搜房」、关闭成员窗口、断开联机或离房都会停止。收到公告只说明织界收到了符合格式的消息，仍以游戏内可见并能开局为准。
+
+未收到公告时先测双方的「测试联机」，再确认对方还在等待加入、游戏补丁一致、使用默认局域网发现端口、游戏允许通过 Windows 防火墙。不要关闭防火墙。游戏若只在实体网卡接收消息，仍可能无法发现。无需手填游戏地址。
+
+开发复测先在同一真实局域网建立对照，再异网、互换开服者、分别从游戏和织界先启动。记录补丁号、测试回复数、是否收到公告、列表出现、点击加入、开局和散房后消失。仅记录结果。协议参考 [TFT 1.27 查询示例](https://github.com/magynhard/wc3_protocol)和 [W3GS 游戏公告](https://pkg.go.dev/github.com/nielsAD/gowarcraft3/protocol/w3gs#GameInfo)。[双端自动化测试](../tests/war3.spec.ts)用模拟网卡及合成公告，尚无双机实测结论。
+
 ### 两种填法
 
 假设开服玩家显示的游戏地址为 `10.20.30.2`。下表中的数字仅为示例，请使用自己这局的值。
@@ -43,6 +55,12 @@ Use matching versions of Weavora Lite for 64-bit Windows 10 or 11, the game and 
 3. **One player hosts the game.** Any player can host. Start the game server and tell your teammates which port the game shows.
 4. **Other players join directly.** Click the game host’s avatar in Weavora. Click the number beside **Game address** to copy it. In the game, choose **Direct Connect** or **Join via IP**, paste that address and supply the port if required. Room invites are for joining Weavora.
 5. **Select Disconnect when finished.** Leaving the room also turns off Game link. Check the current address and port before the next session.
+
+### Finding a Frozen Throne 1.27 game
+
+This experimental feature is for Windows. Use identical game builds, join the same Weavora room, and enable **Game link** on both PCs. Have one player host a LAN game. If the other player cannot see it in the LAN list, click the game host’s avatar in Weavora, choose **Find game**, and keep the panel open while checking the in-game list.
+
+Only the selected teammate is queried, every three seconds for up to one minute. Close the panel or select **Stop looking** to cancel. An announcement means Weavora received a matching message. Check that you can see and join the game itself. If nothing arrives, test the link, verify the game version and default LAN discovery port, and check firewall permissions. Keep the firewall enabled.
 
 ### Address and port examples
 

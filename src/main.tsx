@@ -835,6 +835,7 @@ function App() {
           settings={setting}
           leave={() => open('leave')}
           game={toggleGame}
+          gameLink={game.current}
           loading={loading}
         />
       ) : client && !quick ? (

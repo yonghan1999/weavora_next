@@ -6,10 +6,12 @@
 
 1. 使用 Windows 10 或 11 的 64 位版本，确保已安装 Microsoft Edge WebView2。便携版请先完整解压，保留所有文件，再打开 `WeavoraLite.exe`。安装版可从开始菜单启动。两版请勿同时运行。
 2. 点击顶栏的地球切换语言，点击问号随时查看离线指南。请和队友使用同一版客户端、同一主站。用邮箱和密码登录可保留房间和好友。只玩一局可选「匿名登录」，确认或修改昵称后点「进入大厅」。
-3. 在「创建房间」里创建并进入，点击「邀请队友」。保存的房间用链接申请加入，房主或管理员在「管理房间」里审核。临时组队可以用九位房间号或完整邀请。请勿分享密码或邮箱验证码。
+3. 在「创建房间」里创建并进入，点击「邀请队友」。保存的房间用链接或邀请码申请加入，房主或管理员在「管理房间」里审核。临时组队可以用九位房间号或完整邀请。请勿分享密码或邮箱验证码。
 4. 戴上耳机试麦。语音和文字聊天使用普通权限即可。想一起玩游戏，双方点「游戏联机」并允许 Windows 授权，再点开服队友的头像，选「测试联机」。在游戏里用这位队友的游戏地址和游戏端口直接连接。
 
 **第一次登录**。点「注册账号」，用邮箱验证码完成注册并设置密码。以前用验证码登录的老玩家请点「忘记密码？」，验证原邮箱后设置密码。重设密码后其他设备会退出登录。以后直接用邮箱和密码登录即可。
+
+**《冰封王座》1.27 实验功能**。双方开启游戏联机。一人在游戏里建好局域网房间，另一人在游戏里打开局域网列表。看不到房间时，在织界点开服队友头像 →「辅助搜房」。保留成员窗口切回游戏，最多搜索一分钟。收到公告后请在游戏中确认能否加入。
 
 **收起窗口继续玩**。点主窗口的 × 或按 `Alt+F4`，默认收起到系统托盘。你仍保持登录，语音和游戏联机继续。**麦克风和屏幕共享不会自动关闭。** 单击时钟旁的织界图标或再次打开同一个 `WeavoraLite.exe` 即可回来。托盘不可用时，窗口会最小化到任务栏。
 
@@ -29,10 +31,12 @@
 
 1. Use 64-bit Windows 10 or 11 with Microsoft Edge WebView2. For the portable version, extract all files into one folder and open `WeavoraLite.exe`. For the installed version, use the Start menu. Run one copy at a time.
 2. Use the globe to change language and the question mark to open the offline guide. Use the same app version and main server as your teammates. Sign in with your email and password to keep rooms and friends. For a quick game, choose **Continue as guest**, keep or edit your nickname, then select **Enter lobby**.
-3. Select **Create room**, then **Invite players**. For a saved room, send the link to your friends. The room owner or an admin reviews requests under **Manage room**. Quick games also support a nine-digit room number or a full invite. Keep your password and email codes private.
+3. Select **Create room**, then **Invite players**. For a saved room, send the link or invite code to your friends. The room owner or an admin reviews requests under **Manage room**. Quick games also support a nine-digit room number or a full invite. Keep your password and email codes private.
 4. Put on headphones and test your mic. Chat and voice work without administrator rights. To play a game, both players enable **Game link** and approve the Windows prompt. Click the avatar of the person hosting the game and select **Test link**. In the game, connect to their **Game address** and the port shown by the game.
 
 **First sign-in.** Choose **Create account** to verify your email with a code and set a password. If you used to sign in with codes, choose **Forgot password?** to set your first password using your original email. A reset signs out your other devices. Next time, use your email and password.
+
+**Frozen Throne 1.27 (experimental).** Enable Game link on both PCs. If your teammate hosts a game and it does not appear in the LAN list, click the host’s avatar in Weavora and choose **Find game**. Keep the panel open while checking the list in the game. The search lasts up to one minute.
 
 **Keep playing in the background.** By default, clicking × on the main window or pressing `Alt+F4` hides Weavora in the system tray. You stay signed in and connected to voice chat and Game link. **An active mic or screen share stays on.** Click the Weavora icon by the clock or open the same `WeavoraLite.exe` again to return. If the tray is unavailable, the window minimizes to the taskbar.
 

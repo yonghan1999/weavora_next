@@ -37,6 +37,7 @@ test('only a canonical public numeric server can be used for a test login or pas
         loginCode,
         ipTestServer,
         parseRoomInvite,
+        roomInvite,
         ServiceError,
       }: typeof import('../src/account') = await import(module)
       const invalid = [
@@ -53,6 +54,17 @@ test('only a canonical public numeric server can be used for a test login or pas
         center + '/other',
       ]
       const invite = '#room=' + 'b'.repeat(32)
+      const tlsCenter = 'wss://join.example.org:8443/ws'
+      for (const target of [center, tlsCenter, 'wss://9.9.9.9/ws']) {
+        const share = roomInvite(target, 'b'.repeat(32))
+        if (
+          !/^WVR\.[\w-]+$/.test(share) ||
+          parseRoomInvite(share)?.center !== target ||
+          parseRoomInvite(share + '!') ||
+          parseRoomInvite(share.replace('WVR.', 'WVI.'))
+        )
+          throw Error('Unexpected room invite round trip')
+      }
       const rejected = await Promise.all(
         [center, ...invalid.map((ipTest) => ({ ipTest }))].map(async (server) => {
           try {
@@ -279,10 +291,17 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await expect(page.locator('.roomname h2')).toHaveText('约战')
   expect((await saved).ok()).toBe(true)
   await button(page, '邀请队友').click()
-  await button(page, '生成邀请链接').click()
-  const link = page.getByLabel('房间邀请链接')
-  await expect(link).toHaveValue(/^101\.42\.1\.164:18080#room=[0-9a-f]{32}$/)
+  await button(page, '生成邀请码').click()
+  const link = page.getByLabel('房间邀请码', { exact: true })
+  await expect(link).toHaveValue(/^WVR\.[\w-]+$/)
   const invite = await link.inputValue()
+  expect(Buffer.from(invite.slice(4), 'base64url').toString()).toMatch(
+    /^ws:\/\/101\.42\.1\.164:18080\/ws#room=[0-9a-f]{32}$/,
+  )
+  await expect(page.locator('dialog')).not.toContainText(host)
+  await page.getByTitle('显示二维码').click()
+  const image = await page.getByAltText('邀请二维码').getAttribute('src')
+  expect(image).toMatch(/^data:image\/png;base64,/)
   await page.keyboard.press('Escape')
   await button(guest, '匿名登录').click()
   await guest.getByPlaceholder('输入你的昵称').fill('青山')
@@ -292,6 +311,13 @@ test('test logins on the selected IP support friends, room approval and WebRTC w
   await expect(guest.getByLabel('邮箱', { exact: true })).toBeDisabled()
   await expect(button(guest, '获取验证码')).toBeDisabled()
   await signIn(guest, club.code, 'other@example.test', '青山')
+  await button(guest, '扫描邀请').click()
+  await guest.locator('dialog input[type=file]').setInputFiles({
+    name: 'room.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(image!.split(',')[1], 'base64'),
+  })
+  await expect(guest.getByLabel('房间号或邀请')).toHaveValue(invite)
   await button(guest, '申请加入').click()
   await expect(guest.getByText('已提交申请')).toBeVisible()
   await page.locator('.club-manage').click()

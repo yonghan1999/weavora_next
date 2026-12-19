@@ -370,6 +370,13 @@ async function applyNumber(g, value, secret) {
   await button(g, '确认加入').click()
 }
 
+function unpackInvite(text) {
+  assert.match(text, /^WVI\.[\w-]+$/)
+  const invite = Buffer.from(text.slice(4), 'base64url').toString()
+  assert.match(invite, /^wss?:\/\/[^/]+\/ws#[\w-]{22}$/)
+  return invite
+}
+
 async function publicRoom(host, guest, expectedNode, testDenials) {
   const h = host.p,
     g = guest.p
@@ -384,13 +391,15 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   const number = await numberField(h).inputValue()
   const link = expectedNode === official
   const field = h.getByLabel(link ? '邀请链接' : '邀请', { exact: true })
-  const code = new URL(await field.inputValue()).hash.slice(1)
+  const shared = await field.inputValue()
+  const full = link ? shared : unpackInvite(shared)
+  const code = new URL(full).hash.slice(1)
   assert.match(code, /^[\w-]{22}$/)
   assert.deepEqual(host.directory, [[host.transport.replace(/^ws/, 'http') + '/v1/nodes', 200]])
   assert.deepEqual(host.connections, [signal, host.numbers])
   await expect(h.getByLabel(link ? '邀请' : '邀请链接', { exact: true })).toHaveCount(0)
   const prefix = link ? 'https://api.weavora.nullptr.work/' : expectedNode
-  await expect(field).toHaveValue(prefix + '#' + code)
+  assert.equal(full, prefix + '#' + code)
   async function decide(allow, secret) {
     const before = guest.connections.length
     await applyNumber(g, number, secret)
@@ -522,7 +531,7 @@ async function joinDirect(host, signal) {
   assert.deepEqual(extra.connections, [signal])
   assert.deepEqual(extra.directory, [])
   await extra.p.close()
-  return new URL(direct).hash.slice(1)
+  return new URL(unpackInvite(direct)).hash.slice(1)
 }
 
 try {
@@ -671,10 +680,14 @@ try {
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
   await button(a.p, '创建并进入').click()
   await button(a.p, '邀请队友').click()
-  const invitation = await a.p.getByLabel('邀请链接', { exact: true }).inputValue()
+  const shared = await a.p.getByLabel('邀请', { exact: true }).inputValue()
+  const decoded = new URL(unpackInvite(shared))
+  assert.equal(decoded.origin, 'wss://' + authority)
   await button(a.p, '关闭弹窗').click()
-  const fragment = new URL(invitation).hash
-  assert.equal(invitation, origin + '/' + fragment)
+  // Test the HTTPS landing page separately. Non-default ports are shared
+  // as in-app codes, but existing browser activations still have a URL.
+  const fragment = decoded.hash
+  const invitation = origin + '/' + fragment
   await web.goto(invitation)
   await web.bringToFront()
   await expect(web.locator('#open')).toHaveAttribute(
@@ -687,7 +700,7 @@ try {
   console.log('PASS local CA, HTTPS landing, protocol target and clipboard fallback')
   const b = await client('乙', '', false, invitation)
   const c = await client('丙', '', true)
-  await c.p.getByPlaceholder('粘贴完整邀请').fill(invitation)
+  await c.p.getByPlaceholder('粘贴完整邀请').fill(shared)
   await button(c.p, '加入').click()
   for (const { p } of [b, c]) {
     await expect(p.locator('.invite-origin b')).toHaveText(authority)
@@ -750,11 +763,11 @@ try {
   const automatic = button(a.p, '自动邀请')
   await automatic.press('Enter')
   await expect(automatic).toHaveAttribute('aria-pressed', 'true')
-  const link = a.p.getByLabel('邀请链接', { exact: true })
-  await expect(link).toHaveValue(invitation, { timeout: 15000 })
+  const link = a.p.getByLabel('邀请', { exact: true })
+  await expect(link).toHaveValue(shared, { timeout: 15000 })
   await button(a.p, '撤销全部邀请').click()
-  await expect(link).toHaveValue(/^https:\/\/.+\/#[\w-]{22}$/)
-  assert.notEqual(await link.inputValue(), invitation)
+  await expect(link).toHaveValue(/^WVI\.[\w-]+$/)
+  await expect(link).not.toHaveValue(shared)
   await button(a.p, '关闭弹窗').click()
   await d.p.getByPlaceholder('房主发来的邀请').fill(invitation)
   await button(d.p, '确认加入').click()

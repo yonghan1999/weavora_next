@@ -22,10 +22,12 @@ import {
   roleName,
   type RoomDetails,
   type SavedRoom,
-  secureOrigin,
+  roomInvite,
   type User,
 } from './account'
 import { locale, t } from './i18n'
+import { needsInviteCode, roomTag } from './inviteCode'
+import { Code, Scan } from './invitations'
 import { Avatar, CopyButton, err, Modal, type Notice } from './shared'
 
 type Props = {
@@ -161,11 +163,12 @@ export function JoinClub({
 }) {
   const active = useCurrentView()
   const [text, set] = useState(initial)
+  const [scanning, scan] = useState(false)
   const [pending, wait] = useState('')
   const [busy, setBusy] = useState(false)
   const link = parseRoomInvite(text)
   const wrong = link && link.center !== client.center
-  const invalid = !link && text.includes('#room=')
+  const invalid = !link && (text.includes('#room=') || text.trim().startsWith(roomTag))
   useEffect(() => {
     if (!pending) return
     let alive = true
@@ -191,6 +194,17 @@ export function JoinClub({
       clearInterval(timer)
     }
   }, [pending, client])
+  if (scanning)
+    return (
+      <Scan
+        close={() => scan(false)}
+        notice={notice}
+        done={(value) => {
+          set(value)
+          scan(false)
+        }}
+      />
+    )
   return (
     <Modal title={t('加入房间')} close={close}>
       {pending ? (
@@ -228,9 +242,15 @@ export function JoinClub({
             }
           }}
         >
-          <label className="field">
-            {t('房间号或邀请')}
+          <div className="row join-title">
+            <label htmlFor="club-invite">{t('房间号或邀请')}</label>
+            <button type="button" className="link" disabled={busy} onClick={() => scan(true)}>
+              {t('扫描邀请')}
+            </button>
+          </div>
+          <div className="field">
             <textarea
+              id="club-invite"
               disabled={busy}
               rows={3}
               autoFocus
@@ -240,7 +260,7 @@ export function JoinClub({
               maxLength={64000}
               onChange={(e) => set(e.target.value)}
             />
-          </label>
+          </div>
           {link && (
             <div className="invite-origin">
               <small>{t('邀请来自')}</small>
@@ -352,7 +372,8 @@ export function RoomManager({
   const [last, key] = useState(0)
   const [page, view] = useState<Page>(tab)
   const [prompt, ask] = useState<Task>()
-  const [invite, share] = useState<{ url: string; expiresAt: number }>()
+  const [invite, share] = useState<{ text: string; expiresAt: number }>()
+  const encoded = needsInviteCode(client.center)
   const [sent, mark] = useState<string[]>([])
   useEffect(() => {
     let alive = true
@@ -397,14 +418,13 @@ export function RoomManager({
       if (name === 'invite') {
         const data = await client.call<{ invite: string; expiresAt: number }>('rooms/invite', { roomId })
         if (!active.current) return
-        const prefix = client.ipTest ? new URL(client.center).host : secureOrigin(client.center) + '/'
-        share({ url: prefix + '#room=' + data.invite, expiresAt: data.expiresAt })
+        share({ text: roomInvite(client.center, data.invite), expiresAt: data.expiresAt })
         mark([])
         return
       }
       if (name === 'send') {
         if (!invite || !body.userId) return
-        await client.call('social/send', { userId: body.userId, text: invite.url })
+        await client.call('social/send', { userId: body.userId, text: invite.text })
         if (!active.current) return
         mark((old) => [...old, String(body.userId)])
         notice(t('邀请已发送'))
@@ -624,22 +644,33 @@ export function RoomManager({
               {page === 'invite' && manager && (
                 <>
                   <p>
-                    {t('邀请链接 24 小时内有效。新队友申请后，在成员列表里确认。重新生成后，旧链接会失效。')}
+                    {encoded
+                      ? t('请队友在织界里粘贴邀请码或扫码。邀请码 24 小时内有效，重新生成后旧码失效。')
+                      : t(
+                          '邀请链接 24 小时内有效。新队友申请后，在成员列表里确认。重新生成后，旧链接会失效。',
+                        )}
                   </p>
                   {client.ipTest && (
                     <p className="gold">{t('请让队友在织界里粘贴完整邀请，使用同一 IP 测试主站登录。')}</p>
                   )}
                   {invite && (
                     <>
-                      <div className="row">
-                        <input
-                          aria-label={t('房间邀请链接')}
-                          readOnly
-                          value={invite.url}
-                          onFocus={(e) => e.target.select()}
-                        />
-                        <CopyButton label={t('复制链接')} text={invite.url} notice={notice} />
-                      </div>
+                      {encoded ? (
+                        <>
+                          <Code label={t('房间邀请码')} text={invite.text} notice={notice} />
+                          <small>{t('邀请码只隐藏地址，接收者可以解码查看。')}</small>
+                        </>
+                      ) : (
+                        <div className="row">
+                          <input
+                            aria-label={t('房间邀请链接')}
+                            readOnly
+                            value={invite.text}
+                            onFocus={(e) => e.target.select()}
+                          />
+                          <CopyButton label={t('复制链接')} text={invite.text} notice={notice} />
+                        </div>
+                      )}
                       <p>
                         {t('有效期至')} {new Date(invite.expiresAt).toLocaleString(locale())}
                       </p>
@@ -665,7 +696,13 @@ export function RoomManager({
                     onClick={() => void action('invite')}
                   >
                     <Link2 />
-                    {invite ? t('重新生成链接') : t('生成邀请链接')}
+                    {encoded
+                      ? invite
+                        ? t('重新生成邀请码')
+                        : t('生成邀请码')
+                      : invite
+                        ? t('重新生成链接')
+                        : t('生成邀请链接')}
                   </button>
                   <button
                     className="link"

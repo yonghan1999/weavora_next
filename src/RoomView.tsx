@@ -25,7 +25,8 @@ import { MemberFriendAction, type useFriends } from './Friends'
 import { type RoomLease } from './roomLease'
 import { type Role, roleName } from './account'
 import { t } from './i18n'
-import { GameProbe } from './GameProbe'
+import { GameProbe, War3Finder } from './GameProbe'
+import type { GameLink } from './platform'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from './shared'
 
 function Person({
@@ -90,6 +91,7 @@ interface Props {
   invite: (mode?: 'number') => void
   settings: (tab: number) => void
   game: () => void
+  gameLink: GameLink | null
   loading: boolean
   lease?: RoomLease
   social?: ReturnType<typeof useFriends>
@@ -106,6 +108,7 @@ export function RoomView({
   invite,
   settings,
   game,
+  gameLink,
   loading,
   leave,
   lease,
@@ -360,7 +363,10 @@ export function RoomView({
             m.game &&
             m.status === 'connected' &&
             (me?.game && s.phase === 'connected' ? (
-              <GameProbe key={[m.id, m.ip, me.ip, probePath].join(':')} local={me.ip} peer={m.ip} />
+              <>
+                <GameProbe key={[m.id, m.ip, me.ip, probePath].join(':')} local={me.ip} peer={m.ip} />
+                {gameLink && <War3Finder key={[m.id, m.ip, me.ip].join(':')} link={gameLink} id={m.id} />}
+              </>
             ) : (
               <small>{t('双方都开启游戏联机后，就能在这里测试连接。')}</small>
             ))}
