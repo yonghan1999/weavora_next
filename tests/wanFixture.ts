@@ -21,6 +21,7 @@ export async function gateway(
   const sockets = await Promise.all(Array.from({ length: slots }, () => socket(loopback)))
   const mappings = sockets.map((external) => ({ external, internal: 0, opened: false, records: 0 }))
   let delayedReply: ReturnType<typeof setTimeout> | undefined
+  const held = new Map<number, () => void>()
   const endpoint = {
     loopback,
     url: 'stun:' + (ipv6 ? '[::1]' : loopback) + ':' + stun.address().port,
@@ -35,6 +36,12 @@ export async function gateway(
     blocked: 0,
     blockMappings: 0,
     blockFrom: Infinity,
+    holdRepliesFrom: Infinity,
+    releaseReplies() {
+      this.holdRepliesFrom = Infinity
+      for (const send of held.values()) send()
+      held.clear()
+    },
     firstCheck: 0,
     holdHandshake: false,
     handshakes: 0,
@@ -79,6 +86,12 @@ export async function gateway(
       reply[43] ^= 1
     } else reply.writeUInt32BE(0x7f000001 ^ cookie, 28)
     const send = () => stun.send(reply, sender.port, loopback)
+    // For a slow interface, withhold the real STUN response until both
+    // descriptions are installed. Keep just the latest request per socket.
+    if (mappings.indexOf(mapping) >= nat.holdRepliesFrom) {
+      held.set(sender.port, send)
+      return
+    }
     if (!delayFirst || mapping !== mappings[0]) return send()
     // Delay the first mapping past the old 1.8 s cutoff on either family.
     delayedReply ??= setTimeout(() => {
@@ -202,7 +215,9 @@ export async function peer(
       }
       // Index the *verified* remote packet by ICE credentials. An app that
       // invents a candidate or moves one to a different PC must fail here.
-      const relayed = new Set<string>()
+      const relayed = new Map<string, Endpoint[]>()
+      let consumedGrant: typeof granted
+      const meshTurn = { requests: 0, approvals: 0, grants: 0 }
       const originals = new Map<string, Awaited<ReturnType<typeof verify>>>()
       let supplements = 0
       const authorized = new Map<string, Set<string>>()
@@ -216,13 +231,14 @@ export async function peer(
           for (const line of extra) checkCandidate(line, [remote6])
         }
         if (signed.turn) {
+          const mesh = signed.mode === 'mesh'
           if (
             (!service && !granted) ||
-            signed.round !== 3 ||
+            (mesh ? !service || !teammates.length : signed.round !== 3) ||
             (granted && (signed.sdp.includes(granted.username) || signed.sdp.includes(granted.credential)))
           )
             throw Error('Unexpected TURN announcement')
-          relayed.add(iceKey(signed.sdp))
+          relayed.set(iceKey(signed.sdp), mesh ? teammates : [remote])
         }
         originals.set(signed.call, signed)
         // Multiple authenticated attempts can be active at once, including delayed checks.
@@ -231,23 +247,37 @@ export async function peer(
         }
         return signed
       }
+      async function authorizeSupplement(packet: string, probeFor?: string) {
+        const original = originals.get(packet.slice(4, 26))
+        const mode = probeFor ? 'mesh' : 'signal'
+        if (!original || original.mode !== mode || original.probeFor !== probeFor || original.turn)
+          throw Error('Missing original signed direct description')
+        const updates: [number, string][] = JSON.parse(await verifyIce(original, packet))
+        for (const [, line] of updates) {
+          checkCandidate(line, other)
+          authorized.get(iceKey(original.sdp))!.add(line)
+        }
+        supplements++
+      }
       const violations: string[] = []
       function nativeCandidate(line: string, ufrag: string) {
         if (!authorized.get(ufrag)?.has(line)) {
           violations.push('unsigned candidate')
           throw Error('Candidate absent from the signed description of this transport')
         }
-        if (relayed.has(ufrag)) {
+        const targets = relayed.get(ufrag)
+        if (targets) {
           const fields = line.split(/\s+/)
+          const target = targets.find((e) => e.alias === fields[4])
           if (
             !granted ||
-            fields[4] !== remote.alias ||
+            !target ||
             fields[7] !== 'relay' ||
             fields.includes('raddr') ||
             fields.includes('rport')
           )
             throw Error('Unsafe relay candidate')
-          return line.replace(' ' + remote.alias + ' ', ' ' + remote.loopback + ' ')
+          return line.replace(' ' + target.alias + ' ', ' ' + target.loopback + ' ')
         }
         const endpoint = checkCandidate(line, other)
         return line.replace(' ' + endpoint.alias + ' ', ' ' + endpoint.loopback + ' ')
@@ -276,6 +306,12 @@ export async function peer(
               urls[0].credential !== granted.credential
             )
               throw Error('Only the isolated coturn instance is allowed')
+            if (service) {
+              // Same network and expiry second can legitimately produce
+              // identical usernames. Require a separate reply per allocation.
+              if (consumedGrant === granted) violations.push('reused TURN grant')
+              consumedGrant = granted
+            }
             if (plain && service) config = { ...config, iceServers: [{ ...urls[0], urls: service.turnUrl }] }
           } else if (
             !probe &&
@@ -399,6 +435,8 @@ export async function peer(
       await voice.open()
       const context = voice['ctx']
       const outgoing = context.createMediaStreamDestination()
+      // Match Voice's mono microphone, including the teammate Opus encoder.
+      outgoing.channelCount = 1
       const tone = context.createOscillator()
       // Distinct tones land on exact FFT bins 16 and 32 for a 2048-point FFT.
       const host = name === 'Host'
@@ -437,6 +475,7 @@ export async function peer(
       let noAnswers = false
       if (signal) {
         window.WebSocket = class extends WebSocket {
+          private mesh = false
           constructor(url: string | URL) {
             const numbers = service && String(url) === new URL('/numbers', server).href
             if (!numbers && String(url) !== server) throw Error('Unexpected signaling endpoint')
@@ -446,7 +485,15 @@ export async function peer(
             disconnect = () => this.close()
           }
           send(data: string) {
-            if (service && JSON.parse(data).type === 'turn') recordRelayRequest()
+            if (service) {
+              const { type } = JSON.parse(data)
+              if (type === 'turn') recordRelayRequest()
+              if (type === 'meshApprove') meshTurn.approvals++
+              if (type === 'meshTurn') {
+                this.mesh = true
+                meshTurn.requests++
+              }
+            }
             super.send(data)
           }
           set onmessage(receive: ((event: MessageEvent) => void) | null) {
@@ -456,6 +503,7 @@ export async function peer(
               if (service && (msg.type === 'created' || msg.type === 'joined'))
                 supportsTurn = msg.guestTurn === true
               if (service && msg.type === 'turn') {
+                if (this.mesh) meshTurn.grants++
                 const entry = msg.iceServers?.[0]
                 if (String(entry?.urls) !== service.turnUrl || !entry.username || !entry.credential)
                   throw Error('Expected isolated TURN credentials')
@@ -471,16 +519,9 @@ export async function peer(
               if (msg.type === 'signal') {
                 const box = await mailbox(host ? room.state.code : guestCode)
                 const packet = await box.open(msg.data)
-                if (packet.startsWith('retry:')) return receive?.(event)
+                if (/^(retry|full|denied):/.test(packet)) return receive?.(event)
                 if (packet.startsWith('ice:')) {
-                  const original = originals.get(packet.slice(4, 26))
-                  if (!original) throw Error('Missing original signed description')
-                  const updates: [number, string][] = JSON.parse(await verifyIce(original, packet))
-                  for (const [, line] of updates) {
-                    checkCandidate(line, other)
-                    authorized.get(iceKey(original.sdp))!.add(line)
-                  }
-                  supplements++
+                  await authorizeSupplement(packet)
                   // Duplicates never add the same candidate twice.
                   receive?.(event)
                   return receive?.(event)
@@ -566,6 +607,15 @@ export async function peer(
           if (mode === 'mesh') await authorize(text)
           return read(mode, text)
         }
+        const receiveProbe = room['receiveProbe'].bind(room)
+        room['receiveProbe'] = async (prior, text) => {
+          if (text.startsWith('ice:')) {
+            if (!prior.active || !prior.turn || room['links'].get(prior.peer) !== prior)
+              throw Error('Probe update outside the active TURN channel')
+            await authorizeSupplement(text, prior.call)
+          }
+          return receiveProbe(prior, text)
+        }
       }
       return {
         room,
@@ -578,6 +628,8 @@ export async function peer(
         rejected: () => rejected,
         delayed: () => delayed?.(),
         supportsTurn: () => supportsTurn,
+        meshTurn,
+        audible: (id: string) => voice.level(id) > 0.1,
         relayRequestRounds,
         relayRequests: () => relayRequestRounds.length,
         releaseCredentials: () => releaseCredentials?.(),
@@ -649,8 +701,10 @@ export async function peer(
           }
           return packet
         },
-        async selected() {
-          const stats = await activePC().getStats()
+        async selected(id?: string) {
+          const pc = id ? room['links'].get(id)?.pc : activePC()
+          if (!pc) return null
+          const stats = await pc.getStats()
           const transport = [...stats.values()].find(
             (row) => row.type === 'transport' && row.selectedCandidatePairId,
           )

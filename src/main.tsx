@@ -1343,7 +1343,7 @@ function App() {
         <NumberApproval
           key={s.requests[0].id}
           request={s.requests[0]}
-          full={s.members.length >= s.max}
+          full={!session.room.canInvite}
           reply={(allow) => session.room.decide(s.requests![0].id, allow)}
         />
       )}

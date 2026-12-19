@@ -43,6 +43,78 @@ interface TurnRequest {
   finish(servers?: RTCIceServer[]): void
 }
 
+function turnReply({ iceServers, expiresAt }: { iceServers?: unknown; expiresAt?: unknown }): RTCIceServer[] {
+  return typeof expiresAt === 'number' &&
+    Number.isSafeInteger(expiresAt) &&
+    expiresAt > Date.now() &&
+    Array.isArray(iceServers)
+    ? iceServers
+    : []
+}
+
+const meshChallenge = /^[A-Z2-7]{26}$/
+
+// The guest's admission socket is already gone. Only the original center
+// sees this short-lived socket and the credentials it returns. The room
+// coordinator receives an opaque challenge over the authenticated link.
+export async function requestMeshTurn(
+  url: string,
+  code: string,
+  askHost: (challenge: string) => boolean,
+  cancellation: AbortSignal,
+  timeout: () => void,
+): Promise<RTCIceServer[]> {
+  const { room } = await mailbox(code)
+  if (cancellation.aborted) return []
+  const ws = new WebSocket(url)
+  return new Promise((resolve) => {
+    let challenge: string | undefined
+    const timer = window.setTimeout(() => {
+      timeout()
+      cancel()
+    }, 3000)
+    function cancel() {
+      finish([])
+    }
+    function finish(servers: RTCIceServer[]) {
+      clearTimeout(timer)
+      cancellation.removeEventListener('abort', cancel)
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+      ws.close()
+      resolve(servers)
+    }
+    cancellation.addEventListener('abort', cancel)
+    ws.onclose = ws.onerror = cancel
+    ws.onopen = () => {
+      try {
+        ws.send(JSON.stringify({ type: 'meshTurn', room }))
+      } catch {
+        cancel()
+      }
+    }
+    ws.onmessage = ({ data }) => {
+      try {
+        if (typeof data !== 'string' || data.length > 16384) return cancel()
+        const reply = JSON.parse(data)
+        if (
+          !challenge &&
+          reply.type === 'meshChallenge' &&
+          typeof reply.id === 'string' &&
+          meshChallenge.test(reply.id)
+        ) {
+          challenge = reply.id
+          if (!askHost(reply.id)) cancel()
+          return
+        }
+        if (challenge && reply.type === 'turn' && reply.id === challenge) return finish(turnReply(reply))
+      } catch {
+        // Reject malformed responses and failed delivery to the active host.
+      }
+      cancel()
+    }
+  })
+}
+
 // No chat, voice, roster, profile or game payload enters this transport.
 export class Signal {
   private socket?: WebSocket
@@ -52,6 +124,7 @@ export class Signal {
   private attempts = 0
   private box: ReturnType<typeof mailbox>
   private turnEnabled = false
+  private meshTurnEnabled = false
   private turnPeers = new Map<string, TurnRequest | undefined>()
   constructor(
     readonly url: string,
@@ -64,6 +137,13 @@ export class Signal {
   }
   get canTurn() {
     return this.turnEnabled && this.socket?.readyState === WebSocket.OPEN
+  }
+  get canMeshTurn() {
+    return this.canTurn && this.meshTurnEnabled
+  }
+  approveMesh(id: string) {
+    if (!this.host || !this.canMeshTurn || !meshChallenge.test(id)) return
+    this.socket?.send(JSON.stringify({ type: 'meshApprove', id }))
   }
   // A guest ID is scoped to one socket and can request at most one allocation
   // credential. Forget it even on timeout so a late reply cannot be reused.
@@ -97,6 +177,7 @@ export class Signal {
     this.events.disconnected?.()
     clearTimeout(this.timer)
     this.turnEnabled = false
+    this.meshTurnEnabled = false
     for (const pending of this.turnPeers.values()) pending?.finish()
     this.turnPeers.clear()
     const ws = this.socket
@@ -162,6 +243,7 @@ export class Signal {
           attached = true
           this.turnEnabled =
             this.events.guestTurn === true && frame.guestTurn === true && (this.host || validId)
+          this.meshTurnEnabled = this.turnEnabled && frame.meshTurn === true
           if (this.turnEnabled && !this.host) this.turnPeers.set(id, undefined)
           if (this.host && typeof owner === 'string') this.owner = owner
           clearTimeout(this.timer)
@@ -169,16 +251,7 @@ export class Signal {
           this.events.observe?.('signal.ready')
           this.events.ready(link === true)
         } else if (attached && validId) {
-          if (type === 'turn') {
-            const { iceServers, expiresAt } = frame
-            this.turnPeers
-              .get(id)
-              ?.finish(
-                Number.isSafeInteger(expiresAt) && expiresAt > Date.now() && Array.isArray(iceServers)
-                  ? iceServers
-                  : [],
-              )
-          }
+          if (type === 'turn') this.turnPeers.get(id)?.finish(turnReply(frame))
           if (type === 'peer' && this.host) {
             if (this.turnEnabled && this.turnPeers.size < 16 && !this.turnPeers.has(id))
               this.turnPeers.set(id, undefined)

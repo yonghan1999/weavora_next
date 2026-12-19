@@ -9,6 +9,8 @@ use tokio::{
 
 const MAX_ROOMS: usize = 128;
 const MAX_GUESTS: usize = 16;
+const MAX_MESH_REQUESTS: usize = 32;
+const MESH_WAIT: Duration = Duration::from_secs(5);
 const OWNER_GRACE: Duration = Duration::from_secs(120);
 const DAY: Duration = Duration::from_secs(86400);
 
@@ -18,7 +20,7 @@ pub struct Inbound<'a> {
     #[serde(rename = "type", borrow)]
     pub kind: Cow<'a, str>,
     #[serde(borrow)]
-    room: Cow<'a, str>,
+    pub room: Cow<'a, str>,
     #[serde(borrow)]
     owner: Cow<'a, str>,
     #[serde(borrow)]
@@ -38,12 +40,20 @@ pub enum Outbound<'a> {
         link: bool,
         #[serde(rename = "guestTurn", skip_serializing_if = "std::ops::Not::not")]
         guest_turn: bool,
+        #[serde(rename = "meshTurn", skip_serializing_if = "std::ops::Not::not")]
+        mesh_turn: bool,
     },
     Joined {
         room: &'a str,
         id: &'a str,
         #[serde(rename = "guestTurn", skip_serializing_if = "std::ops::Not::not")]
         guest_turn: bool,
+        #[serde(rename = "meshTurn", skip_serializing_if = "std::ops::Not::not")]
+        mesh_turn: bool,
+    },
+    #[serde(rename = "meshChallenge")]
+    MeshChallenge {
+        id: &'a str,
     },
     Peer {
         id: &'a str,
@@ -99,12 +109,28 @@ struct Guest {
     turn: Option<GuestTurn>,
 }
 
+// A guest's original signaling socket is gone once it enters the room.
+// The only path from a fresh challenge back to the signaling host is via
+// the admitted member's authenticated room channel.
+struct PendingMesh {
+    until: Instant,
+    notify: Option<oneshot::Sender<()>>,
+}
+
+pub struct MeshRequest {
+    pub id: String,
+    pub until: Instant,
+    pub approved: oneshot::Receiver<()>,
+    generation: u64,
+}
+
 struct Room {
     owner: String,
     generation: u64,
     host: Option<Peer>,
     guest_turn: bool,
     guests: HashMap<String, Guest>,
+    mesh: HashMap<String, PendingMesh>,
     expires: Instant,
     reserved_until: Option<Instant>,
 }
@@ -223,11 +249,13 @@ impl Hub {
                     host: None,
                     guest_turn: false,
                     guests: HashMap::new(),
+                    mesh: HashMap::new(),
                     generation: 0,
                     expires: now + DAY,
                     reserved_until: None,
                 });
                 r.guests.clear();
+                r.mesh.clear();
                 r.generation = self.generation;
                 r.reserved_until = None;
                 r.guest_turn = self.guest_turn && first.guest_turn;
@@ -236,6 +264,7 @@ impl Hub {
                     owner: &r.owner,
                     link: true,
                     guest_turn: r.guest_turn,
+                    mesh_turn: r.guest_turn,
                 });
                 r.host = Some(peer);
                 Ok(Session {
@@ -259,6 +288,7 @@ impl Hub {
                     room: &name,
                     id: &id,
                     guest_turn,
+                    mesh_turn: guest_turn,
                 });
                 host.push(Outbound::Peer { id: &id });
                 r.guests.insert(
@@ -341,6 +371,66 @@ impl Hub {
         self.grants.take(ip, now)
     }
 
+    pub fn mesh_challenge(&mut self, room: &str, now: Instant) -> Option<MeshRequest> {
+        let r = self.rooms.get_mut(room)?;
+        if !r.guest_turn || now >= r.expires || !r.host.as_ref()?.live() {
+            return None;
+        }
+        // Pending challenges never create guests or trigger new offers.
+        r.mesh.retain(|_, p| now < p.until);
+        if r.mesh.len() >= MAX_MESH_REQUESTS {
+            return None;
+        }
+        let id = random_text(26);
+        let until = r.expires.min(now + MESH_WAIT);
+        let (notify, approved) = oneshot::channel();
+        r.mesh.insert(
+            id.clone(),
+            PendingMesh {
+                until,
+                notify: Some(notify),
+            },
+        );
+        Some(MeshRequest {
+            id,
+            until,
+            approved,
+            generation: r.generation,
+        })
+    }
+
+    pub fn approve_mesh(&mut self, session: &Session, id: &str, now: Instant) {
+        if session.guest.is_none()
+            && let Some(r) = self.active(session)
+            && r.host.as_ref().is_some_and(Peer::live)
+            && let Some(pending) = r.mesh.get_mut(id)
+            && now < pending.until
+            && let Some(notify) = pending.notify.take()
+        {
+            let _ = notify.send(());
+        }
+    }
+
+    // Consume on every outcome, including timeouts and early disconnects.
+    // A host may have left or rotated between approval and this socket waking.
+    pub fn finish_mesh(
+        &mut self,
+        room: &str,
+        request: &MeshRequest,
+        requester: Option<IpAddr>,
+        now: Instant,
+    ) -> Option<IpAddr> {
+        let r = self.rooms.get_mut(room)?;
+        if r.generation != request.generation {
+            return None;
+        }
+        let pending = r.mesh.remove(&request.id)?;
+        if pending.notify.is_some() || now >= pending.until || !r.host.as_ref()?.live() {
+            return None;
+        }
+        self.grants.take(requester?, now)
+    }
+
     pub fn detach(&mut self, session: &Session, now: Instant) {
         let Some(r) = self.active(session) else {
             return;
@@ -354,6 +444,7 @@ impl Hub {
         } else {
             r.host = None;
             r.guests.clear();
+            r.mesh.clear();
             r.reserved_until = Some(now + OWNER_GRACE);
         }
     }
@@ -528,6 +619,117 @@ mod tests {
         assert_eq!(hub.authorize_turn(&host, id, ip, now), None);
         assert_eq!(hub.authorize_turn(&restored, id, ip, now), None);
         assert_eq!(hub.grants.buckets[&ip].1, 1);
+    }
+
+    #[test]
+    fn only_current_room_host_can_release_a_single_mesh_request() {
+        use oneshot::error::TryRecvError::Empty;
+        let now = Instant::now();
+        let mut hub = Hub::new(true);
+        let ip = "192.0.2.9".parse().unwrap();
+        let create = || Inbound {
+            kind: "create".into(),
+            guest_turn: true,
+            ..Default::default()
+        };
+        let (host, mut rx, _stop) = new_peer();
+        let host = hub.attach(host, create(), now).unwrap();
+        let created: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        let (other, _other_rx, _other_stop) = new_peer();
+        let other = hub.attach(other, create(), now).unwrap();
+        let (guest, _guest_rx, _guest_stop) = new_peer();
+        let guest = hub
+            .attach(
+                guest,
+                Inbound {
+                    kind: "join".into(),
+                    room: host.room.clone().into(),
+                    ..create()
+                },
+                now,
+            )
+            .unwrap();
+        let mut pending = hub.mesh_challenge(&host.room, now).unwrap();
+        hub.approve_mesh(&other, &pending.id, now);
+        hub.approve_mesh(&guest, &pending.id, now);
+        assert_eq!(pending.approved.try_recv(), Err(Empty));
+        hub.approve_mesh(&host, &pending.id, now);
+        hub.approve_mesh(&host, &pending.id, now);
+        assert_eq!(pending.approved.try_recv(), Ok(()));
+        assert_eq!(
+            hub.finish_mesh(&host.room, &pending, Some(ip), now),
+            Some(ip)
+        );
+        assert_eq!(hub.finish_mesh(&host.room, &pending, Some(ip), now), None);
+
+        // Replacing the host invalidates even approved but not yet consumed grants.
+        let before = hub.mesh_challenge(&host.room, now).unwrap();
+        hub.approve_mesh(&host, &before.id, now);
+        let (next, _next_rx, _next_stop) = new_peer();
+        let next = hub
+            .attach(
+                next,
+                Inbound {
+                    room: host.room.clone().into(),
+                    owner: created["owner"].as_str().unwrap().into(),
+                    ..create()
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(hub.finish_mesh(&host.room, &before, Some(ip), now), None);
+        let mut after = hub.mesh_challenge(&host.room, now).unwrap();
+        hub.approve_mesh(&host, &after.id, now);
+        assert_eq!(after.approved.try_recv(), Err(Empty));
+        hub.approve_mesh(&next, &after.id, now);
+        assert_eq!(after.approved.try_recv(), Ok(()));
+        hub.detach(&next, now);
+        assert_eq!(hub.finish_mesh(&host.room, &after, Some(ip), now), None);
+        assert!(hub.mesh_challenge(&host.room, now).is_none());
+        assert_eq!(hub.grants.buckets[&ip].1, 1);
+    }
+
+    #[test]
+    fn mesh_waits_are_bounded_and_do_not_reserve_admission_or_grant_slots() {
+        let now = Instant::now();
+        let mut hub = Hub::new(true);
+        let (host, _rx, _stop) = new_peer();
+        let host = hub
+            .attach(
+                host,
+                Inbound {
+                    kind: "create".into(),
+                    guest_turn: true,
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        let ip = "192.0.2.9".parse().unwrap();
+        let mut requests: Vec<_> = (0..MAX_MESH_REQUESTS)
+            .map(|_| hub.mesh_challenge(&host.room, now).unwrap())
+            .collect();
+        assert!(hub.mesh_challenge(&host.room, now).is_none());
+        assert!(hub.rooms[&host.room].guests.is_empty());
+        let aborted = requests.pop().unwrap();
+        hub.approve_mesh(&host, &aborted.id, now);
+        assert_eq!(hub.finish_mesh(&host.room, &aborted, None, now), None);
+        let pending = hub.mesh_challenge(&host.room, now).unwrap();
+        assert_eq!(hub.finish_mesh(&host.room, &pending, Some(ip), now), None);
+        let late = now + MESH_WAIT;
+        hub.approve_mesh(&host, &requests[0].id, now);
+        assert_eq!(
+            hub.finish_mesh(&host.room, &requests[0], Some(ip), late),
+            None
+        );
+        hub.approve_mesh(&host, &requests[1].id, late);
+        assert_eq!(
+            requests[1].approved.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        assert!(hub.mesh_challenge(&host.room, late).is_some());
+        assert_eq!(hub.rooms[&host.room].mesh.len(), 1);
+        assert!(hub.grants.buckets.is_empty());
     }
 
     #[test]

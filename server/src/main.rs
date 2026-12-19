@@ -28,7 +28,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     sync::{Semaphore, mpsc, oneshot},
-    time::{Instant, interval, sleep_until, timeout},
+    time::{Instant, interval, sleep_until, timeout, timeout_at},
 };
 
 const MAX_FRAME: usize = 128 * 1024;
@@ -59,7 +59,7 @@ impl Quota {
             return false;
         }
         let bytes = match msg.kind.as_ref() {
-            "turn" if size <= 256 && msg.data.is_empty() => size,
+            "turn" | "meshApprove" if size <= 256 && msg.data.is_empty() => size,
             "signal"
                 if (1..=100_000).contains(&msg.data.len())
                     && msg
@@ -120,6 +120,10 @@ async fn exchange(
                             server.hub.lock().unwrap().forward(session, msg);
                             continue;
                         }
+                        if msg.kind == "meshApprove" {
+                            server.hub.lock().unwrap().approve_mesh(session, &msg.id, now);
+                            continue;
+                        }
                         // Sign outside the hub lock. Never forward the credential
                         // across the room, even if a peer supplies a different ID.
                         let grant = server.hub.lock().unwrap().authorize_turn(session, &msg.id, ip, now);
@@ -140,6 +144,46 @@ async fn exchange(
     }
 }
 
+// This one-shot socket can only receive its own challenge and credential.
+// Never pass a credential through the host or accept approval on this socket.
+async fn mesh_turn(ws: &mut WebSocket, server: &Server, ip: IpAddr, room: &str) {
+    let pending = server
+        .hub
+        .lock()
+        .unwrap()
+        .mesh_challenge(room, Instant::now());
+    let Some(mut request) = pending else {
+        let error = Outbound::Error {
+            message: "中转暂不可用",
+        };
+        let _ = timeout(WRITE, ws.send(Message::Text(error.encode().into()))).await;
+        return;
+    };
+    let challenge = Outbound::MeshChallenge { id: &request.id };
+    let approved = timeout_at(request.until, async {
+        ws.send(Message::Text(challenge.encode().into()))
+            .await
+            .ok()?;
+        tokio::select! {
+            biased;
+            _ = ws.recv() => None,
+            approval = &mut request.approved => approval.ok(),
+        }
+    })
+    .await
+    .is_ok_and(|approval| approval.is_some());
+    let grant = server.hub.lock().unwrap().finish_mesh(
+        room,
+        &request,
+        approved.then_some(ip),
+        Instant::now(),
+    );
+    if approved {
+        let reply = turn::guest_reply(&request.id, grant);
+        let _ = timeout(WRITE, ws.send(Message::Text(reply.into()))).await;
+    }
+}
+
 async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
     let (tx, rx) = mpsc::channel(24);
     let (stop, cancel) = oneshot::channel();
@@ -152,9 +196,15 @@ async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
         else {
             return;
         };
-        let Ok(first) = serde_json::from_str(&frame) else {
+        let Ok(first) = serde_json::from_str::<Inbound>(&frame) else {
             return;
         };
+        if first.kind == "meshTurn" {
+            if frame.len() <= 256 && first.id.is_empty() && first.data.is_empty() {
+                mesh_turn(&mut ws, &server, ip, &first.room).await;
+            }
+            return;
+        }
         server
             .hub
             .lock()
@@ -382,11 +432,16 @@ mod tests {
         assert!(!quota.accept(&request, 257, now));
         let mixed = serde_json::from_str(r#"{"type":"turn","data":"x"}"#).unwrap();
         assert!(!quota.accept(&mixed, 26, now));
+        let approval = serde_json::from_str(r#"{"type":"meshApprove","id":"guest"}"#).unwrap();
+        let mixed = serde_json::from_str(r#"{"type":"meshApprove","data":"x"}"#).unwrap();
+        assert!(!quota.accept(&approval, 257, now));
+        assert!(!quota.accept(&mixed, 36, now));
         for _ in 0..50 {
             assert!(quota.accept(&request, turn.len(), now));
             assert!(quota.accept(&packet, signal.len(), now));
         }
         assert!(!quota.accept(&request, turn.len(), now));
+        assert!(!quota.accept(&approval, 36, now));
         assert!(quota.accept(&request, turn.len(), now + Duration::from_secs(10)));
     }
 

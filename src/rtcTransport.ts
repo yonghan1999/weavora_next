@@ -79,6 +79,9 @@ export class Transport {
   audio!: RTCRtpTransceiver
   screenAudio!: RTCRtpTransceiver
   status?: InviteStatus
+  // Snapshot together with the first SDP, before a second transport or a
+  // signature can yield long enough for gathering to finish.
+  gatheringAtDescription = false
   private useStun: boolean
   private abort = new AbortController()
 
@@ -199,6 +202,7 @@ export class Transport {
     // A slow first interface can still publish its signed mapping after
     // the short automatic gathering window. Only fail a finished search.
     const gathering = incremental && pc.iceGatheringState !== 'complete'
+    this.gatheringAtDescription = gathering && !/^a=end-of-candidates\r?$/m.test(sdp)
     if (!allowEmpty && !gathering && !sdp.includes('a=candidate:'))
       throw Error(t('未检测到可用网络，请检查网卡及网络权限'))
     if (candidateSummary(sdp, !!this.turn.length).families.length) this.status = 'public'

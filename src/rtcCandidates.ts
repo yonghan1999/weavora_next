@@ -5,6 +5,7 @@ import { candidateSummary, hasPublicCandidate, internetSDP } from './stun'
 type Address = [index: number, line: string]
 type Addition = { address: Address; state: 'queued' | 'adding' | 'retry' | 'applied' | 'rejected' }
 type Stage = 'ice.sent' | 'ice.verified' | 'ice.invalid' | 'ice.applied' | 'ice.rejected'
+type Families = { v4: number; v6: number }
 const addressKey = ([index, line]: Address) => index + ':' + line
 const limit = 12
 const maxReports = 3
@@ -64,7 +65,8 @@ export class CandidateUpdates {
   constructor(
     private link: Link,
     private local: Description,
-    private observe?: (stage: Stage, count: number) => void,
+    private observe?: (stage: Stage, count: number, families?: Families) => void,
+    private current?: () => boolean,
   ) {
     this.pc = link.pc
     this.original = new Set(addresses(local.sdp).keys())
@@ -73,22 +75,31 @@ export class CandidateUpdates {
     return (
       !this.closed &&
       !this.link.closed &&
+      (!this.current || this.current()) &&
       this.link.pc === this.pc &&
       (!this.link.call || this.link.call === this.local.call) &&
       this.pc.signalingState !== 'closed' &&
       this.pc.connectionState !== 'closed'
     )
   }
-  private record(stage: Stage, count = 1) {
+  private record(stage: Stage, batch?: Address[]) {
     try {
-      this.observe?.(stage, count)
+      if (!batch) return this.observe?.(stage, 1)
+      const v6 = batch.filter(([, line]) => line.split(/\s+/)[4].includes(':')).length
+      this.observe?.(stage, batch.length, { v4: batch.length - v6, v6 })
     } catch {
       // Diagnostics must never interrupt the original connection attempt.
     }
   }
   // Never accept a key from an update. Wait for both signed descriptions.
   verified(remote: Verified) {
-    if (!this.live() || this.remote || remote.call !== this.local.call) return
+    if (
+      !this.live() ||
+      this.remote ||
+      remote.call !== this.local.call ||
+      remote.probeFor !== this.local.probeFor
+    )
+      return
     this.remote = remote
     for (const key of addresses(remote.sdp).keys()) this.remoteOriginal.add(key)
     this.pc.addEventListener('signalingstatechange', this.apply)
@@ -112,6 +123,7 @@ export class CandidateUpdates {
   }
   private async report() {
     if (!this.live() || !this.remote || !this.send || this.local.expires <= Date.now()) return
+    if (this.local.probeFor && !this.local.icePending) return
     const sdp = this.pc.localDescription?.sdp
     if (!sdp) return
     const added = [...addresses(sdp).values()].filter((a) => !this.original.has(addressKey(a)))
@@ -148,7 +160,7 @@ export class CandidateUpdates {
       this.link.localCandidates = supplemented(this.local.sdp, added)
       this.link.inviteStatus = 'public'
     }
-    this.record('ice.sent', added.length)
+    this.record('ice.sent', added)
   }
 
   async receive(packet: string) {
@@ -162,6 +174,7 @@ export class CandidateUpdates {
   private async verify(remote: Verified, packet: string) {
     let batch: unknown
     try {
+      if (remote.probeFor && !remote.icePending) return this.record('ice.invalid')
       batch = JSON.parse(await verifyIce(remote, packet))
     } catch {
       if (this.live()) this.record('ice.invalid')
@@ -172,15 +185,16 @@ export class CandidateUpdates {
     if (!this.live()) return
     if (remote.expires <= Date.now() || !validBatch(batch, remote.sdp.split(/^m=/m).length - 1))
       return this.record('ice.invalid')
-    const before = this.additions.size
+    const accepted: Address[] = []
     for (const address of batch) {
       if (this.additions.size >= limit) break
       const key = addressKey(address)
       if (this.remoteOriginal.has(key) || this.additions.has(key)) continue
       this.additions.set(key, { address, state: 'queued' })
+      accepted.push(address)
     }
-    if (this.additions.size === before) return
-    this.record('ice.verified', this.additions.size - before)
+    if (!accepted.length) return
+    this.record('ice.verified', accepted)
     this.apply()
   }
 
@@ -220,7 +234,7 @@ export class CandidateUpdates {
       this.remote.sdp,
       applied.map((item) => item.address),
     )
-    this.record('ice.applied')
+    this.record('ice.applied', [entry.address])
   }
 
   stop() {

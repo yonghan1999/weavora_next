@@ -13,6 +13,56 @@ const endpoint = 'wss://center.example.test/ws'
 const code = 'abcdefghijklmnopqrstuv'
 const iceServers = [{ urls: 'turn:relay.example.test:3478', username: 'u', credential: 'p' }]
 
+test('a temporary mesh request stops on departure and ignores a mismatched approval', async ({ page }) => {
+  const sockets: WebSocketRoute[] = []
+  const frames: unknown[] = []
+  const challenge = 'A'.repeat(26)
+  await page.routeWebSocket(endpoint, (ws) => {
+    sockets.push(ws)
+    ws.onMessage((raw) => {
+      frames.push(JSON.parse(String(raw)))
+      ws.send(JSON.stringify({ type: 'meshChallenge', id: challenge }))
+    })
+  })
+  await page.goto('/mark.svg')
+  for (const cancel of [true, false]) {
+    await page.evaluate(
+      async ({ endpoint, code, cancel }) => {
+        const path = '/src/rtcSignal.ts'
+        const { requestMeshTurn }: typeof import('../src/rtcSignal') = await import(path)
+        const abort = new AbortController()
+        window.turnEvents = []
+        window.turnResult = requestMeshTurn(
+          endpoint,
+          code,
+          (id) => {
+            window.turnEvents.push(id)
+            if (cancel) abort.abort()
+            return true
+          },
+          abort.signal,
+          () => window.turnEvents.push('timeout'),
+        )
+      },
+      { endpoint, code, cancel },
+    )
+    await expect.poll(() => page.evaluate(() => window.turnEvents)).toEqual([challenge])
+    if (!cancel)
+      sockets[1].send(
+        JSON.stringify({
+          type: 'turn',
+          id: 'B'.repeat(26),
+          expiresAt: Date.now() + 180000,
+          iceServers,
+        }),
+      )
+    expect(await page.evaluate(() => window.turnResult)).toEqual([])
+    expect(await page.evaluate(() => window.turnEvents)).toEqual([challenge])
+  }
+  expect(frames).toEqual(Array(2).fill({ type: 'meshTurn', room: expect.any(String) }))
+  expect(JSON.stringify(frames)).not.toContain(code)
+})
+
 async function start(page: Page, { host = false, trusted = true, advertised = true } = {}) {
   const frames: { type: string; id?: string; guestTurn?: boolean }[] = []
   const sockets: WebSocketRoute[] = []

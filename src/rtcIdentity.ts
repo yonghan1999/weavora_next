@@ -102,6 +102,7 @@ export interface Description {
   to: string
   room: string
   expires: number
+  previousMember?: string // same-device temporary guest returning under a fresh session ID
   salt?: string
   // Every automatic WAN message signs its round. Retries bind both calls.
   noDiscovery?: true
@@ -110,6 +111,9 @@ export interface Description {
   turn?: true
   // Only a mesh offer can request TURN alongside a live teammate route.
   turnPurpose?: 'sharing' | 'degraded'
+  // A background upgrade and its supplements belong to one admitted TURN call.
+  probeFor?: string
+  icePending?: true
   previous?: string
   confirmBy?: number // shared copy/paste deadline on the guest's request
 }
@@ -124,11 +128,13 @@ function iceBody(d: Description, sender: string, recipient: string, payload: str
   const mesh = d.mode === 'mesh' && d.round === undefined
   const signal = d.mode === 'signal' && !!d.round
   if ((!mesh && !signal) || d.local || d.turn) throw Error()
+  if (d.probeFor && (!mesh || !d.icePending)) throw Error()
   return encoder.encode(
-    (mesh ? 'weavora/mesh-ice/1/' : 'weavora/ice/1/') +
+    (d.probeFor ? 'weavora/probe-ice/1/' : mesh ? 'weavora/mesh-ice/1/' : 'weavora/ice/1/') +
       JSON.stringify([
         sender,
         recipient,
+        ...(d.probeFor ? [d.probeFor, !!d.icePending] : []),
         d.type,
         d.from,
         d.to,
@@ -228,6 +234,13 @@ function validate(data: Description) {
     typeof data.local !== 'boolean' ||
     (!offer && data.type !== 'answer') ||
     ![data.call, data.from, data.room].every(token) ||
+    (data.previousMember !== undefined &&
+      (data.mode === 'mesh' ||
+        (offer && !request && !retry) ||
+        (!offer && retry) ||
+        !token(data.previousMember) ||
+        data.previousMember === data.from ||
+        data.previousMember === data.to)) ||
     (!offer || data.mode === 'mesh' || request || retry ? !token(data.to) : data.to !== '') ||
     (data.mode === 'signal' && !data.local ? data.round !== 1 && !retry : data.round !== undefined) ||
     (data.turn !== undefined &&
@@ -243,6 +256,13 @@ function validate(data: Description) {
         !data.turn ||
         (data.turnPurpose !== 'sharing' && data.turnPurpose !== 'degraded'))) ||
     (retry ? !token(data.previous) || data.previous === data.call : data.previous !== undefined) ||
+    (data.probeFor !== undefined &&
+      (data.mode !== 'mesh' ||
+        data.local ||
+        data.turn ||
+        !token(data.probeFor) ||
+        data.probeFor === data.call)) ||
+    (data.icePending !== undefined && (data.icePending !== true || !data.probeFor)) ||
     (data.noDiscovery !== undefined &&
       (data.noDiscovery !== true ||
         data.mode !== 'signal' ||
@@ -261,6 +281,7 @@ function validate(data: Description) {
       : data.confirmBy !== undefined) ||
     !Number.isSafeInteger(data.expires) ||
     typeof data.sdp !== 'string' ||
+    (data.icePending && /^a=end-of-candidates\r?$/m.test(data.sdp)) ||
     !data.sdp.includes('a=fingerprint:sha-256 ') ||
     (data.ipv6 !== null &&
       (data.local ||

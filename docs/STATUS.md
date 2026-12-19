@@ -1,9 +1,18 @@
 # 织界 Lite 当前进度
 
-## 本次交接 · 2026-12-19
+## 本次交接 · 2026-12-20
+
+- **临时组队互连与重进**。基于 `5fecef5` 和本地直连恢复改动，已完成访客间按需中转、正常离房确认和同设备异常重进恢复原席位。见[三端对照及复跑条件](guest-connectivity-check.md#修复后验证)。中心与客户端需一起更新，开启临时中转并重新建房。未部署。下一步在三台 Windows 上跨网复测原生退出、崩溃重进及 War3 对战。
+- **本地验证**。Windows 语言、类型、构建、启用 `WEAVORA_BROWSER_TEST=1` 的 Go 全包测试和 84 项浏览器测试通过。WSL 的 Rust 62 项、格式、Clippy、打包后 amd64 信令、九位号及 8 项访客授权检查通过。真实 coturn 回环对账 32 项通过，收尾后复跑 5 项并加强三人重进场景后再跑 3 项通过。已校验本地未签名 Windows x64 便携包及 Linux 双架构包，位于 `.weavora-dev/mesh-1.3.0/`。
+
+## 2026-12-19
+
+- **从中转恢复直连**。基于 `5fecef5`，已实现后台首批地址快速交换、绑定当前中转的签名补发、脱敏 ICE 检查统计和双端对照。见[隔离对照与复跑条件](hotspot.md#中转恢复直连--2026-12-19)。同房客户端需一起更新并重新建房。直连恢复本身无需修改服务端，访客间中转需同步更新中心。
+- **验证**。Windows 上 `npm run check:languages`、`npm run check:tests`、`npm run build`、启用 `WEAVORA_BROWSER_TEST=1` 的 `go test -count=1 ./...` 及 Playwright 的 `tests/{probe-ice,compare-traces,connection-trace,mesh-ice,rtc-candidates,path-switch,join-race,war3,game-adapters,game-delivery,rtc}.spec.ts` 共 47 项通过。WSL 同版 Rust 与真实 coturn 按 `tests/turn-cases.json` 对账 27 项均通过，补充签名和报错检查后重跑相关 5 项通过。已校验本地未签名 Windows x64 便携包。下一步用同版双机跨网对照入房即直连率、120 秒内恢复率、中转时长和换线时游戏、语音连续性。
 
 - **1.3.0 Alpha**。正式版要求账号登录、仅官方多节点、隐藏技术线路和节点地址。现阶段保留联调入口。见[决策](DECISIONS.md#2026-12-19--正式版的账号节点和邀请)和[房间娱乐草案](room-activities.md)。娱乐功能尚未开发。
-- **一键联机与 War3 自动搜房**。基于 `a18c158`。Windows 玩家点「开始连接」并确认系统授权后，后台按本机游戏活动和已联机队友自动查询。已移除成员页手动搜房。见[接入方法](game-adapters.md)、[玩家说明](play-games.md#冰封王座-127-自动搜房)和[决策](DECISIONS.md#2026-12-19--一次授权与按游戏适配)。对战仍走现有游戏通道。下一步用同补丁 1.27 的两台 Windows 电脑，跨网互换开服者，验证托盘、列表出现、加入、持续对战、散房和再建。未实测真实 War3 或双机 Wintun，未部署。
+- **一键联机与 War3 自动搜房**。基于 `a18c158`。Windows 玩家点「开始连接」并确认系统授权后，后台按本机游戏活动和已联机队友自动查询。已移除成员页手动搜房。见[接入方法](game-adapters.md)、[玩家说明](play-games.md#冰封王座-127-自动搜房)和[决策](DECISIONS.md#2026-12-19--一次授权与按游戏适配)。对战仍走现有游戏通道。下一步用同补丁 1.27 的两台 Windows 电脑，跨网互换开服者，验证托盘、列表出现、加入、持续对战、散房和再建。未实测真实 War3 或双机 Wintun。
+- **公网中心核验**。`5fecef5` 的 [Actions #38](https://github.com/yonghan1999/weavora_next/actions/runs/50480327941) 重跑后通过。核对 Linux 附件 SHA-256 后在宝塔执行 `bash install.sh update --bundle Weavora-signald-Linux.zip --yes`，确认已是 `1.3.0-8ffb02161a0ad39e`，未重启。公网 `18080` 的 `/healthz` 返回 204，`/v1/nodes` 返回 200，`/ws` 和 `/numbers` 握手通过。更新前后 IP 主入口 `80` 均返回 404，`weavora status` 主入口检查未通过。IP 联调保留 `:18080`，后续单独核对主入口反代。
 - **本轮验证**。Windows `npm run check:languages`、`npm run check:tests`、`npm run build`、启用 `WEAVORA_BROWSER_TEST=1` 的 `go test -count=1 ./...`、`go vet ./...`、`go test -race -count=1 ./internal/game/...` 通过。Playwright 的 `tests/{game-adapters,war3,game-delivery,game-probe,desktop-locale,client}.spec.ts` 在 Windows 通过 27 项。加上 `languages.spec.ts` 后在 WSL 同版 Rust 测试中心通过 34 项。真实 Windows API 仅验本地回环 UDP 端点归属，WebRTC 测试使用模拟网卡和合成公告。已校验本机未签名的便携测试包、内嵌界面和 Wintun 签名。
 - **邀请**。已整合至 `6334c89` 的网络改动。公网 IP 或非默认端口的分享改为可逆的应用内邀请码，确认时仍核对来源。全员须更新到同一构建，重新建房和复制邀请，主站无需改动。
 - **整合后验证**。Windows 语言、类型、构建和 `go test -count=1 ./internal/game/...` 通过。WSL 同版 Rust 中心下 Playwright 的 `tests/{war3,game-probe,game-delivery,ip-test-mode,invite-link,directory,connection-trace,desktop-locale}.spec.ts` 共 40 项通过。未部署。

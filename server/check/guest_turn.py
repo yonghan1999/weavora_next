@@ -68,6 +68,7 @@ class GuestTurn(unittest.TestCase):
         host.send("create", **({"guestTurn": True} if opt else {}))
         created = host.read("created")
         self.assertIs(created.get("guestTurn"), True if enabled and opt else None)
+        self.assertIs(created.get("meshTurn"), True if enabled and opt else None)
         host.room = created["room"]
         return host
 
@@ -76,6 +77,7 @@ class GuestTurn(unittest.TestCase):
         guest.send("join", room=host.room, **({"guestTurn": True} if opt else {}))
         joined = guest.read("joined")
         self.assertIs(joined.get("guestTurn"), True if enabled and opt else None)
+        self.assertIs(joined.get("meshTurn"), True if enabled and opt else None)
         guest.id = joined["id"]
         self.assertEqual(host.read("peer")["id"], guest.id)
         return guest
@@ -93,8 +95,11 @@ class GuestTurn(unittest.TestCase):
     def request(self, sender, guest, *, allowed=False):
         start = int(time.time())
         sender.send("turn", id=guest.id)
+        return self.check_reply(sender, guest.id, start, allowed)
+
+    def check_reply(self, sender, identifier, start, allowed):
         reply = sender.read("turn")
-        self.assertEqual(reply["id"], guest.id)
+        self.assertEqual(reply["id"], identifier)
         if not allowed:
             self.assertTrue(reply["iceServers"] == [] and reply["expiresAt"] == 0)
             return
@@ -108,6 +113,36 @@ class GuestTurn(unittest.TestCase):
         sig = base64.b64encode(hmac.digest(self.secret.encode(), name.encode(), "sha1")).decode()
         self.assertTrue(hmac.compare_digest(sig, server["credential"]))
         return pseudonym
+
+    def test_mesh_grants_share_the_requesters_entry_quota_and_never_reach_the_host(self):
+        with self.center.server(config=self.config):
+            host = self.host()
+            guest = self.join(host)
+            self.exchange(host, guest)
+            network = self.request(guest, guest, allowed=True)
+            challenges = set()
+            for i in range(25):
+                requester = Socket(self, "192.0.2.2" if i < 24 else "192.0.2.3")
+                start = int(time.time())
+                requester.send("meshTurn", room=host.room)
+                challenge = requester.read("meshChallenge")["id"]
+                self.assertRegex(challenge, r"^[A-Z2-7]{26}$")
+                self.assertNotIn(challenge, challenges)
+                challenges.add(challenge)
+                host.send("meshApprove", id=challenge)
+                name = self.check_reply(requester, challenge, start, i != 23)
+                if i < 23:
+                    self.assertEqual(name, network)
+                elif i == 24:
+                    self.assertNotEqual(name, network)
+            self.signal(guest, host, guest)
+
+    def test_mesh_requires_enabled_host(self):
+        with self.center.server(config=self.config):
+            host = self.host(opt=False)
+            requester = Socket(self, "192.0.2.2")
+            requester.send("meshTurn", room=host.room)
+            requester.read("error")
 
     def test_only_requester_gets_one_signed_credential_after_bidirectional_signaling(self):
         with self.center.server(config=self.config):

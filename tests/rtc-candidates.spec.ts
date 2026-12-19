@@ -97,7 +97,7 @@ test('late addresses are bound to the signed direct socket, room and two origina
         },
       })
       const link = { pc } as unknown as import('../src/rtcLink').Link
-      const events: [string, number][] = []
+      const events: [string, number, { v4: number; v6: number }?][] = []
       const updates = new CandidateUpdates(link, d, (...args) => events.push(args))
       updates.sent(async () => {})
       updates.verified(d)
@@ -130,7 +130,11 @@ test('late addresses are bound to the signed direct socket, room and two origina
       mismatched: 0,
       invalid: 0,
       deferred: 0,
-      events: [...signed.rejected.map(() => ['ice.invalid', 1]), ['ice.verified', 1], ['ice.applied', 1]],
+      events: [
+        ...signed.rejected.map(() => ['ice.invalid', 1]),
+        ['ice.verified', 1, { v4: 0, v6: 1 }],
+        ['ice.applied', 1, { v4: 0, v6: 1 }],
+      ],
       calls: [40000, 40000, 40001].map((port) => ({
         sdpMLineIndex: 0,
         candidate: signed.line.slice(2).replace('40000', String(port)),
@@ -187,8 +191,10 @@ async function candidates(page: Page, gathering = false) {
       remoteCandidates: { families: ['IPv4'], multiplePorts: false },
       localCandidates: { families: ['IPv4'], multiplePorts: false },
     }
-    const updates = new CandidateUpdates(link as unknown as import('../src/rtcLink').Link, d, (...args) =>
-      events.push(args),
+    const updates = new CandidateUpdates(
+      link as unknown as import('../src/rtcLink').Link,
+      d,
+      (stage, count) => events.push([stage, count]),
     )
     updates.sent(async (packet) => {
       reports.push(await verifyIce(d, packet))

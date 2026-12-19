@@ -15,19 +15,32 @@ export function guestRelayServers(
   missed?: (reason: RelayMiss) => void,
 ): Promise<RTCIceServer[]> {
   if (!signal.canTurn) return Promise.resolve([])
-  if (!internetEndpoint(signal.url)) {
+  return temporaryRelayServers(signal.url, configured, () => signal.turn(id), missed)
+}
+
+// Both entry and member-to-member TURN must honor the same local trust
+// settings. A host approval never supplies a relay URL or credentials.
+export function temporaryRelayServers(
+  url: string,
+  configured: ReadonlySet<string>,
+  load: () => Promise<RTCIceServer[]>,
+  missed?: (reason: RelayMiss) => void,
+  observe?: Parameters<typeof relayServers>[2],
+): Promise<RTCIceServer[]> {
+  if (!internetEndpoint(url)) {
     missed?.('endpoint')
     return Promise.resolve([])
   }
-  const trusted = signal.url.startsWith('wss://') && configured.has(signal.url)
+  const trusted = url.startsWith('wss://') && configured.has(url)
   let received = false
   return relayServers(
     async () => {
-      const servers = await signal.turn(id)
+      const servers = await load()
       received = servers.length > 0
       return servers
     },
-    trusted ? undefined : new URL(signal.url).hostname,
+    trusted ? undefined : new URL(url).hostname,
+    observe,
   ).then((ice) => {
     if (!ice.length) missed?.(received ? 'filtered' : 'credentials')
     return ice

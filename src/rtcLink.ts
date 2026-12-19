@@ -52,6 +52,7 @@ export class Link {
   mesh = false
   remoteNoDiscovery = false
   fastMesh = false
+  probeFor?: string
   manualDeadline?: number
   localCandidates = candidateSummary('')
   remoteCandidates = candidateSummary('')
@@ -108,6 +109,9 @@ export class Link {
 
   get pc() {
     return this.primary.pc
+  }
+  get probePending() {
+    return !!this.probeFor && this.primary.gatheringAtDescription
   }
   get control() {
     return this.primary.control

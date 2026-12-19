@@ -27,6 +27,7 @@ export const events = [
   'turn.filtered',
   'turn.authorized',
   'turn.allocated',
+  'turn.noCandidate',
   'turn.failed',
   'turn.selected',
   'turn.traffic',
@@ -57,6 +58,8 @@ export const events = [
   'description.rejected',
   'description.local',
   'description.remote',
+  'ice.gathered',
+  'ice.unreachable',
   'ice.sent',
   'ice.verified',
   'ice.invalid',
@@ -187,6 +190,46 @@ function numbers<T extends string>(input: Partial<Record<T, number>>, keys: read
 const bytesLimit = 256 * 1024
 const maxPeers = 64
 
+// One snapshot per direct attempt. Browser identifiers and addresses are
+// useful for joining rows inside getStats(), never for matching two exports.
+const messages = ['requestsSent', 'requestsReceived', 'responsesSent', 'responsesReceived'] as const
+const checkFields = ['ms', 'path', 'family', 'pairs', 'succeeded', 'selected', 'prflx', ...messages] as const
+type Check = Partial<Record<(typeof checkFields)[number], number>>
+function familyOf(address: unknown) {
+  if (typeof address !== 'string') return 0
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) return 4
+  return address.includes(':') && /^[a-f\d:.]+$/i.test(address) ? 6 : 0
+}
+function summarizeChecks(report: RTCStatsReport, path: number, ms: number): Check[] {
+  const groups = new Map<number, Check>()
+  for (const pair of report.values()) {
+    if (pair.type !== 'candidate-pair') continue
+    const local = report.get(pair.localCandidateId)
+    const remote = report.get(pair.remoteCandidateId)
+    const a = familyOf(local?.address ?? local?.ip)
+    const b = familyOf(remote?.address ?? remote?.ip)
+    const family = a && b && a !== b ? 0 : a || b
+    const row: Check = groups.get(family) ?? { path, ms, family, pairs: 0 }
+    const selected = report.get(pair.transportId)?.selectedCandidatePairId
+    const prflx = local?.candidateType === 'prflx' || remote?.candidateType === 'prflx'
+    // Omit totals when any constituent is unknown. A missing field is
+    // different from a browser that reported zero checks on every pair.
+    const add = (key: keyof Check, value?: number) => {
+      const before = row.pairs ? row[key] : 0
+      if (before !== undefined && value !== undefined && Number.isSafeInteger(value) && value >= 0)
+        row[key] = integer(before + value)
+      else delete row[key]
+    }
+    add('succeeded', pair.state ? Number(pair.state === 'succeeded') : undefined)
+    add('selected', selected && pair.id ? Number(selected === pair.id) : undefined)
+    add('prflx', prflx ? 1 : local?.candidateType && remote?.candidateType ? 0 : undefined)
+    for (const key of messages) add(key, pair[key])
+    row.pairs = (row.pairs ?? 0) + 1
+    groups.set(family, row)
+  }
+  return [...groups.values()]
+}
+
 export class ConnectionTrace {
   private start = performance.now()
   private paths = new WeakMap<Path, number>()
@@ -195,6 +238,8 @@ export class ConnectionTrace {
   private pathNumber = 0
   private entries: Entry[] = []
   private samples: Values[] = []
+  private checks = new Map<number, Check[]>()
+  private inspectors = new Map<Path, { start(): void; finish(capture: boolean): void }>()
   private correlations = new Map<number, string>()
   private game = new Map<number, Partial<Record<GameCounter, number>>>()
   private stopped = false
@@ -244,6 +289,8 @@ export class ConnectionTrace {
     if (event === 'room.epoch') this.epoch++
     const row = numbers(values, metrics)
     if (link) {
+      if (event === 'ice.checking' || event === 'description.applied') this.inspectors.get(link)?.start()
+      if (event === 'path.release' || event === 'channel.control') this.inspectors.get(link)?.finish(true)
       row.path = this.number(link)
       if (link.peer) row.peer = this.index(link.peer)
       if (link.round) row.round = link.round
@@ -303,9 +350,54 @@ export class ConnectionTrace {
         })
     }
   }
-  observe(link: Link) {
+  // Snapshot unanswered checks while they are still visible. Chromium can
+  // remove failed candidate pairs before the last getStats() resolves.
+  private inspect(link: Link) {
+    const path = this.number(link)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let issued = 0,
+      published = 0
+    const capture = async () => {
+      const pc = link.pc
+      const sequence = ++issued
+      const ms = this.now()
+      try {
+        const report = await pc.getStats()
+        if (this.stopped || pc !== link.pc || sequence < published) return
+        const rows = summarizeChecks(report, path, ms)
+        if (!rows.length) {
+          if (!report.size || this.checks.has(path)) return
+          rows.push({ path, ms, family: 0, pairs: 0 })
+        } else published = sequence
+        this.checks.set(path, rows)
+        if (this.checks.size > 64) this.checks.delete(this.checks.keys().next().value!)
+      } catch {
+        // Teardown and connection progress never wait for statistics.
+      }
+    }
+    const finish = (final: boolean) => {
+      clearTimeout(timer)
+      this.inspectors.delete(link)
+      if (final && !link.closed && (timer !== undefined || link.channelOpened)) void capture()
+    }
+    const tick = async () => {
+      if (link.closed || link.channelOpened) return finish(false)
+      await capture()
+      if (issued < 6 && this.inspectors.get(link)?.finish === finish) timer = setTimeout(tick, 3000)
+    }
+    // Applying an empty description may never trigger "checking". A warm
+    // socket with no peer, on the other hand, needs no sampling at all.
+    this.inspectors.set(link, {
+      start() {
+        timer ??= setTimeout(tick, 250)
+      },
+      finish,
+    })
+  }
+  observe(link: Link, publicIP?: (raw: string) => string | undefined) {
     const pc = link.pc
     const live = () => !this.stopped && !link.closed && link.pc === pc
+    if (!this.stopped && !link.turn) this.inspect(link)
     pc.addEventListener('iceconnectionstatechange', () => {
       if (!live()) return
       switch (pc.iceConnectionState) {
@@ -329,21 +421,25 @@ export class ConnectionTrace {
       if (dtls === 'connected' || dtls === 'failed')
         this.record(dtls === 'connected' ? 'dtls.connected' : 'dtls.failed', link)
     })
-    if (link.turn)
-      pc.addEventListener('icecandidateerror', (e) => {
-        if (!live()) return
-        const code = (e as RTCPeerConnectionIceErrorEvent).errorCode
-        this.record(
-          code === 486
-            ? 'turn.quota'
-            : code === 403
-              ? 'turn.denied'
-              : code === 701
-                ? 'turn.timeout'
-                : 'turn.unknown',
-          link,
-        )
+    if (publicIP && !link.turn) {
+      const gathered = new Set<number>()
+      pc.addEventListener('icecandidate', ({ candidate }) => {
+        if (!live() || !candidate || candidate.protocol !== 'udp') return
+        const type = candidate.type
+        if (type !== 'host' && type !== 'srflx') return
+        const family = familyOf(candidate.address && publicIP(candidate.address))
+        if (!family || gathered.has(family)) return
+        gathered.add(family)
+        this.record('ice.gathered', link, { [family === 4 ? 'v4' : 'v6']: 1, [type]: 1 })
       })
+    }
+    pc.addEventListener('icecandidateerror', (e) => {
+      if (!live()) return
+      const code = (e as RTCPeerConnectionIceErrorEvent).errorCode
+      if (code === 701) this.record('ice.unreachable', link)
+      else if (link.turn)
+        this.record(code === 486 ? 'turn.quota' : code === 403 ? 'turn.denied' : 'turn.unknown', link)
+    })
     for (const [channel, event] of [
       [link.game, 'channel.game'],
       [link.file, 'channel.file'],
@@ -397,6 +493,7 @@ export class ConnectionTrace {
       .filter((row) => events.includes(row.event))
       .map((row) => ({ event: row.event, ...numbers(row, metrics) }))
     const samples = this.samples.map((row) => numbers(row, metrics))
+    const checks = [...this.checks.values()].flat().map((row) => numbers(row, checkFields))
     const game = [...this.game].map(([peer, value]) => ({ peer, ...numbers(value, counters) }))
     const paths = [...this.correlations]
       .filter(([, trace]) => /^[a-f0-9]{24}$/.test(trace))
@@ -409,6 +506,7 @@ export class ConnectionTrace {
         iceRole: 'unknown',
         dropped: this.dropped + this.entries.length - rows.length,
         paths,
+        checks,
         events: rows,
         samples,
         game,
@@ -423,6 +521,8 @@ export class ConnectionTrace {
   }
   close() {
     this.stopped = true
+    for (const inspector of this.inspectors.values()) inspector.finish(false)
+    this.checks.clear()
     this.paths = new WeakMap()
     this.peers.clear()
     this.entries.length = this.samples.length = 0

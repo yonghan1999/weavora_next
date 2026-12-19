@@ -270,6 +270,61 @@ test('full invitations, reconnecting only the lost host leg and chat after signa
   expect(result).toEqual({ recovered: true, connected: true, uninterrupted: true })
 })
 
+test('anonymous seats isolate live tabs and survive a lost bye without accepting late departures', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const { Room }: typeof import('../src/rtc') = await import('/src/rtc.ts')
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const make = () =>
+      new Room(
+        { name: 'Guest', avatar: '' },
+        { allowLocal: true, stun: [], server: '', lan: '', track },
+        () => {},
+        () => {},
+        () => {},
+      )
+    const host = make()
+    host.create('Test', 4, 'password')
+    const join = async (password = 'password') => {
+      const guest = make()
+      await guest.join(await host.offer(), password)
+      await host.accept(guest.state.answer)
+      for (let i = 0; i < 150 && guest.state.phase === 'waiting'; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      return guest
+    }
+    const first = await join()
+    const second = await join()
+    const before = host.state.members.map((m) => m.ip)
+    const old = host['links'].get(first.state.me)!
+    const oldId = first.state.me
+    const secondId = second.state.me
+    const local = first['links'].get(host.state.me)!
+    Object.defineProperty(local.control, 'bufferedAmount', { value: 600000 })
+    const start = performance.now()
+    await first.leave()
+    const elapsed = performance.now() - start
+    const wrong = await join('wrong')
+    const retained = host.state.members.some((m) => m.id === oldId)
+    const back = await join()
+    host['receive'](old, { type: 'bye' })
+    const after = host.state.members.map((m) => m.ip)
+    const ids = host.state.members.slice(1).map((m) => m.id)
+    const recovered = ids[0] === back.state.me && ids[0] !== oldId && ids[1] === secondId
+    await Promise.all([back.leave(), second.leave()])
+    const cleared = !Object.keys(localStorage).some((k) => k.startsWith('weavora.guest/'))
+    await host.leave()
+    await audio.close()
+    return { before, after, recovered, retained, elapsed, denied: wrong.state.phase, cleared }
+  })
+  expect(result.before).toHaveLength(3)
+  expect(result.after).toEqual(result.before)
+  expect(result.elapsed).toBeLessThan(2000)
+  expect(result).toMatchObject({ recovered: true, retained: true, denied: 'closed', cleared: true })
+})
+
 test('a lone manual guest stays in the room without acquiring host permissions after transport loss', async ({
   page,
 }) => {
