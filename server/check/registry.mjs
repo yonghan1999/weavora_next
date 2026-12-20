@@ -60,6 +60,7 @@ async function checkNodes(online = [], centers = [official, alias]) {
 
 try {
   await start([])
+  assert.equal((await fetch(new URL('/ws', base))).status, 403)
   await request('nodes', 404)
   await apply(other, 404)
   await stop()

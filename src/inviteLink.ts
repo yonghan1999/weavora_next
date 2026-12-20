@@ -33,8 +33,7 @@ export function joinLink(server: string, code: string) {
 
 // Carry the host's chosen node even when the guest would pick another one.
 export function signalInvite(server: string, code: string) {
-  const full = server + '#' + code
-  return needsInviteCode(server) ? inviteCode(partyTag, full) : full
+  return inviteCode(partyTag, server + '#' + code)
 }
 
 // The join dialog and the room engine use the same checks. Never infer
@@ -42,11 +41,11 @@ export function signalInvite(server: string, code: string) {
 export function parseSignalInvite(input: string, allowLocal = false) {
   const text = input.trim()
   if (!text.startsWith(partyTag)) return parseSignalText(text, allowLocal)
-  if (allowLocal) return t('请先在大厅切回在线联机，再打开邀请链接')
   const decoded = readInviteCode(partyTag, text)
   if (decoded) {
-    const target = parseSignalText(decoded, false)
-    if (typeof target !== 'string' && signalInvite(target.url, target.code) === text) return target
+    const target = parseSignalText(decoded, allowLocal)
+    if (typeof target === 'string') return target
+    if (signalInvite(target.url, target.code) === text) return target
   }
   return t('邀请地址无效，请房主重新发送')
 }

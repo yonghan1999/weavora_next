@@ -16,7 +16,21 @@ services:
     restart: unless-stopped
     # Share loopback with Caddy. No public port for the plaintext backend.
     network_mode: service:caddy
-    command: ["-trusted-proxy", "127.0.0.1"]
+    command: ["-trusted-proxy", "127.0.0.1", "-registry", "/state", "-public", "wss://${WEAVORA_DOMAIN:?Set WEAVORA_DOMAIN in .env}/ws"]
+    environment:
+      WEAVORA_ACCOUNT_FILE: /accounts.env
+    volumes:
+      - type: bind
+        source: ${WEAVORA_PRIVATE_DIR:?Set WEAVORA_PRIVATE_DIR}/state
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEAVORA_PRIVATE_DIR:?Set WEAVORA_PRIVATE_DIR}/accounts.env
+        target: /accounts.env
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

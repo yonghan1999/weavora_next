@@ -247,16 +247,16 @@
           return
         }
         find('#title').textContent = permanent
-          ? text('加入好友的常驻房间', 'Join a saved room')
+          ? text('加入好友的小队', 'Join a friend’s squad')
           : text('好友邀请你加入房间', 'Join a friend’s room')
         find('#intro').textContent = permanent
           ? text(
-              '核对主站地址，在织界中登录并申请加入。请只接受可信好友的邀请。',
-              'Check the server address, then sign in to Weavora and request access. Only accept invitations from people you trust.',
+              '请核对下方的主站地址，只接受可信好友的邀请。登录织界后核对队名，点「确认加入」即可直接入队。',
+              'Check the server address below. Only accept invites from people you trust. Sign in to Weavora, check the squad name and select “Confirm and join” to join immediately.',
             )
           : text(
-              '请在织界里核对邀请地址。队友可能看到你的 IP 地址，只接受可信好友的邀请。',
-              'Check the address in Weavora. Teammates may see your IP address. Only accept invitations from people you trust.',
+              '请核对下方的邀请来源。队友可能看到你的 IP 地址，只接受可信好友的邀请。',
+              'Check the invite source below. Teammates may see your IP address. Only accept invitations from people you trust.',
             )
         find('#source').textContent = permanent
           ? text('主站地址', 'Account server')
@@ -296,8 +296,8 @@
         openApp.removeAttribute('href')
         if (link) openApp.href = 'weavora://join?origin=' + encodeURIComponent(location.origin) + '#' + code
         display()
-        // Keep the existing short-lived invitation flow. Persistent membership
-        // requests let players review the account server before launching.
+        // Squad invites let players review the source before opening the app.
+        // Joining still requires an explicit confirmation in Weavora.
         if (link && !permanent && document.visibilityState === 'visible') {
           const target = link
           setTimeout(() => {

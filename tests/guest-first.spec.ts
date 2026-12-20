@@ -1,3 +1,4 @@
+import { signIntoLobby } from './emailFixture'
 import { expect, type Page } from '@playwright/test'
 import { test } from './signald'
 
@@ -52,6 +53,7 @@ test('manual internet invitation supports a guest offer and reopening the confir
     requests.push(route.request().url())
     return route.abort()
   })
+  await host.routeWebSocket('wss://center.example.org/**', () => {})
   await guest.routeWebSocket('wss://center.example.org/**', (ws) => {
     requests.push(ws.url())
   })
@@ -67,6 +69,7 @@ test('manual internet invitation supports a guest offer and reopening the confir
       center: 'wss://center.example.org/ws',
     })
     await page.goto('/')
+    await signIntoLobby(page, name)
     await expect(page.getByText('房间大厅')).toBeVisible()
     await page.evaluate(localNetwork)
   }
@@ -74,6 +77,7 @@ test('manual internet invitation supports a guest offer and reopening the confir
   await host.getByLabel('房间名称').fill('周末联机')
   await button(host, '创建并进入').click()
   await button(host, '邀请队友').click()
+  await button(host, '手动交换').click()
   const invite = await host.getByLabel('邀请', { exact: true }).inputValue()
   await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
   await button(guest, '加入').click()

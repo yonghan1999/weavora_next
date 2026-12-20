@@ -87,6 +87,9 @@ def snapshot(source, target):
                 # A restored snapshot must not resurrect revoked devices or links.
                 copy.execute("DELETE FROM sessions")
                 copy.execute("DELETE FROM room_invites")
+                # Discard outstanding gift codes so a restore cannot spend them twice.
+                if copy.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='room_gifts'").fetchone():
+                    copy.execute("DELETE FROM room_gifts")
                 copy.execute("DELETE FROM room_members WHERE status='pending'")
             check_database(copy)
     private_file(target)

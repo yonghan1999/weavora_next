@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -38,7 +39,7 @@ func withProxy(ctx context.Context, caddy, upstream string, test func(endpoint, 
 	if err != nil {
 		return err
 	}
-	frontend := endpoint{addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	frontend := endpoint{addr: addr, tls: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	config := fmt.Sprintf(`{
 	admin off
 	auto_https off
@@ -58,7 +59,27 @@ https://%s {
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, caddy, "run", "--config", path, "--adapter", "caddyfile")
+	adapted, err := exec.CommandContext(ctx, caddy, "adapt", "--config", path, "--adapter", "caddyfile").Output()
+	if err != nil {
+		return err
+	}
+	var configJSON struct {
+		Apps  map[string]json.RawMessage `json:"apps"`
+		Admin json.RawMessage            `json:"admin"`
+	}
+	if err = json.Unmarshal(adapted, &configJSON); err != nil {
+		return err
+	}
+	configJSON.Apps["pki"] = json.RawMessage(`{"certificate_authorities":{"local":{"install_trust":false}}}`)
+	encoded, err := json.Marshal(configJSON)
+	if err != nil {
+		return err
+	}
+	path = filepath.Join(dir, "proxy.json")
+	if err = os.WriteFile(path, encoded, 0600); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, caddy, "run", "--config", path)
 	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir)
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}

@@ -212,7 +212,7 @@ test('missing WebCodecs reports a single voice-only error and leaves the direct 
     await ctx.close()
     return { errors, state }
   })
-  expect(result).toEqual({ errors: [expect.stringContaining('WebView2')], state: 'live' })
+  expect(result).toEqual({ errors: [expect.stringContaining('聊天和游戏仍可使用')], state: 'live' })
 })
 
 test('the relay playout clock orders short bursts, conceals one loss and fades at real stops', async ({

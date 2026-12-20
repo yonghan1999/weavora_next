@@ -30,7 +30,7 @@ const env = {
 // The ephemeral test authority resolves to loopback in this process only.
 const domain = 'join.weavora.test'
 const official = 'wss://api.weavora.nullptr.work/ws'
-const alias = 'ws://101.42.1.164/ws'
+const alias = 'ws://101.42.1.164:18080/ws'
 const reserved = new Set()
 const center = '127.0.0.1:' + (await port())
 const securePort = await port()
@@ -56,7 +56,9 @@ async function stop(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const done = once(child, 'exit')
     child.kill()
+    const timer = setTimeout(() => child.kill('SIGKILL'), 3000)
     await done
+    clearTimeout(timer)
   }
 }
 async function port() {
@@ -95,7 +97,7 @@ async function waitForProxy(url) {
           req.setTimeout(1200, () => req.destroy(Error('Health check timed out')))
           req.end()
         }),
-      { timeout: 12000, message: 'Expected Caddy and the signal service at ' + url },
+      { timeout: 30000, message: 'Expected Caddy and the signal service at ' + url },
     )
     .toBe(204)
 }
@@ -180,6 +182,10 @@ function simulatedClient({ name, server, dual, signalMode, preferredCenter, loca
   }
   function local(value) {
     const url = new URL(value, location.href)
+    if (url.pathname.startsWith('/v1/')) {
+      const center = url.origin.replace(/^http/, 'ws') + '/ws'
+      if (localCenters[center]) url.host = new URL(localCenters[center]).host
+    }
     if (endpoints.has(url.href)) url.host = endpoints.get(url.href)
     if (
       ['ws:', 'wss:', 'https:', 'http:'].includes(url.protocol) &&
@@ -240,6 +246,7 @@ function simulatedClient({ name, server, dual, signalMode, preferredCenter, loca
       return super.setRemoteDescription({ type, sdp: original })
     }
     async addIceCandidate(ice) {
+      if (ice.candidate.includes('2606:4700:4700::1111')) this.v6 = true
       const line = await window.restore('a=' + ice.candidate)
       return super.addIceCandidate({ ...ice, candidate: line.slice(2) })
     }
@@ -263,6 +270,7 @@ const frames = []
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 let browser, app
 async function client(name, server, dual, invite, signalMode, preferredCenter) {
+  const activation = !!invite
   const p = await browser.newPage({ locale: 'zh-CN' })
   const connections = []
   const transport = localCenters[preferredCenter ?? official]
@@ -311,12 +319,26 @@ async function client(name, server, dual, invite, signalMode, preferredCenter) {
     ws.send('ready')
   })
   await p.goto(app.resolvedUrls.local[0] + '#native=' + 'c'.repeat(64))
-  if (server === undefined) {
-    await button(p, '匿名登录').click()
-    await p.getByPlaceholder('输入你的昵称').fill(name)
-    await button(p, '进入大厅').click()
-    assert.deepEqual(connections, [])
+  const testIP = preferredCenter === alias
+  if (testIP) {
+    await p.getByTitle('设置', { exact: true }).click()
+    await p.locator('.app-version').click({ clickCount: 5 })
+    await button(p, '进入开发模式').click()
+    await p.getByLabel('测试服务器 IP 和端口').fill(new URL(alias).host)
+    await button(p, '切换到测试服务器').click()
+    await button(p, '确认切换').click()
+    const login = fixtures.shift()
+    await p.getByPlaceholder('name@example.com').fill(login.user.email)
+    await p.getByLabel('密码', { exact: true }).fill('isolated-password')
+    await button(p, '登录').click()
+  } else {
+    await p.getByPlaceholder('name@example.com').fill('player' + ++serial + '@example.test')
+    await p.getByLabel('密码', { exact: true }).fill('isolated-password')
+    await button(p, '登录').click()
   }
+  if (!activation) await button(p, '临时组队').click()
+  else await expect(button(p, '确认加入')).toBeEnabled()
+  assert.deepEqual(connections, [])
   return { p, game, connections, directory, numbers: transport + '/numbers', transport }
 }
 
@@ -358,7 +380,7 @@ async function registerNode(node) {
 
 const settings = (p) =>
   p.evaluate(() => {
-    const { server, signalMode, center } = JSON.parse(localStorage.getItem('weavora'))
+    const { server, signalMode, center } = JSON.parse(localStorage.getItem('weavora') || '{}')
     return { server, signalMode, center }
   })
 const password = 'example-join-password'
@@ -389,25 +411,22 @@ async function publicRoom(host, guest, expectedNode, testDenials) {
   await button(h, '邀请队友').click()
   await expect(numberField(h)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
   const number = await numberField(h).inputValue()
-  const link = expectedNode === official
-  const field = h.getByLabel(link ? '邀请链接' : '邀请', { exact: true })
+  const field = h.getByLabel('邀请', { exact: true })
   const shared = await field.inputValue()
-  const full = link ? shared : unpackInvite(shared)
+  const full = unpackInvite(shared)
   const code = new URL(full).hash.slice(1)
   assert.match(code, /^[\w-]{22}$/)
-  assert.deepEqual(host.directory, [[host.transport.replace(/^ws/, 'http') + '/v1/nodes', 200]])
+  assert.deepEqual(host.directory, [])
   assert.deepEqual(host.connections, [signal, host.numbers])
-  await expect(h.getByLabel(link ? '邀请' : '邀请链接', { exact: true })).toHaveCount(0)
-  const prefix = link ? 'https://api.weavora.nullptr.work/' : expectedNode
-  assert.equal(full, prefix + '#' + code)
+  await expect(h.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
+  assert.equal(full, expectedNode + '#' + code)
   async function decide(allow, secret) {
     const before = guest.connections.length
     await applyNumber(g, number, secret)
     await expect(g.getByTestId('number-check')).toHaveText(/^\d{3}\s?\d{3}$/)
     const check = await g.getByTestId('number-check').innerText()
     await expect(h.getByTestId('number-check')).toHaveText(check)
-    await expect(g.locator('.invite-origin b')).toHaveText(new URL(expectedNode).host)
-    if (expectedNode === alias) await expect(g.locator('.invite-origin')).toContainText('未加密')
+    if (expectedNode === alias) await expect(g.locator('.invite-origin')).toHaveCount(0)
     const confirm = button(g, '已核对，连接房间')
     await expect(confirm).toBeDisabled()
     await button(h, allow ? '同意加入' : '拒绝加入').click()
@@ -478,7 +497,7 @@ async function transferNumber() {
   const before = await settings(b)
   await button(a, '邀请队友').click()
   const old = await numberField(a).inputValue()
-  const oldLink = await a.getByLabel('邀请链接', { exact: true }).inputValue()
+  const oldLink = await a.getByLabel('邀请', { exact: true }).inputValue()
   await button(a, '关闭弹窗').click()
   await button(a, '离开房间').click()
   await button(a, '确认离开').click()
@@ -488,7 +507,7 @@ async function transferNumber() {
   await button(b, '邀请队友').click()
   await expect(numberField(b)).toHaveValue(/^[1-9]\d\d \d{3} \d{3}$/)
   const current = await numberField(b).inputValue()
-  const newLink = await b.getByLabel('邀请链接', { exact: true }).inputValue()
+  const newLink = await b.getByLabel('邀请', { exact: true }).inputValue()
   assert.ok(current !== old && newLink !== oldLink)
   assert.deepEqual(next.connections.slice(-2), [next.transport + '/ws', next.numbers])
   await button(b, '关闭弹窗').click()
@@ -513,16 +532,17 @@ async function transferNumber() {
   assert.deepEqual(await settings(b), before)
   await a.close()
   await b.close()
-  return [initial, new URL(oldLink).hash.slice(1), new URL(newLink).hash.slice(1)]
+  return [initial, new URL(unpackInvite(oldLink)).hash.slice(1), new URL(unpackInvite(newLink)).hash.slice(1)]
 }
 
 async function joinDirect(host, signal) {
   await button(host.p, '邀请队友').click()
   const direct = await host.p.getByLabel('邀请', { exact: true }).inputValue()
-  const extra = await client('完整邀请访客', official, false, undefined, 'node')
+  const extra = await client('完整邀请访客', '', false, undefined, 'auto', alias)
   await extra.p.locator('.paste input').fill(direct)
   await button(extra.p, '加入').click()
-  if (signal.startsWith('ws:')) await expect(extra.p.locator('.invite-origin')).toContainText('未加密')
+  if (signal.startsWith('ws:'))
+    await expect(extra.p.getByRole('dialog')).not.toContainText(new URL(alias).host)
   await extra.p.getByPlaceholder('有密码时填写').fill(password)
   await button(extra.p, '确认加入').click()
   await expect(button(extra.p, '离开房间')).toBeVisible({ timeout: 20000 })
@@ -534,6 +554,8 @@ async function joinDirect(host, signal) {
   return new URL(unpackInvite(direct)).hash.slice(1)
 }
 
+let serial = 0,
+  fixtures
 try {
   provisionTLS()
   const backend = await port()
@@ -543,24 +565,38 @@ try {
   const authority = domain + ':' + tls
   const origin = 'https://' + authority
   const registry = await port()
-  const central = start(
-    rust,
-    '-listen',
-    '127.0.0.1:' + registry,
-    '-trusted-proxy',
-    '127.0.0.1',
-    '-registry',
-    'registry',
-    '-public',
-    official,
-    '-alias',
-    alias,
-  )
+  env.WEAVORA_IP_TEST_CENTER = alias
+  const serveCenter = () =>
+    start(
+      rust,
+      '-listen',
+      '127.0.0.1:' + registry,
+      '-trusted-proxy',
+      '127.0.0.1',
+      '-registry',
+      'registry',
+      '-public',
+      official,
+      '-alias',
+      alias,
+    )
+  const central = serveCenter()
+  await expect
+    .poll(() =>
+      fetch('http://127.0.0.1:' + registry + '/healthz')
+        .then((r) => r.status)
+        .catch(() => 0),
+    )
+    .toBe(204)
+  fixtures = JSON.parse(run('python3', resolve('server/check/tls_accounts.py'), resolve(rust)))
   writeFileSync(
     join(home, 'Caddyfile'),
     [
       '{',
       ' admin off',
+      ' skip_install_trust',
+      ' persist_config off',
+      ' servers {\n protocols h1 h2\n }',
       ' auto_https off',
       '}',
       origin + ' {',
@@ -576,9 +612,9 @@ try {
       ' log {',
       '  output file center.log',
       ' }',
-      ' @blocked not path /healthz /ws /numbers /v1/nodes',
+      ' @blocked not path /healthz /ws /numbers /v1/nodes /v1/ip-test/*',
       ' respond @blocked 404',
-      ' reverse_proxy 127.0.0.1:' + registry,
+      ' reverse_proxy 127.0.0.1:' + registry + ' {\n header_up Host ' + new URL(alias).host + '\n }',
       '}',
       'https://' + management + ', https://' + new URL(localCenters[official]).host + ' {',
       ' bind 127.0.0.1',
@@ -590,7 +626,12 @@ try {
       '}',
     ].join('\n') + '\n',
   )
-  const proxy = start(caddy, 'run', '--config', 'Caddyfile', '--adapter', 'caddyfile')
+  // Static certificates only. Disable local CA installation explicitly so
+  // Caddy cannot try to modify the host trust store or wait for sudo.
+  const config = JSON.parse(run(resolve(caddy), 'adapt', '--config', 'Caddyfile', '--adapter', 'caddyfile'))
+  config.apps.pki = { certificate_authorities: { local: { install_trust: false } } }
+  writeFileSync(join(home, 'proxy.json'), JSON.stringify(config))
+  const proxy = start(caddy, 'run', '--config', 'proxy.json')
   await Promise.all([waitForProxy(origin), waitForProxy('https://' + management)])
   app = await preview({ preview: { host: '127.0.0.1', port: 38261, strictPort: true, open: false } })
   browser = await chromium.launch({
@@ -675,14 +716,27 @@ try {
   console.log(
     'PASS verified HTTPS password rejection, mail-unavailable status and authenticated desktop CORS preflight',
   )
-  const a = await client('甲', 'wss://' + authority + '/ws', true, undefined, 'custom')
+  const a = await client('甲', '', true)
   await button(a.p, '创建房间').click()
   await a.p.getByPlaceholder('留空则无需密码').fill(password)
   await button(a.p, '创建并进入').click()
   await button(a.p, '邀请队友').click()
   const shared = await a.p.getByLabel('邀请', { exact: true }).inputValue()
   const decoded = new URL(unpackInvite(shared))
-  assert.equal(decoded.origin, 'wss://' + authority)
+  await a.p.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (value) => {
+          window.copiedShare = value
+        },
+      },
+    })
+  })
+  await button(a.p, '复制邀请').click()
+  const webLink = await a.p.evaluate(() => window.copiedShare)
+  assert.equal(webLink, 'https://' + new URL(official).host + '/' + decoded.hash)
+  assert.equal(decoded.hostname, new URL(official).hostname)
   await button(a.p, '关闭弹窗').click()
   // Test the HTTPS landing page separately. Non-default ports are shared
   // as in-app codes, but existing browser activations still have a URL.
@@ -698,12 +752,13 @@ try {
   await web.locator('#copy').click()
   assert.equal(await web.evaluate(() => navigator.clipboard.readText()), invitation)
   console.log('PASS local CA, HTTPS landing, protocol target and clipboard fallback')
-  const b = await client('乙', '', false, invitation)
+  const b = await client('乙', '', false, webLink)
   const c = await client('丙', '', true)
   await c.p.getByPlaceholder('粘贴完整邀请').fill(shared)
   await button(c.p, '加入').click()
   for (const { p } of [b, c]) {
-    await expect(p.locator('.invite-origin b')).toHaveText(authority)
+    await expect(p.getByRole('dialog')).not.toContainText(new URL(official).host)
+    await expect(p.locator('#join-info')).toHaveValue(shared)
     await p.getByPlaceholder('有密码时填写').fill(password)
     await button(p, '确认加入').click()
     await expect(button(p, '离开房间')).toBeVisible({ timeout: 20000 })
@@ -719,12 +774,12 @@ try {
     await expect.poll(() => p.evaluate(() => window.v6Count())).toBe(p === b.p ? 0 : 1)
   }
   console.log('PASS three clients via WSS, one link, password, opt-in microphone and game access')
-  await stop(host)
+  const d = await client('丁', '', false, webLink)
+  await stop(central)
   for (const { p } of peers) {
     if (await p.getByTitle('打开麦克风').count()) await p.getByTitle('打开麦克风').click()
-    await button(p, '游戏联机').click()
-    await button(p, '授权并开启联机').click()
-    await expect(button(p, '关闭联机')).toBeVisible()
+    await button(p, '开始连接').click()
+    await expect(button(p, '断开连接')).toBeVisible()
     await expect.poll(() => p.evaluate(() => window.audioCounts()), { timeout: 10000 }).toHaveLength(2)
   }
   const before = await Promise.all(peers.map(({ p }) => p.evaluate(() => window.audioCounts())))
@@ -732,7 +787,8 @@ try {
     const field = p.getByPlaceholder('发消息给队友…')
     await field.fill('offline-' + i)
     await field.press('Enter')
-    await expect(p.locator('.roster')).toContainText(/10\.\d+\.\d+\.\d+/)
+    await expect(p.locator('.roster .person').filter({ hasText: '联机中' })).toHaveCount(3)
+    await expect(p.getByTitle('复制游戏地址')).toHaveText(/10\.\d+\.\d+\.\d+/)
   }
   for (const [i, { p, game }] of peers.entries()) {
     for (let n = 0; n < 3; n++) await expect(p.locator('.messages')).toContainText('offline-' + n)
@@ -751,12 +807,11 @@ try {
       })
       .toBeTruthy()
   }
-  const d = await client('丁', '', false, invitation)
   await button(d.p, '确认加入').click()
   await button(d.p, '改用手动邀请').click()
   await expect(d.p.getByPlaceholder('房主发来的邀请')).toHaveValue('')
-  const recovered = serve()
-  await waitForProxy(origin)
+  const recovered = serveCenter()
+  await waitForProxy('https://' + management)
   await button(a.p, '邀请队友').click()
   // Generating the manual offer resizes the dialog while the service
   // reconnects. Use the keyboard so the tab cannot move under the pointer.
@@ -766,10 +821,10 @@ try {
   const link = a.p.getByLabel('邀请', { exact: true })
   await expect(link).toHaveValue(shared, { timeout: 15000 })
   await button(a.p, '撤销全部邀请').click()
-  await expect(link).toHaveValue(/^WVI\.[\w-]+$/)
+  await expect(link).toHaveValue(/^WVI\./)
   await expect(link).not.toHaveValue(shared)
   await button(a.p, '关闭弹窗').click()
-  await d.p.getByPlaceholder('房主发来的邀请').fill(invitation)
+  await d.p.getByPlaceholder('房主发来的邀请').fill(shared)
   await button(d.p, '确认加入').click()
   await expect(d.p.getByRole('status')).toContainText('邀请可能已失效')
   for (const { p } of peers) await expect(p.locator('.roster .person')).toHaveCount(3)
@@ -782,41 +837,114 @@ try {
   const officialCode = await publicRoom(fresh, friend, official, true)
   await fresh.p.close()
   await friend.p.close()
-  console.log('PASS first-run HTTPS directory, WSS signaling, approval, denial, password and revoked number')
+  console.log(
+    'PASS first-run HTTPS email login, WSS signaling, approval, denial, password and revoked number',
+  )
   const transferred = await transferNumber()
   console.log('PASS WSS host transfer, number replacement, stale number rejection and former host reapproval')
+  fixtures = JSON.parse(run('python3', resolve('server/check/tls_accounts.py'), resolve(rust), alias))
   const ipHost = await client('IP 房主', '', false, undefined, 'auto', alias)
   const ipGuest = await client('IP 队友', '', true, undefined, 'auto', alias)
   const ipCode = await publicRoom(ipHost, ipGuest, alias, false)
   const directWS = await joinDirect(ipHost, localCenters[alias] + '/ws')
   await ipHost.p.close()
   await ipGuest.p.close()
-  console.log('PASS explicit IP center, HTTP directory, WS signaling, approval and complete invitation')
+  console.log(
+    'PASS explicit IP center, isolated password login, WS signaling, approval and complete invitation',
+  )
   const node = 'wss://' + authority + '/ws'
   const token = await registerNode(node)
-  // A host on the TLS default and a guest on the WS alias use one registry.
-  const selected = await client('手选房主', node, true, undefined, 'node')
-  const other = await client('跨节点访客', alias, false, undefined, 'node', alias)
-  const nodeCode = await publicRoom(selected, other, node, false)
-  await stop(central)
-  const message = other.p.getByPlaceholder('发消息给队友…')
-  await message.fill('registry-offline')
-  await message.press('Enter')
-  await expect(selected.p.locator('.messages')).toContainText('registry-offline')
-  // New guests can still paste a complete invitation for a running community
-  // node while the center is down, even if their saved microphone was on.
-  const directWSS = await joinDirect(selected, node)
-  console.log('PASS complete WSS invitation with registry offline and microphone kept off')
-  await selected.p.close()
-  await other.p.close()
-  console.log('PASS WSS center, WS guest, approved community node and chat after registry outage')
+  // An approved external registry entry still cannot receive a session.
+  const pinned = await client('固定主站', node, true, undefined, 'node')
+  await pinned.p.locator('.paste input').fill(node + fragment)
+  await button(pinned.p, '加入').click()
+  await expect(button(pinned.p, '确认加入')).toBeDisabled()
+  assert.deepEqual(pinned.connections, [])
+  await button(pinned.p, '关闭弹窗').click()
+  await button(pinned.p, '返回我的房间').click()
+  await button(pinned.p, '创建小队').click()
+  await pinned.p.getByLabel('小队名称').fill('星河小队')
+  await button(pinned.p, '创建并进入').click()
+  // Use the production client and proxy on both sides. Preview must not
+  // join the squad, request a microphone or open a signaling connection.
+  await pinned.p.locator('.sqInvite').click()
+  await button(pinned.p, '生成邀请码').click()
+  const squadLink = await pinned.p.getByLabel('房间邀请码').inputValue()
+  assert.match(squadLink, /^WVR\.[\w-]+$/)
+  const squadToken = new URL(Buffer.from(squadLink.slice(4), 'base64url').toString()).hash.slice(
+    '#room='.length,
+  )
+  assert.ok(/^[a-f0-9]{32}$/.test(squadToken))
+  await pinned.p.keyboard.press('Escape')
+  const entrant = await client('入队成员', undefined, true)
+  await button(entrant.p, '返回我的房间').click()
+  await entrant.p.setViewportSize({ width: 760, height: 520 })
+  let applications = 0
+  entrant.p.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/v1/rooms/join')) applications++
+  })
+  await entrant.p.getByTitle('通过邀请加入').click()
+  await entrant.p.getByLabel('房间号或邀请').fill(squadLink)
+  await expect(entrant.p.locator('.sqPreview b')).toHaveText('星河小队')
+  assert.equal(applications, 0)
+  await button(entrant.p, '确认加入').click()
+  await expect(entrant.p.getByLabel('大厅消息')).toBeVisible()
+  assert.equal(applications, 1)
+  await expect(pinned.p.locator('.sqReview')).toHaveCount(0)
+  await expect(entrant.p.locator('.sqReview')).toHaveCount(0)
+  assert.equal(await entrant.p.evaluate(() => window.microphones), 0)
+  assert.deepEqual(entrant.connections, [])
+  console.log('PASS HTTPS squad preview, explicit acceptance, direct quiet entry without approval')
+  // Exercise a multi-part attachment over the real proxy and the production
+  // bundle before opening a call. No file bytes should reach signaling.
+  const filename = 'isolated-chat-attachment.dat'
+  const contents = Buffer.alloc(66 * 1024 + 17, 137)
+  await pinned.p.locator('.chatComposer input[type=file]:not([accept])').setInputFiles({
+    name: filename,
+    mimeType: 'application/octet-stream',
+    buffer: contents,
+  })
+  await pinned.p.getByLabel('大厅消息').press('Enter')
+  const [file] = await Promise.all([
+    entrant.p.waitForEvent('download'),
+    entrant.p.getByTitle('下载文件').click(),
+  ])
+  assert.equal(file.suggestedFilename(), filename)
+  assert.ok(readFileSync(await file.path()).equals(contents))
+  assert.equal(await pinned.p.evaluate(() => window.microphones), 0)
+  assert.deepEqual(pinned.connections, [])
+  assert.equal(await entrant.p.evaluate(() => window.microphones), 0)
+  assert.deepEqual(entrant.connections, [])
+  await entrant.p.close()
+  console.log('PASS HTTPS hall attachment round trip without voice or signaling')
+  await pinned.p.getByTitle('创建房间',{exact:true}).click()
+  await button(pinned.p, '创建并进入').click()
+  await pinned.p.getByTitle('进入通话界面').click()
+  await button(pinned.p, '管理房间').click()
+  await button(pinned.p, '房间设置').click()
+  const gift = run('python3', '-I', resolve('server/room_gift.py'), 'registry').toString().trim()
+  await button(pinned.p, '极光海').click()
+  await expect(button(pinned.p, '保存修改')).toBeDisabled()
+  await pinned.p.getByLabel('主题兑换码').fill(gift)
+  await button(pinned.p, '为本房间兑换').click()
+  await expect(button(pinned.p, '保存修改')).toBeEnabled()
+  await pinned.p.getByLabel('房间公告').fill('周六一起开黑')
+  await button(pinned.p, '保存修改').click()
+  await expect(pinned.p.locator('.room')).toHaveAttribute('data-room-theme', 'aurora')
+  await expect(pinned.p.locator('.party-announcement')).toContainText('周六一起开黑')
+  console.log('PASS owner gift issuance, redemption and live room appearance')
+  await pinned.p.close()
+  await stop(host)
   await stop(recovered)
   await stop(proxy)
   const logs = ['access.log', 'center.log', 'management.log']
     .map((name) => readFileSync(join(home, name), 'utf8'))
     .join('')
   assert.ok(
-    logs.includes('/ws') && logs.includes('/numbers') && logs.includes('/v1/nodes') && frames.length >= 5,
+    logs.includes('/ws') &&
+      logs.includes('/numbers') &&
+      logs.includes('/account/ticket') &&
+      frames.length >= 5,
   )
   for (const secret of [
     password,
@@ -828,9 +956,13 @@ try {
     officialCode,
     ...transferred,
     ipCode,
-    nodeCode,
+    'isolated-password',
+    gift.replaceAll('-', ''),
+    squadToken,
+    filename,
+    contents.subarray(0, 48).toString('base64'),
     directWS,
-    directWSS,
+
     token,
     'WV1.',
     'a=candidate:',

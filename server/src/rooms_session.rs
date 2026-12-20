@@ -1,6 +1,6 @@
 //! The account connection sets temp_store=MEMORY before creating these tables.
 //! Only the monotonic generation counter survives a restart.
-use super::{Api, digest, id, identifier, internal, members, role};
+use super::{Api, digest, hall, id, identifier, internal, members, role};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -99,6 +99,19 @@ pub(super) fn evict(tx: &Transaction<'_>, room: &str, user: &str) -> Api<()> {
 }
 
 fn advance(tx: &Transaction<'_>, room: &str, now: i64) -> Api<i64> {
+    if hall::activity(tx, room)?.is_some() {
+        // Activities start in hall::open. A new generation here replaces
+        // the departing host with an existing guest. Remove that seat until
+        // the successor publishes a fresh headcount.
+        return tx
+            .query_row(
+                "UPDATE activities SET generation=generation+1,occupancy=max(1,occupancy-1)
+                 WHERE id=?1 RETURNING generation",
+                [room],
+                |r| r.get(0),
+            )
+            .map_err(internal);
+    }
     tx.query_row(
         "UPDATE rooms SET epoch=epoch+1,updated=max(updated+1,?2) WHERE id=?1 RETURNING epoch",
         params![room, now],
@@ -126,6 +139,9 @@ fn claim(tx: &Transaction<'_>, me: &str, session: &str, room: &str, body: &Value
     }
     if let Some(response) = live {
         return Ok(response);
+    }
+    if hall::activity(tx, room)?.is_some() {
+        return Err("lease_expired");
     }
     // A normal claim can always start a fresh game after expiry. Removing
     // the expired row also drops its device bindings via ON DELETE CASCADE.
@@ -198,6 +214,18 @@ pub(crate) fn validate_publish(invite: &str, permitted: impl Fn(&str) -> bool) -
     valid && permitted(url)
 }
 
+// The host reports a display count only. Never use it for access decisions.
+fn report_count(tx: &Transaction<'_>, room: &str, body: &Value) -> Api<()> {
+    if let Some(n) = body["count"].as_i64() {
+        tx.execute(
+            "UPDATE activities SET occupancy=min(seats,max(1,?2)) WHERE id=?1",
+            params![room, n],
+        )
+        .map_err(internal)?;
+    }
+    Ok(())
+}
+
 fn host_action(
     tx: &Transaction<'_>,
     me: &str,
@@ -236,6 +264,7 @@ fn host_action(
         if written == 0 {
             return Err("invalid_request");
         }
+        report_count(tx, room, body)?;
         return Ok(json!({"epoch":epoch,"expiresAt":expires}));
     }
     // A host that never publishes must not reserve the room forever by
@@ -248,6 +277,7 @@ fn host_action(
     };
     let available = flag("available", true)?;
     let connected = flag("connected", false)?;
+    report_count(tx, room, body)?;
     let (rotate, expires): (bool, i64) = tx
         .query_row(
             "UPDATE live_rooms SET invite=CASE WHEN ?3 THEN invite ELSE '' END,
@@ -259,7 +289,7 @@ fn host_action(
         .map_err(internal)?;
     discard_revoked(tx, room, now)?;
     Ok(
-        json!({"epoch":epoch,"expiresAt":expires,"members":members(tx,room)?,
+        json!({"epoch":epoch,"expiresAt":expires,"members":members(tx,hall::activity(tx,room)?.as_deref().unwrap_or(room))?,
         "devices":devices(tx,room,None)?,"rotateInvite":rotate}),
     )
 }
@@ -289,7 +319,7 @@ fn active_host(tx: &Transaction<'_>, room: &str, epoch: i64, now: i64) -> Api<(S
 pub(crate) fn assert_active(tx: &Transaction<'_>, me: &str, body: &Value, now: i64) -> Api<()> {
     let room = identifier(body, "roomId")?;
     if !matches!(
-        role(tx, room, me)?.as_deref(),
+        role(tx, hall::activity(tx, room)?.as_deref().unwrap_or(room), me)?.as_deref(),
         Some("owner" | "admin" | "member")
     ) {
         return Err("forbidden");
@@ -356,7 +386,7 @@ fn admission(
         .ok_or("invalid_proof")?;
     let muted: bool = tx
         .query_row(
-            "SELECT m.muted FROM room_members m JOIN sessions s ON s.user_id=m.user_id
+            "SELECT m.muted FROM activity_members m JOIN sessions s ON s.user_id=m.user_id
         LEFT JOIN session_activity a ON a.id=s.id
         WHERE m.room_id=?1 AND m.user_id=?2 AND m.status IN ('member','admin')
           AND s.id=?3 AND s.expires_at>?4 AND (s.idle_until IS NULL OR coalesce(a.deadline,s.idle_until)>?4)",
@@ -411,7 +441,7 @@ pub(super) fn dispatch(
 fn discard_revoked(tx: &Transaction<'_>, room: &str, now: i64) -> Api<()> {
     tx.execute(
         "DELETE FROM verified_peers WHERE room_id=?1 AND NOT EXISTS (
-            SELECT 1 FROM sessions s JOIN room_members m ON m.user_id=s.user_id
+            SELECT 1 FROM sessions s JOIN activity_members m ON m.user_id=s.user_id
             LEFT JOIN session_activity a ON a.id=s.id
             WHERE s.id=verified_peers.session_id AND s.user_id=verified_peers.user_id
               AND s.expires_at>?2 AND (s.idle_until IS NULL OR coalesce(a.deadline,s.idle_until)>?2)
@@ -429,7 +459,7 @@ fn devices(tx: &Transaction<'_>, room: &str, previous: Option<i64>) -> Api<Vec<V
     let mut q = tx
         .prepare(
             "SELECT v.user_id,v.device_key,m.muted FROM verified_peers v
-         JOIN room_members m ON m.room_id=v.room_id AND m.user_id=v.user_id
+         JOIN activity_members m ON m.room_id=v.room_id AND m.user_id=v.user_id
          WHERE v.room_id=?1 AND (?2 IS NULL OR v.follow_epoch=?2) ORDER BY v.user_id,v.device_key",
         )
         .map_err(internal)?;

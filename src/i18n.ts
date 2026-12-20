@@ -1,3 +1,7 @@
+import player from './locales/player'
+import party from './locales/party'
+import sound from './locales/sound'
+import rooms from './locales/rooms'
 import app from './locales/app'
 import desktop from './locales/desktop'
 import preferences from './locales/preferences'
@@ -16,6 +20,10 @@ export type Preference = Language | 'auto'
 const storageKey = 'weavora.language'
 const english = new Map<string, string>(
   Object.entries({
+    ...player,
+    ...party,
+    ...sound,
+    ...rooms,
     ...app,
     ...desktop,
     ...preferences,

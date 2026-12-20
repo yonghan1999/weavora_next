@@ -63,9 +63,13 @@ export class ProbeBudget {
   failed(id: string) {
     this.misses.set(id, Math.min(retrySeconds.length - 1, (this.misses.get(id) ?? 0) + 1))
   }
+  cooldown(id: string, now: number) {
+    const last = this.last.get(id)
+    return last === undefined ? 0 : Math.max(0, 1500 - Math.max(0, now - last))
+  }
   take(id: string, now: number, active: number) {
     this.recent = this.recent.filter((t) => now - t < 60_000)
-    if (active >= 2 || this.recent.length >= 12 || now - (this.last.get(id) ?? -Infinity) < 1500) return false
+    if (active >= 2 || this.recent.length >= 12 || this.cooldown(id, now)) return false
     this.recent.push(now)
     this.last.set(id, now)
     return true

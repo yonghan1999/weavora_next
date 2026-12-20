@@ -112,6 +112,7 @@ for (const [arch, target] of Object.entries(targets)) {
       'TURN.md',
       'turn_config.py',
       'rooms_backup.py',
+      'room_gift.py',
       'weavora-turn.service',
       'REGISTRY.md',
       'register-node.sh',
@@ -133,6 +134,7 @@ for (const [arch, target] of Object.entries(targets)) {
         'register-node.sh',
         'turn_config.py',
         'rooms_backup.py',
+        'room_gift.py',
         'weavora-turn.service',
       ]),
     )

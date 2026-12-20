@@ -133,6 +133,8 @@ export class Voice {
   private missingDevice = false
   private held = false
   private testing = false
+  private listenBack = false
+  private toneUntil = 0
   private overloadUntil = 0
   private closed = false
   private sink = ''
@@ -296,7 +298,7 @@ export class Voice {
     this.volume(this.master, p.deaf || this.sink !== p.output ? 0 : ratio(p.volume))
     // Manual trim must never alter what the speech detector hears.
     this.volume(this.trim, ratio(p.gain))
-    this.monitor.gain.value = this.testing ? 0.35 : 0
+    this.monitor.gain.value = this.testing && this.listenBack ? 0.35 : 0
   }
 
   private volume(node: GainNode, value: number) {
@@ -473,7 +475,37 @@ export class Voice {
     return this.testing && this.available && performance.now() < this.overloadUntil
   }
 
+  monitorMic(enabled: boolean) {
+    this.listenBack = this.testing && enabled
+    this.controls()
+  }
+  async testSpeaker() {
+    if (this.closed || this.prefs.deaf || this.prefs.volume === 0) return
+    this.resume()
+    await this.selectOutput()
+    const ctx = this.ctx
+    if (this.closed || this.sink !== this.prefs.output || ctx.currentTime < this.toneUntil) return
+    const start = ctx.currentTime
+    this.toneUntil = start + 0.55
+    const tone = ctx.createOscillator(),
+      level = ctx.createGain()
+    tone.connect(level).connect(this.master)
+    tone.frequency.setValueAtTime(440, start)
+    tone.frequency.setValueAtTime(660, start + 0.25)
+    for (const time of [start, start + 0.25]) {
+      level.gain.setValueAtTime(0, time)
+      level.gain.linearRampToValueAtTime(0.075, time + 0.02)
+      level.gain.linearRampToValueAtTime(0, time + 0.23)
+    }
+    tone.onended = () => {
+      tone.disconnect()
+      level.disconnect()
+    }
+    tone.start(start)
+    tone.stop(this.toneUntil)
+  }
   async test(enabled: boolean) {
+    if (!enabled) this.listenBack = false
     if (this.closed) return false
     if (!enabled && !this.testing) return false
     this.overloadUntil = 0

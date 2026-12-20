@@ -18,11 +18,11 @@ export function servers(value: string): string[] {
 
 export function parseServers(value: string) {
   const urls = servers(value)
-  if (urls.length > MAX_STUN) throw Error(t('最多可配置 {max} 个不同的 STUN 节点', { max: MAX_STUN }))
+  if (urls.length > MAX_STUN) throw Error(t('联机辅助设置有误，请重新开启联机辅助。'))
   for (const url of urls) {
     const parts = /^stun:(\[[\da-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(url)
     if (!parts || (parts[2] && (+parts[2] < 1 || +parts[2] > 65535)))
-      throw Error(t('请检查 STUN 地址和端口，例如 stun:stun.miwifi.com:3478'))
+      throw Error(t('联机辅助设置有误，请重新开启联机辅助。'))
   }
   return urls
 }
@@ -34,7 +34,7 @@ export function validateServers(value: string) {
       try {
         new RTCPeerConnection({ iceServers: [{ urls: url }] }).close()
       } catch {
-        throw Error(t('无法使用此 STUN 地址，请检查节点和 WebRTC 权限'))
+        throw Error(t('联机辅助设置有误，请重新开启联机辅助。'))
       }
     }
   }
@@ -56,11 +56,28 @@ export function publicIP(raw: string) {
   }
 }
 
-const measured = new Map<string, number>()
+// These are ordering hints, never a cache of mapped addresses. A VPN can
+// replace the default route without an offline event. Keep hints short lived
+// and let only the latest probe of this interface and server publish a result.
+type Measurement = { started: number; score?: number }
+const measured = new Map<string, Measurement>()
+if (typeof window !== 'undefined') {
+  const reset = () => measured.clear()
+  window.addEventListener('offline', reset)
+  window.addEventListener('online', reset)
+  const network = (navigator as Navigator & { connection?: EventTarget }).connection
+  network?.addEventListener('change', reset)
+}
+
 export function rankedServers(stun: string[]) {
+  const now = performance.now()
+  function score(url: string) {
+    const m = measured.get(url)
+    return m && now - m.started < 30_000 ? (m.score ?? 1e5) : 1e5
+  }
   return servers(stun.join(' '))
     .slice(0, MAX_STUN)
-    .sort((a, b) => (measured.get(a) ?? 1e5) - (measured.get(b) ?? 1e5))
+    .sort((a, b) => score(a) - score(b))
 }
 
 export interface Probe {
@@ -76,15 +93,16 @@ export function connectionSummaryKey(results: Probe[]) {
     return '已找到可用的连接方式，能否加入还取决于队友的网络。'
   if (results.length && results.every(({ status }) => status === 'unavailable'))
     return '这台电脑暂时无法检测连接，请重启织界再试。'
-  return '这次没找到直连方式。请确认能上网，或换个网络再试。'
+  return '这次没能确认连接。请确认能上网，或换个网络再试。'
 }
 export function connectionSummary(results: Probe[]) {
   return t(connectionSummaryKey(results))
 }
 
-function probe(url: string, signal?: AbortSignal): Promise<Probe> {
+function probe(url: string, signal?: AbortSignal, quick = false): Promise<Probe> {
   return new Promise((resolve) => {
     const start = performance.now()
+    const measurement: Measurement = { started: start }
     const mapped = new Set<string>(),
       hosts = new Set<string>()
     let pc: RTCPeerConnection | undefined,
@@ -111,17 +129,20 @@ function probe(url: string, signal?: AbortSignal): Promise<Probe> {
         if (line.startsWith('a=candidate:')) parse(line)
       }
       pc?.close()
-      if (status !== 'aborted') {
+      if (status === 'aborted') {
+        if (measured.get(url) === measurement) measured.delete(url)
+      } else {
         if (mapped.size) status = 'ok'
         else if (ms !== null) status = 'private'
         else if (failed) status = 'unreachable'
-        measured.set(url, status === 'ok' && ms !== null ? ms : Infinity)
+        measurement.score = status === 'ok' && ms !== null ? ms : Infinity
       }
       resolve({ url, ms, addresses: [...mapped], hosts: [...hosts], status })
     }
     const abort = () => finish('aborted')
-    const timer = window.setTimeout(() => finish('timeout'), gatheringMs)
+    const timer = window.setTimeout(() => finish('timeout'), quick ? 1200 : gatheringMs)
     if (signal?.aborted) return abort()
+    measured.set(url, measurement)
     signal?.addEventListener('abort', abort, { once: true })
     try {
       pc = new RTCPeerConnection({ iceServers: [{ urls: url }] })
@@ -133,6 +154,7 @@ function probe(url: string, signal?: AbortSignal): Promise<Probe> {
         if (candidate.protocol === 'tcp') return
         if (candidate.address && candidate.type) observe(candidate.type, candidate.address)
         else if (candidate.candidate) parse(candidate.candidate)
+        if (quick && mapped.size) finish('ok')
       }
       pc.onicegatheringstatechange = () => {
         if (pc?.iceGatheringState === 'complete') finish('no-mapping')
@@ -150,6 +172,20 @@ export function diagnose(stun: string[], signal?: AbortSignal) {
       .slice(0, MAX_STUN)
       .map((url) => probe(url, signal)),
   )
+}
+
+// Run alongside signaling, never in its critical path. A single public UDP
+// mapping is enough to prioritize a server. Local helpers are for the live
+// socket only, and sharing one check across a burst avoids probing per peer.
+export function refreshStun(stun: string[], signal: AbortSignal) {
+  if (signal.aborted || !stun.length) return
+  const now = performance.now()
+  for (const url of servers(stun.join(' ')).slice(0, MAX_STUN)) {
+    if (!url.startsWith('stun:') || !internetEndpoint('ws://' + url.slice(5))) continue
+    const recent = measured.get(url)
+    if (recent && now - recent.started < 1200) continue
+    void probe(url, signal, true)
+  }
 }
 
 // Explicit, optional HTTPS check. Never use a proxy's exit address as an ICE

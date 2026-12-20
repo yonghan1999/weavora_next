@@ -1,6 +1,7 @@
 //! Loopback signaling and optional central account services behind a trusted TLS proxy.
 mod account;
 mod account_mail;
+mod attachments;
 mod hub;
 mod numbers;
 mod registry;
@@ -37,13 +38,35 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 const READ: Duration = Duration::from_secs(45);
 
 struct Server {
-    hub: Mutex<Hub>,
+    rooms: Rooms,
+    test_rooms: Rooms,
     sockets: Arc<Semaphore>,
     registry: Option<Arc<registry::Registry>>,
     accounts: Option<account::Accounts>,
-    numbers: numbers::Numbers,
+
     number_sockets: Arc<Semaphore>,
     trusted_proxy: Option<IpAddr>,
+}
+
+// Separate live room identifiers, number assignments and relay grants for
+// plain IP tests and normal accounts, even when they use one process.
+struct Rooms {
+    hub: Mutex<Hub>,
+    numbers: numbers::Numbers,
+}
+impl Rooms {
+    fn new(turn: bool) -> Self {
+        Self {
+            hub: Mutex::new(Hub::new(turn)),
+            numbers: numbers::Numbers::default(),
+        }
+    }
+}
+async fn current(access: Option<&account::Access>) -> bool {
+    match access {
+        Some(a) => a.live().await,
+        None => true,
+    }
 }
 
 #[derive(Default)]
@@ -82,19 +105,24 @@ impl Quota {
         }
         self.count += 1;
         self.bytes += bytes;
-        self.count <= 100 && self.bytes <= 512 * 1024
+        let limit = if msg.kind == "meshApprove" { 128 } else { 100 };
+        self.count <= limit && self.bytes <= 512 * 1024
     }
 }
 
 async fn exchange(
     ws: &mut WebSocket,
-    server: &Server,
+    server: &Rooms,
+    access: Option<&account::Access>,
     session: &Session,
     ip: IpAddr,
     mut out: mpsc::Receiver<String>,
     mut stop: oneshot::Receiver<()>,
 ) {
     let mut quota = Quota::default();
+    // 11 guests can make 110 directed requests in one full-room burst.
+    // Host approvals are small and cannot displace player signaling.
+    let mut approvals = Quota::default();
     let mut tick = interval(HEARTBEAT);
     tick.tick().await;
     let mut deadline = session.until.min(Instant::now() + READ);
@@ -103,7 +131,7 @@ async fn exchange(
             biased;
             _ = &mut stop => break,
             _ = sleep_until(deadline) => break,
-            _ = tick.tick() => Message::Ping(Default::default()),
+            _ = tick.tick() => { if !current(access).await { break; } Message::Ping(Default::default()) },
             packet = out.recv() => match packet {
                 Some(data) => Message::Text(data.into()),
                 None => break,
@@ -113,20 +141,28 @@ async fn exchange(
                     Some(Ok(Message::Text(raw))) => {
                         let Ok(msg) = serde_json::from_str::<Inbound>(&raw) else { break };
                         let now = Instant::now();
-                        if !quota.accept(&msg, raw.len(), now) {
+                        let budget = if msg.kind == "meshApprove" {
+                            if access.is_none() || !session.is_host() {break;}
+                            &mut approvals
+                        } else { &mut quota };
+                        if !budget.accept(&msg, raw.len(), now) {
                             break;
                         }
                         if msg.kind == "signal" {
                             server.hub.lock().unwrap().forward(session, msg);
                             continue;
                         }
+                        if !current(access).await { break; }
                         if msg.kind == "meshApprove" {
                             server.hub.lock().unwrap().approve_mesh(session, &msg.id, now);
                             continue;
                         }
                         // Sign outside the hub lock. Never forward the credential
                         // across the room, even if a peer supplies a different ID.
-                        let grant = server.hub.lock().unwrap().authorize_turn(session, &msg.id, ip, now);
+                        let grant = access.and_then(|a| {
+                            server.hub.lock().unwrap().authorize_turn(session, &msg.id, ip, &a.player, now)?;
+                            Some(a.player.as_str())
+                        });
                         Message::Text(turn::guest_reply(&msg.id, grant).into())
                     }
                     Some(Ok(Message::Pong(_))) => {
@@ -146,7 +182,13 @@ async fn exchange(
 
 // This one-shot socket can only receive its own challenge and credential.
 // Never pass a credential through the host or accept approval on this socket.
-async fn mesh_turn(ws: &mut WebSocket, server: &Server, ip: IpAddr, room: &str) {
+async fn mesh_turn(
+    ws: &mut WebSocket,
+    server: &Rooms,
+    ip: IpAddr,
+    room: &str,
+    access: Option<&account::Access>,
+) {
     let pending = server
         .hub
         .lock()
@@ -172,19 +214,21 @@ async fn mesh_turn(ws: &mut WebSocket, server: &Server, ip: IpAddr, room: &str) 
     })
     .await
     .is_ok_and(|approval| approval.is_some());
+    let approved = approved && current(access).await;
+    let player = access.filter(|_| approved).map(|a| a.player.as_str());
     let grant = server.hub.lock().unwrap().finish_mesh(
         room,
         &request,
-        approved.then_some(ip),
+        player.map(|id| (ip, id)),
         Instant::now(),
     );
     if approved {
-        let reply = turn::guest_reply(&request.id, grant);
+        let reply = turn::guest_reply(&request.id, grant.and(player));
         let _ = timeout(WRITE, ws.send(Message::Text(reply.into()))).await;
     }
 }
 
-async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
+async fn client(mut ws: WebSocket, server: &Rooms, ip: IpAddr, access: Option<&account::Access>) {
     let (tx, rx) = mpsc::channel(24);
     let (stop, cancel) = oneshot::channel();
     let peer = Peer {
@@ -199,9 +243,12 @@ async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
         let Ok(first) = serde_json::from_str::<Inbound>(&frame) else {
             return;
         };
+        if !current(access).await {
+            return;
+        }
         if first.kind == "meshTurn" {
             if frame.len() <= 256 && first.id.is_empty() && first.data.is_empty() {
-                mesh_turn(&mut ws, &server, ip, &first.room).await;
+                mesh_turn(&mut ws, server, ip, &first.room, access).await;
             }
             return;
         }
@@ -213,7 +260,7 @@ async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
     };
     match attached {
         Ok(session) => {
-            exchange(&mut ws, &server, &session, ip, rx, cancel).await;
+            exchange(&mut ws, server, access, &session, ip, rx, cancel).await;
             server.hub.lock().unwrap().detach(&session, Instant::now());
         }
         Err(message) => {
@@ -293,8 +340,26 @@ async fn request(
         "/numbers" if req.method() == Method::GET && server.registry.is_some() => true,
         _ => return Ok(StatusCode::NOT_FOUND.into_response()),
     };
-    let Some(ip) = client_ip(ip, server.trusted_proxy, req.headers()) else {
+    let peer = ip;
+    let Some(ip) = client_ip(peer, server.trusted_proxy, req.headers()) else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    let test = match &server.accounts {
+        Some(accounts) => match accounts.socket_scope(req.headers(), peer, server.trusted_proxy) {
+            Ok(test) => test,
+            Err(_) => return Ok(StatusCode::FORBIDDEN.into_response()),
+        },
+        None if std::env::var("WEAVORA_PROTOCOL_TEST").as_deref() == Ok("1")
+            && account::local_request(req.headers(), peer, server.trusted_proxy) =>
+        {
+            false
+        }
+        None => return Ok(StatusCode::FORBIDDEN.into_response()),
+    };
+    let rooms = if test {
+        &server.test_rooms
+    } else {
+        &server.rooms
     };
     let (sockets, frame_limit) = if numbers {
         (&server.number_sockets, 4096)
@@ -304,7 +369,8 @@ async fn request(
     let Ok(permit) = Arc::clone(sockets).try_acquire_owned() else {
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     };
-    if !server.hub.lock().unwrap().admit(ip, Instant::now()) {
+    let started = Instant::now();
+    if !rooms.hub.lock().unwrap().admit(ip, started) {
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
     let (mut parts, _) = req.into_parts();
@@ -318,12 +384,29 @@ async fn request(
         .max_write_buffer_size(2 * frame_limit)
         .max_message_size(frame_limit)
         .max_frame_size(frame_limit)
-        .on_upgrade(move |ws| async move {
+        .on_upgrade(move |mut ws| async move {
             let _permit = permit;
-            if numbers {
-                numbers::client(ws, server, ip).await;
+            let rooms = if test {
+                &server.test_rooms
             } else {
-                client(ws, server, ip).await;
+                &server.rooms
+            };
+            let access = if let Some(accounts) = &server.accounts {
+                let Ok(Some(Ok(Message::Text(ticket)))) = timeout(WRITE, ws.recv()).await else {
+                    return;
+                };
+                let Some(access) = accounts.redeem(&ticket, numbers, test).await else {
+                    return;
+                };
+                rooms.hub.lock().unwrap().authenticated(ip, started);
+                Some(access)
+            } else {
+                None
+            };
+            if numbers {
+                numbers::client(ws, &server, rooms, ip, access.as_ref()).await;
+            } else {
+                client(ws, rooms, ip, access.as_ref()).await;
             }
         }))
 }
@@ -372,11 +455,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener.local_addr()?
     );
     let server = Arc::new(Server {
-        hub: Mutex::new(Hub::new(accounts.is_some() && turn::guest_enabled())),
+        rooms: Rooms::new(accounts.is_some() && turn::guest_enabled()),
+        test_rooms: Rooms::new(accounts.is_some() && turn::guest_enabled()),
         sockets: Arc::new(Semaphore::new(512)),
         registry,
         accounts,
-        numbers: numbers::Numbers::default(),
         number_sockets: Arc::new(Semaphore::new(512)),
         trusted_proxy,
     });
@@ -384,7 +467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sweep = interval(Duration::from_secs(5));
     loop {
         tokio::select! {
-            _ = sweep.tick() => server.hub.lock().unwrap().sweep(Instant::now()),
+            _ = sweep.tick() => { for rooms in [&server.rooms, &server.test_rooms] { rooms.hub.lock().unwrap().sweep(Instant::now()); } },
             _ = tokio::signal::ctrl_c() => break,
             accepted = listener.accept() => {
                 let (stream, peer) = match accepted {
@@ -441,7 +524,11 @@ mod tests {
             assert!(quota.accept(&packet, signal.len(), now));
         }
         assert!(!quota.accept(&request, turn.len(), now));
-        assert!(!quota.accept(&approval, 36, now));
+        let mut approvals = Quota::default();
+        for _ in 0..128 {
+            assert!(approvals.accept(&approval, 36, now));
+        }
+        assert!(!approvals.accept(&approval, 36, now));
         assert!(quota.accept(&request, turn.len(), now + Duration::from_secs(10)));
     }
 

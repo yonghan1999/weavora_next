@@ -16,11 +16,14 @@ type RecordData = {
   ciphertext: ArrayBuffer
   key: CryptoKey
 }
-const slot = 'active'
 // Restoration requires both the ciphertext and a fresh, random opt-in receipt.
 // Revoking the receipt is synchronous even when IndexedDB or the network fails.
 // It contains no token, profile or server identity.
-const receipt = 'weavora.remember'
+function storageFor(guestCenter: string) {
+  return guestCenter.startsWith('ws:')
+    ? { slot: 'ip-test', receipt: 'weavora.remember.test' }
+    : { slot: 'active', receipt: 'weavora.remember' }
+}
 const table = 'logins'
 const encoder = new TextEncoder()
 function binding(record: { id: string; center: string }) {
@@ -48,7 +51,7 @@ async function vault<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) =
 
 // A late response from a different window, a previous sign-in or a
 // disconnected device must never overwrite a new session or undo sign-out.
-function replace(previousId?: string, record?: RecordData, signal?: AbortSignal) {
+function replace(slot: string, previousId?: string, record?: RecordData, signal?: AbortSignal) {
   return vault('readwrite', (store) => {
     let changed = false
     const read = store.get(slot)
@@ -62,6 +65,7 @@ function replace(previousId?: string, record?: RecordData, signal?: AbortSignal)
   })
 }
 export async function rememberLogin(data: Credential, previousId?: string, signal?: AbortSignal) {
+  const { slot, receipt } = storageFor(data.guestCenter)
   const id = previousId ?? crypto.randomUUID()
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
@@ -71,20 +75,21 @@ export async function rememberLogin(data: Credential, previousId?: string, signa
     encoder.encode(JSON.stringify(data)),
   )
   signal?.throwIfAborted()
-  if (!(await replace(previousId, { id, center: data.center, iv, ciphertext, key }, signal)))
+  if (!(await replace(slot, previousId, { id, center: data.center, iv, ciphertext, key }, signal)))
     throw Error('Session changed')
   if (!previousId) {
     try {
       signal?.throwIfAborted()
       localStorage.setItem(receipt, id)
     } catch (error) {
-      await replace(id).catch(() => {})
+      await replace(slot, id).catch(() => {})
       throw error
     }
   }
   return id
 }
-export async function forgetLogin(id?: string, signal?: AbortSignal) {
+export async function forgetLogin(guestCenter: string, id?: string, signal?: AbortSignal) {
+  const { slot, receipt } = storageFor(guestCenter)
   signal?.throwIfAborted()
   // If browser storage is locked, still try the independent deletion path.
   try {
@@ -92,9 +97,10 @@ export async function forgetLogin(id?: string, signal?: AbortSignal) {
   } catch {
     // A vault deletion prevents restoration even if the receipt survives.
   }
-  return replace(id, undefined, signal)
+  return replace(slot, id, undefined, signal)
 }
-export async function loadLogin(): Promise<SavedLogin | undefined> {
+export async function loadLogin(guestCenter = ''): Promise<SavedLogin | undefined> {
+  const { slot, receipt } = storageFor(guestCenter)
   const optedIn = localStorage.getItem(receipt)
   if (!optedIn) return
   const data = await vault<RecordData | undefined>('readonly', (store) => {
@@ -124,5 +130,5 @@ export async function loadLogin(): Promise<SavedLogin | undefined> {
   } catch {
     // A corrupt or stale vault must never cause a request to a different site.
   }
-  await forgetLogin(data.id)
+  await forgetLogin(guestCenter, data.id)
 }

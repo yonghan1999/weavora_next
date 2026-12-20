@@ -9,7 +9,7 @@ const D: &str = "dddddddddddddddddddddddddddddddd";
 const URL: &str = "wss://node.weavora.test/ws#1234567890123456789012";
 const TIME: i64 = 1_850_000_000_000;
 
-fn init(db: Connection) -> Connection {
+fn init(mut db: Connection) -> Connection {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL,idle_until INTEGER);
         CREATE TEMP TABLE IF NOT EXISTS session_activity(id TEXT PRIMARY KEY,deadline INTEGER NOT NULL);
@@ -27,6 +27,7 @@ fn init(db: Connection) -> Connection {
         )
         .unwrap();
     }
+    crate::account::player_id::schema(&mut db).unwrap();
     db
 }
 
@@ -60,10 +61,191 @@ fn room(db: &mut Connection, people: &[&str]) -> Value {
     let room = ok(db, A, "create", json!({"name":"新房间"}))["room"]["id"].clone();
     let invite = ok(db, A, "invite", json!({"roomId":room}));
     for me in people {
-        assert_eq!(ok(db, me, "join", invite.clone())["status"], "pending");
-        ok(db, A, "approve", json!({"roomId":room,"userId":me}));
+        assert_eq!(
+            ok(db, me, "join", invite.clone()),
+            json!({"ok":true,"roomId":room,"status":"member"})
+        );
     }
     room
+}
+
+fn legacy_request(db: &Connection, room: &Value, user: &str, stamp: i64) {
+    db.execute(
+        "INSERT INTO room_members(room_id,user_id,status,joined) VALUES(?1,?2,'pending',?3)",
+        params![room.as_str().unwrap(), user, stamp],
+    )
+    .unwrap();
+}
+
+#[test]
+fn preview_requires_a_valid_invitation_and_never_applies() {
+    let mut db = database();
+    let r = ok(
+        &mut db,
+        A,
+        "create",
+        json!({"name":"小队","badge":"1:2","notice":"内部公告"}),
+    )["room"]["id"]
+        .clone();
+    let base = json!({"roomId":r});
+    let first = ok(&mut db, A, "invite", base.clone());
+    let expected = json!({"name":"小队","badge":"1:2"});
+    assert_eq!(ok(&mut db, B, "preview", first.clone()), expected);
+    assert_eq!(ok(&mut db, B, "list", json!({}))["pending"], json!([]));
+    assert_eq!(ok(&mut db, A, "hall", base.clone())["pendingCount"], 0);
+    let fresh = ok(&mut db, A, "invite", base.clone());
+    assert_eq!(call(&mut db, B, "preview", first, 0), Err("not_found"));
+    ok(&mut db, B, "join", fresh.clone());
+    assert_eq!(ok(&mut db, A, "hall", base.clone())["pendingCount"], 0);
+    let target = json!({"roomId":r,"userId":B});
+    assert!(
+        ok(&mut db, B, "hall", base.clone())
+            .get("pendingCount")
+            .is_none()
+    );
+    ok(
+        &mut db,
+        A,
+        "role",
+        json!({"roomId":r,"userId":B,"role":"admin"}),
+    );
+    let delegated = ok(&mut db, B, "invite", base.clone());
+    assert_eq!(ok(&mut db, C, "preview", delegated.clone()), expected);
+    ok(
+        &mut db,
+        A,
+        "role",
+        json!({"roomId":r,"userId":B,"role":"member"}),
+    );
+    assert_eq!(call(&mut db, C, "preview", delegated, 0), Err("not_found"));
+    ok(&mut db, A, "ban", target);
+    assert_eq!(
+        call(&mut db, B, "preview", fresh.clone(), 0),
+        Err("forbidden")
+    );
+    assert_eq!(call(&mut db, C, "preview", fresh, DAY), Err("not_found"));
+}
+
+#[test]
+fn an_invite_loses_authority_when_its_issuer_leaves_or_ownership_changes() {
+    for change in ["leave", "transfer", "revoke", "dissolve"] {
+        let mut db = database();
+        let squad = room(&mut db, &[B]);
+        let base = json!({"roomId":squad});
+        let target = json!({"roomId":squad,"userId":B,"role":"admin"});
+        assert_eq!(
+            call(&mut db, B, "invite", base.clone(), 0),
+            Err("forbidden")
+        );
+        ok(&mut db, A, "role", target.clone());
+        let code = ok(&mut db, B, "invite", base.clone());
+        let owner_code = ok(&mut db, A, "invite", base.clone());
+        ok(&mut db, C, "preview", code.clone());
+        ok(
+            &mut db,
+            if change == "leave" { B } else { A },
+            change,
+            target,
+        );
+        assert_eq!(call(&mut db, C, "join", code, 0), Err("not_found"));
+        assert_eq!(
+            ok(&mut db, C, "list", json!({})),
+            json!({"rooms":[],"pending":[]})
+        );
+        if change == "leave" {
+            // The departing admin's capability is gone, but the owner's is valid.
+            assert_eq!(ok(&mut db, C, "join", owner_code)["status"], "member");
+        } else {
+            assert_eq!(call(&mut db, C, "join", owner_code, 0), Err("not_found"));
+        }
+    }
+}
+
+#[test]
+fn invitation_replays_cannot_change_a_role_a_mute_or_the_roster_version() {
+    let mut db = database();
+    let squad = room(&mut db, &[B, C]);
+    let base = json!({"roomId":squad});
+    ok(
+        &mut db,
+        A,
+        "role",
+        json!({"roomId":squad,"userId":B,"role":"admin"}),
+    );
+    ok(
+        &mut db,
+        A,
+        "mute",
+        json!({"roomId":squad,"userId":C,"muted":true}),
+    );
+    let before = ok(&mut db, A, "get", base.clone());
+    let code = ok(&mut db, B, "invite", base.clone());
+    for member in [A, B, C] {
+        assert_eq!(
+            ok(&mut db, member, "join", code.clone())["status"],
+            "member"
+        );
+    }
+    assert_eq!(ok(&mut db, A, "get", base), before);
+}
+
+#[test]
+fn hall_unread_is_per_squad_reader_and_instance_and_only_advances_to_seen_messages() {
+    let mut db = database();
+    let a = room(&mut db, &[B, C]);
+    let b = room(&mut db, &[B, C]);
+    let post = |room: &Value, nonce: &str| json!({"roomId":room,"nonce":nonce,"text":"测试"});
+    let unread = |db: &mut Connection, me: &str, r: &Value| {
+        ok(db, me, "get", json!({"roomId":r}))["room"]["hallUnread"].clone()
+    };
+    let feed = ok(&mut db, A, "hall", post(&a, A));
+    let seen = json!({"roomId":a,"instance":feed["instance"],"seq":feed["posts"][0]["seq"]});
+    assert_eq!(unread(&mut db, A, &a), false);
+    assert_eq!(unread(&mut db, B, &a), true);
+    assert_eq!(unread(&mut db, B, &b), false);
+    assert_eq!(call(&mut db, D, "read", seen.clone(), 0), Err("forbidden"));
+    let foreign = ok(&mut db, A, "hall", post(&b, B));
+    for (instance, seq) in [
+        (json!(B), seen["seq"].clone()),
+        (seen["instance"].clone(), foreign["posts"][0]["seq"].clone()),
+        (seen["instance"].clone(), json!(99999)),
+    ] {
+        ok(
+            &mut db,
+            B,
+            "read",
+            json!({"roomId":a,"instance":instance,"seq":seq}),
+        );
+        assert_eq!(unread(&mut db, B, &a), true);
+    }
+    let later = ok(&mut db, A, "hall", post(&a, C));
+    ok(&mut db, B, "read", seen.clone());
+    assert_eq!(unread(&mut db, B, &a), true);
+    ok(
+        &mut db,
+        B,
+        "read",
+        json!({"roomId":a,"instance":feed["instance"],"seq":later["posts"][1]["seq"]}),
+    );
+    ok(&mut db, B, "read", seen);
+    assert_eq!(unread(&mut db, B, &a), false);
+    assert_eq!(unread(&mut db, C, &a), true);
+    assert_eq!(unread(&mut db, B, &b), true);
+    let list = call(&mut db, C, "list", json!({}), 3_600_001).unwrap();
+    assert!(
+        list["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["hallUnread"] == false)
+    );
+    ok(&mut db, A, "ban", json!({"roomId":a,"userId":B}));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM hall_reads", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -72,9 +254,12 @@ fn roster_order_survives_clock_rollback_and_same_tick_writes() {
     let r = room(&mut db, &[]);
     let body = json!({"roomId":r,"userId":B,"name":"联机","max":4});
     let invite = ok(&mut db, A, "invite", body.clone());
-    ok(&mut db, B, "join", invite);
-    for (step, action) in ["claim", "approve", "update"].into_iter().enumerate() {
-        call(&mut db, A, action, body.clone(), -400).unwrap();
+    for (step, action) in ["claim", "join", "update"].into_iter().enumerate() {
+        if action == "join" {
+            call(&mut db, B, action, invite.clone(), -400).unwrap();
+        } else {
+            call(&mut db, A, action, body.clone(), -400).unwrap();
+        }
         let latest = ok(&mut db, A, "get", body.clone());
         assert_eq!(latest["room"]["updatedAt"], TIME + step as i64 + 1);
         if step > 0 {
@@ -94,16 +279,21 @@ fn authority_is_derived_from_membership_even_after_transfer() {
     );
     ok(&mut db, A, "role", action.clone());
     let code = ok(&mut db, B, "invite", action.clone());
-    let pending = ok(&mut db, D, "join", code.clone());
-    assert_eq!(ok(&mut db, D, "join", code.clone()), pending);
+    let joined = ok(&mut db, D, "join", code.clone());
+    assert_eq!(joined["status"], "member");
+    assert_eq!(ok(&mut db, D, "join", code.clone()), joined);
     let info = ok(&mut db, B, "get", action.clone());
-    assert_eq!(info["room"]["pendingCount"], 1);
-    assert_eq!(info["pending"][0]["id"], D);
+    assert_eq!(info["room"]["pendingCount"], 0);
+    assert_eq!(info["room"]["memberCount"], 4);
+    assert_eq!(info["pending"], json!([]));
     assert!(info["members"][0].get("email").is_none());
     let member = ok(&mut db, C, "get", action.clone());
     assert_eq!(member["pending"], json!([]));
     assert!(member["room"].get("pendingCount").is_none());
-    assert_eq!(call(&mut db, D, "get", action.clone(), 0), Err("forbidden"));
+    assert_eq!(
+        ok(&mut db, D, "get", action.clone())["room"]["role"],
+        "member"
+    );
     for act in ["update", "role", "transfer", "dissolve"] {
         assert_eq!(
             call(
@@ -132,7 +322,8 @@ fn authority_is_derived_from_membership_even_after_transfer() {
             }
         }
     }
-    ok(&mut db, B, "reject", json!({"roomId":r,"userId":D}));
+    ok(&mut db, B, "remove", json!({"roomId":r,"userId":D}));
+    assert_eq!(call(&mut db, D, "get", action.clone(), 0), Err("forbidden"));
     ok(
         &mut db,
         A,
@@ -162,11 +353,11 @@ fn authority_is_derived_from_membership_even_after_transfer() {
 }
 
 #[test]
-fn approval_respects_capacity_and_invites_expire_or_rotate() {
+fn direct_join_respects_capacity_and_invites_expire_or_rotate() {
     let mut db = database();
     for bad in [
         json!({"name":" "}),
-        json!({"name":"A","max":13}),
+        json!({"name":"A","max":81}),
         json!({"name":"A","max":1}),
         json!({"name":"😀".repeat(25)}),
         json!({"name":"\u{202e}spoof"}),
@@ -184,7 +375,14 @@ fn approval_respects_capacity_and_invites_expire_or_rotate() {
         call(&mut db, C, "join", fresh.clone(), DAY),
         Err("not_found")
     );
-    ok(&mut db, C, "join", fresh.clone());
+    assert_eq!(call(&mut db, C, "join", fresh.clone(), 0), Err("room_full"));
+    assert_eq!(
+        ok(&mut db, C, "list", json!({})),
+        json!({"rooms":[],"pending":[]})
+    );
+    assert_eq!(ok(&mut db, B, "join", fresh.clone())["status"], "member");
+    legacy_request(&db, &r, C, TIME);
+    assert_eq!(call(&mut db, C, "join", fresh.clone(), 0), Err("room_full"));
     let accept = json!({"roomId":r,"userId":C});
     assert_eq!(
         call(&mut db, A, "approve", accept.clone(), 0),
@@ -196,7 +394,8 @@ fn approval_respects_capacity_and_invites_expire_or_rotate() {
         "update",
         json!({"roomId":r,"name":"新名字","max":3}),
     );
-    ok(&mut db, A, "approve", accept.clone());
+    assert_eq!(ok(&mut db, C, "join", fresh.clone())["status"], "member");
+    assert_eq!(ok(&mut db, A, "get", body.clone())["pending"], json!([]));
     ok(&mut db, A, "approve", accept.clone());
     assert_eq!(call(&mut db, A, "update", small, 0), Err("room_full"));
     assert_eq!(ok(&mut db, C, "join", fresh.clone())["status"], "member");
@@ -330,8 +529,7 @@ fn proof_is_single_use_with_current_host_device_epoch_and_member_checks() {
         );
     }
     ok(&mut db, A, "unban", target.clone());
-    assert_eq!(ok(&mut db, C, "join", invite)["status"], "pending");
-    ok(&mut db, A, "approve", target);
+    assert_eq!(ok(&mut db, C, "join", invite)["status"], "member");
     assert_eq!(call(&mut db, B, "verify", verify, 0), Err("invalid_proof"));
     ok(&mut db, A, "remove", json!({"roomId":r,"userId":B}));
     assert_eq!(call(&mut db, B, "renew", host, 0), Err("forbidden"));
@@ -799,12 +997,11 @@ fn only_authenticated_peers_can_resume_an_expired_published_game() {
 }
 
 #[test]
-fn applicants_see_only_their_own_request_and_cannot_undo_an_approval() {
+fn existing_applicants_see_only_their_own_request_and_cannot_undo_an_approval() {
     let mut db = database();
     let id = room(&mut db, &[]);
     let base = json!({"roomId":id});
-    let invite = ok(&mut db, A, "invite", base.clone());
-    ok(&mut db, B, "join", invite.clone());
+    legacy_request(&db, &id, B, TIME);
     let first = ok(&mut db, B, "list", json!({}));
     assert_eq!(
         first,
@@ -832,9 +1029,8 @@ fn applicants_see_only_their_own_request_and_cannot_undo_an_approval() {
     );
     assert_eq!(ok(&mut db, A, "get", base.clone())["pending"], json!([]));
 
-    // Issue the next request in the same millisecond, then replay an old
-    // withdrawal. A delayed action must not remove this new application.
-    ok(&mut db, B, "join", invite);
+    // An earlier pending request survives an unrelated delayed withdrawal.
+    legacy_request(&db, &id, B, TIME + 1);
     let latest = ok(&mut db, B, "list", json!({}));
     let stamp = latest["pending"][0]["requestedAt"].as_i64().unwrap();
     assert!(stamp > TIME);
@@ -860,7 +1056,6 @@ fn withdrawing_at_the_application_limit_frees_a_slot_without_expiring_other_requ
     let mut db = database();
     let one = room(&mut db, &[]);
     let two = room(&mut db, &[]);
-    let first = ok(&mut db, A, "invite", json!({"roomId":one}));
     let second = ok(&mut db, A, "invite", json!({"roomId":two}));
     // A large backlog of unanswered applications, older than their invites.
     db.execute_batch(
@@ -878,7 +1073,7 @@ fn withdrawing_at_the_application_limit_frees_a_slot_without_expiring_other_requ
         [B],
     )
     .unwrap();
-    ok(&mut db, B, "join", first);
+    legacy_request(&db, &one, B, TIME);
     assert_eq!(call(&mut db, B, "join", second.clone(), 0), Err("busy"));
     let pending = ok(&mut db, B, "list", json!({}))["pending"].clone();
     assert_eq!(pending.as_array().unwrap().len(), 256);
@@ -889,8 +1084,366 @@ fn withdrawing_at_the_application_limit_frees_a_slot_without_expiring_other_requ
         "withdraw",
         json!({"roomId":one,"requestedAt":pending[0]["requestedAt"]}),
     );
-    assert_eq!(ok(&mut db, B, "join", second)["status"], "pending");
+    assert_eq!(ok(&mut db, B, "join", second)["status"], "member");
     let later = call(&mut db, B, "list", json!({}), 2 * DAY).unwrap();
-    assert_eq!(later["pending"].as_array().unwrap().len(), 256);
-    assert_eq!(later["pending"][0]["id"], two);
+    assert_eq!(later["pending"].as_array().unwrap().len(), 255);
+    assert_eq!(later["rooms"][0]["id"], two);
+}
+
+#[test]
+fn room_notice_and_theme_require_owner_and_one_valid_gift() {
+    let mut db = database();
+    let r = room(&mut db, &[B]);
+    let other = room(&mut db, &[]);
+    let code = "abcdef0123456789abcdef0123456789";
+    let gift = json!({"roomId":r,"code":code});
+    let mut data =
+        json!({"roomId":r,"name":"彩虹","max":5,"notice":"  周五开黑  ","theme":"aurora"});
+    assert_eq!(
+        call(&mut db, A, "update", data.clone(), 0),
+        Err("forbidden")
+    );
+    assert_eq!(
+        ok(&mut db, B, "get", json!({"roomId":r}))["room"]["notice"],
+        ""
+    );
+    let add = |db: &Connection, expires: i64| {
+        db.execute(
+            "INSERT OR REPLACE INTO room_gifts VALUES(?,?)",
+            params![digest(code), expires],
+        )
+        .unwrap()
+    };
+    add(&db, TIME);
+    assert_eq!(
+        call(&mut db, A, "redeem", gift.clone(), 0),
+        Err("invalid_gift")
+    );
+    add(&db, TIME + DAY);
+    assert_eq!(
+        call(&mut db, B, "redeem", gift.clone(), 0),
+        Err("forbidden")
+    );
+    ok(&mut db, A, "redeem", gift.clone());
+    let next = json!({"roomId":other,"code":code});
+    assert_eq!(
+        call(&mut db, A, "redeem", next.clone(), 0),
+        Err("invalid_gift")
+    );
+    add(&db, TIME + DAY);
+    assert_eq!(call(&mut db, A, "redeem", gift, 0), Err("already_unlocked"));
+    ok(&mut db, A, "redeem", next);
+    assert_eq!(
+        call(&mut db, B, "update", data.clone(), 0),
+        Err("forbidden")
+    );
+    ok(&mut db, A, "update", data.clone());
+    let view = ok(&mut db, B, "list", json!({}))["rooms"][0].clone();
+    assert_eq!(view["notice"], "周五开黑");
+    assert_eq!(view["theme"], "aurora");
+    for invalid in [json!("a".repeat(101)), json!("a\nb"), json!({})] {
+        data["notice"] = invalid;
+        assert_eq!(
+            call(&mut db, A, "update", data.clone(), 0),
+            Err("invalid_request")
+        );
+    }
+    ok(&mut db, A, "dissolve", json!({"roomId":r}));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM room_style WHERE room_id=?",
+            [r.as_str().unwrap()],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn squads_isolate_messages_and_live_rooms() {
+    let mut db = database();
+    let r = room(&mut db, &[B, C]);
+    let update = json!({"roomId":r,"name":"Squad","max":80,"badge":"71:5"});
+    let squad = ok(&mut db, A, "update", update);
+    assert_eq!(squad["room"]["max"], 80);
+    assert_eq!(squad["room"]["badge"], "71:5");
+    let body = json!({"roomId":r,"nonce":A,"text":" hi "});
+    assert_eq!(call(&mut db, D, "hall", body.clone(), 0), Err("forbidden"));
+    ok(&mut db, B, "hall", body.clone());
+    let feed = ok(&mut db, B, "hall", body.clone());
+    assert_eq!(feed["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(feed["posts"][0]["text"], "hi");
+    let read = json!({"roomId":r,"after":feed["first"],"instance":feed["instance"]});
+    let delta = ok(&mut db, C, "hall", read.clone());
+    assert_eq!(delta["reset"], false);
+    assert_eq!(delta["posts"], json!([]));
+    let open = json!({"roomId":r,"kind":"voice","name":"Voice","max":8});
+    let v = ok(&mut db, B, "open", open.clone());
+    let g = ok(
+        &mut db,
+        A,
+        "open",
+        json!({"roomId":r,"kind":"game","name":"Game","max":4}),
+    );
+    let vr = json!({"roomId":v["id"]});
+    assert_eq!(ok(&mut db, C, "get", vr.clone())["room"]["parentId"], r);
+    assert_eq!(call(&mut db, D, "claim", vr.clone(), 0), Err("forbidden"));
+    assert_eq!(ok(&mut db, C, "claim", vr.clone())["hostId"], B);
+    assert_eq!(
+        ok(&mut db, C, "hall", read.clone())["activities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    ok(
+        &mut db,
+        A,
+        "mute",
+        json!({"roomId":r,"userId":B,"muted":true}),
+    );
+    assert_eq!(call(&mut db, B, "hall", body, 0), Err("forbidden"));
+    assert!(call(&mut db, B, "open", open, 0).is_err());
+    ok(&mut db, A, "remove", json!({"roomId":r,"userId":B}));
+    assert_eq!(call(&mut db, B, "get", vr, 0), Err("forbidden"));
+    let left = ok(&mut db, C, "hall", read.clone());
+    assert_eq!(left["activities"].as_array().unwrap().len(), 1);
+    ok(
+        &mut db,
+        A,
+        "release",
+        json!({"roomId":g["id"],"lease":g["claim"]["lease"]}),
+    );
+    let empty = call(&mut db, C, "hall", read, 3600001).unwrap();
+    assert_eq!(empty["activities"], json!([]));
+    assert_eq!(empty["first"], Value::Null);
+}
+
+#[test]
+fn squad_activity_survives_a_handoff_without_advertising_a_joinable_room() {
+    for kind in ["game", "voice"] {
+        for timeout in [false, true] {
+            let mut db = database();
+            let squad = room(&mut db, &[B, C]);
+            let parent = json!({"roomId":squad});
+            let opened = ok(
+                &mut db,
+                A,
+                "open",
+                json!({"roomId":squad,"kind":kind,"name":"练习","max":4}),
+            );
+            let child = &opened["id"];
+            let active = |db: &mut Connection, at| {
+                call(db, C, "list", json!({}), at).unwrap()["rooms"][0]["online"].clone()
+            };
+            assert_eq!(active(&mut db, 0), false);
+            let mut host = json!({"roomId":child,"lease":opened["claim"]["lease"],"invite":URL});
+            ok(&mut db, A, "publish", host.clone());
+            assert_eq!(active(&mut db, 0), true);
+            let guest = authenticated(&mut db, child, A, B, 5);
+            // A second guest may leave just before the handoff. The new
+            // host's publication supersedes the departing host's estimate.
+            let old_count = if kind == "game" { 2 } else { 3 };
+            ok(
+                &mut db,
+                A,
+                "renew",
+                json!({"roomId":child, "lease":host["lease"], "count":old_count, "connected":true}),
+            );
+            assert_eq!(
+                ok(&mut db, C, "hall", parent.clone())["activities"][0]["count"],
+                old_count
+            );
+            host["successorId"] = json!(B);
+            host["deviceKey"] = guest["deviceKey"].clone();
+            ok(&mut db, A, "release", host);
+            assert_eq!(active(&mut db, 0), true);
+            let waiting = ok(&mut db, C, "hall", parent.clone());
+            assert_eq!(waiting["activities"][0]["ready"], false);
+            assert_eq!(waiting["activities"][0]["count"], old_count - 1);
+            assert_eq!(
+                ok(&mut db, C, "get", json!({"roomId":child}))["room"]["online"],
+                false
+            );
+            if timeout {
+                assert_eq!(active(&mut db, 14_999), true);
+                assert_eq!(active(&mut db, 15_000), false);
+                assert_eq!(
+                    call(&mut db, C, "hall", parent, 15_001).unwrap()["activities"],
+                    json!([])
+                );
+                continue;
+            }
+            let next = ok(&mut db, B, "follow", guest);
+            assert_eq!(active(&mut db, 0), true);
+            let token = json!({"roomId":child,"lease":next["lease"],"invite":URL,"count":1});
+            ok(&mut db, B, "publish", token.clone());
+            let resumed = ok(&mut db, C, "hall", parent);
+            assert_eq!(resumed["activities"][0]["ready"], true);
+            assert_eq!(resumed["activities"][0]["count"], 1);
+            ok(
+                &mut db,
+                B,
+                "renew",
+                json!({"roomId":child,"lease":next["lease"],"available":false,"connected":true}),
+            );
+            assert_eq!(active(&mut db, 0), true);
+            ok(&mut db, B, "release", token);
+            assert_eq!(active(&mut db, 0), false);
+        }
+    }
+}
+
+#[test]
+fn cold_hall_reads_are_small_but_live_cursors_do_not_skip_bursts() {
+    let mut db = database();
+    let r = room(&mut db, &[B]);
+    let msg = |n| json!({"roomId":r,"text":"message","nonce":format!("{n:032x}")});
+    let initial = ok(&mut db, A, "hall", msg(0));
+    for n in 1..=11 {
+        ok(&mut db, A, "hall", msg(n));
+    }
+    assert_eq!(call(&mut db, A, "hall", msg(12), 0), Err("busy"));
+    ok(&mut db, A, "hall", msg(11));
+    let cold = ok(&mut db, B, "hall", json!({"roomId":r}));
+    assert_eq!(cold["posts"].as_array().unwrap().len(), 10);
+    let live = ok(
+        &mut db,
+        B,
+        "hall",
+        json!({"roomId":r,"instance":initial["instance"],"after":initial["first"]}),
+    );
+    assert_eq!(live["posts"].as_array().unwrap().len(), 11);
+    assert_eq!(live["posts"][0]["seq"], 2);
+    let update = json!({"roomId":r,"name":"Squad","max":80,"badge":"72:5"});
+    assert_eq!(
+        call(&mut db, A, "update", update, 0),
+        Err("invalid_request")
+    );
+    assert_eq!(
+        call(
+            &mut db,
+            A,
+            "open",
+            json!({"roomId":r,"kind":"voice","name":"Squad","max":80}),
+            0
+        ),
+        Err("invalid_request")
+    );
+}
+
+#[test]
+fn hall_files_require_complete_upload_and_current_membership() {
+    let mut db = database();
+    let r = room(&mut db, &[B, C]);
+    let other = room(&mut db, &[B]);
+    let meta = json!({"roomId":r,"size":3,"name":"map.bin","sha256":"a".repeat(64)});
+    let key = ok(&mut db, B, "prepare", meta.clone())["id"].clone();
+    let mut chunk = json!({"roomId":r,"attachmentId":key,"offset":0,"data":"AAEC"});
+    let post = json!({"roomId":r,"attachmentId":key,"nonce":B,"text":""});
+    assert!(call(&mut db, B, "hall", post.clone(), 0).is_err());
+    assert!(call(&mut db, C, "upload", chunk.clone(), 0).is_err());
+    ok(&mut db, B, "upload", chunk.clone());
+    ok(&mut db, B, "upload", chunk.clone());
+    let mut changed = chunk.clone();
+    changed["data"] = json!("AwIB");
+    assert_eq!(
+        call(&mut db, B, "upload", changed, 0),
+        Err("attachment_gone")
+    );
+    assert!(call(&mut db, C, "upload", chunk.clone(), 0).is_err());
+    assert!(call(&mut db, C, "download", chunk.clone(), 0).is_err());
+    assert!(call(&mut db, A, "hall", post.clone(), 0).is_err());
+    let response = ok(&mut db, B, "hall", post.clone());
+    assert_eq!(response["posts"][0]["attachment"]["id"], key);
+    assert_eq!(response["posts"][0]["attachment"]["sha256"], meta["sha256"]);
+    assert!(call(&mut db, B, "upload", chunk.clone(), 0).is_err());
+    ok(&mut db, B, "discard", chunk.clone());
+    assert_eq!(
+        ok(&mut db, B, "hall", post.clone())["posts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(ok(&mut db, C, "download", chunk.clone())["data"], "AAEC");
+    chunk["roomId"] = other;
+    assert!(call(&mut db, A, "download", chunk.clone(), 0).is_err());
+    chunk["roomId"] = r.clone();
+    ok(&mut db, A, "remove", json!({"roomId":r,"userId":C}));
+    assert_eq!(
+        call(&mut db, C, "download", chunk.clone(), 0),
+        Err("forbidden")
+    );
+    ok(
+        &mut db,
+        A,
+        "mute",
+        json!({"roomId":r,"userId":B,"muted":true}),
+    );
+    assert_eq!(call(&mut db, B, "prepare", meta, 0), Err("forbidden"));
+    assert_eq!(
+        call(&mut db, A, "download", chunk, 3600000),
+        Err("attachment_gone")
+    );
+    call(&mut db, A, "hall", json!({"roomId":r}), 3600000).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM media_parts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn hall_staging_checks_blocks_limits_and_cancellation() {
+    use base64::engine::general_purpose::STANDARD;
+    let mut db = database();
+    let r = room(&mut db, &[B, C]);
+    let mut meta = json!({"roomId":r,"size":22529,"name":"map.bin","sha256":"a".repeat(64)});
+    for (field, value) in [
+        ("size", json!(0)),
+        ("size", json!(5 * 1024 * 1024 + 1)),
+        ("thumb", json!("https://example.invalid/preview")),
+        ("sha256", json!("not-a-hash")),
+    ] {
+        let mut invalid = meta.clone();
+        invalid[field] = value;
+        assert_eq!(
+            call(&mut db, B, "prepare", invalid, 0),
+            Err("invalid_request")
+        );
+    }
+    let key = ok(&mut db, B, "prepare", meta.clone())["id"].clone();
+    let part =
+        json!({"roomId":r,"attachmentId":key,"offset":0,"data":STANDARD.encode([137;22528])});
+    let tail = json!({"roomId":r,"attachmentId":key,"offset":22528,"data":"AQ=="});
+    assert!(call(&mut db, B, "upload", tail.clone(), 0).is_err());
+    ok(&mut db, B, "upload", part.clone());
+    ok(&mut db, C, "discard", part.clone());
+    ok(&mut db, B, "upload", tail);
+    ok(&mut db, B, "discard", part.clone());
+    assert!(call(&mut db, B, "upload", part, 0).is_err());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM media_parts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    meta["size"] = json!(5 * 1024 * 1024);
+    for _ in 0..3 {
+        ok(&mut db, B, "prepare", meta.clone());
+    }
+    assert_eq!(
+        call(&mut db, B, "prepare", meta.clone(), 0),
+        Err("attachment_full")
+    );
+    ok(&mut db, C, "prepare", meta.clone());
+    assert!(call(&mut db, B, "prepare", meta, 300_000).is_ok());
+    let persistent: i64 = db.query_row(
+        "SELECT count(*) FROM main.sqlite_schema WHERE name IN ('media','media_parts','hall_posts')",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(persistent, 0);
 }

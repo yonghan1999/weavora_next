@@ -47,6 +47,37 @@ fn signin(state: &mut State, action: &str, at: i64, remember: Option<bool>) -> V
 }
 
 #[test]
+fn socket_tickets_are_single_use_scoped_short_lived_and_revocable() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    let login = signin(&mut state, "register", NOW, Some(false));
+    let token = login["token"].as_str().unwrap();
+    let body = json!({"service":"room"});
+    assert_eq!(
+        request(&mut state, "ticket", "", body.clone(), NOW),
+        Err(AUTH)
+    );
+    let ticket = |s: &mut State| {
+        digest(
+            request(s, "ticket", token, body.clone(), NOW).unwrap()["ticket"]
+                .as_str()
+                .unwrap(),
+        )
+    };
+    let first = ticket(&mut state);
+    assert!(state.redeem(first, true, NOW).is_none());
+    let (id, player) = state.redeem(first, false, NOW).unwrap();
+    assert_eq!(player, login["user"]["id"]);
+    assert!(state.redeem(first, false, NOW).is_none());
+    let stale = ticket(&mut state);
+    assert!(state.redeem(stale, false, NOW + 20_000).is_none());
+    assert!(state.active(&id, NOW + IDLE).is_none());
+    let pending = ticket(&mut state);
+    request(&mut state, "logout", token, json!({}), NOW + 1).unwrap();
+    assert!(state.redeem(pending, false, NOW + 2).is_none());
+    assert!(state.active(&id, NOW + 2).is_none());
+}
+
+#[test]
 fn registration_and_recovery_require_one_code_for_the_correct_purpose() {
     let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
     let old = json!({"email":MAIL,"purpose":"login"});
@@ -163,7 +194,16 @@ fn legacy_accounts_can_set_a_password_without_changing_identity() {
     let code = issue(&mut state, "reset", "", MAIL, NOW);
     let setup = json!({"email":MAIL,"password":PASSWORD,"code":code});
     let reset = request(&mut state, "reset", "", setup, NOW).unwrap();
-    assert_eq!(reset["user"], json!({"id":uid,"name":"玩家","email":MAIL}));
+    let number = reset["user"]["playerId"].as_str().unwrap();
+    assert!(
+        number
+            .parse::<u32>()
+            .is_ok_and(|n| (10_000_000..100_000_000).contains(&n))
+    );
+    assert_eq!(
+        reset["user"],
+        json!({"id":uid,"playerId":number,"name":"玩家","email":MAIL})
+    );
     let second = request(&mut state, "login", "", body, NOW).unwrap();
     assert_eq!(second["user"], reset["user"]);
 }
@@ -696,45 +736,66 @@ fn a_full_party_can_retry_mail_and_poll_without_sharing_the_anonymous_budget() {
 }
 
 #[test]
-fn ip_test_isolates_login_codes_and_tokens_and_drops_sessions_on_restart() {
+fn ip_test_shares_password_workflow_and_session_lifetimes_but_isolates_credentials() {
     let path = std::env::temp_dir().join(format!("wv-ip-test-{}.sqlite", id().unwrap()));
     let mut regular = State::new(Connection::open_in_memory().unwrap()).unwrap();
     let trial = State::open(&path, true).unwrap();
+    let login = json!({"email": MAIL, "testCredential": "a".repeat(64)});
     let test_user = {
         let mut trial = trial.lock().unwrap();
-        let production_code = issue(&mut regular, "register", "", MAIL, NOW);
-        let submit = json!({"email": MAIL,"code": production_code,"remember": true});
+        let code = issue(&mut regular, "register", "", MAIL, NOW);
+        let production = json!({"email": MAIL, "code": code, "password": PASSWORD});
+        let mut signup =
+            json!({"email": MAIL, "code": code, "testCredential":"a".repeat(64), "remember": true});
         assert_eq!(
-            request(&mut trial, "login", "", submit.clone(), NOW),
+            request(&mut trial, "register", "", signup.clone(), NOW),
             Err(WRONG)
         );
-        let body =
-            json!({"email": MAIL,"code":production_code,"remember":true,"password":PASSWORD});
-        let live = request(&mut regular, "register", "", body.clone(), NOW).unwrap();
-        assert_eq!(request(&mut trial, "register", "", body, NOW), Err(BAD));
+        assert_eq!(
+            request(&mut regular, "register", "", signup.clone(), NOW),
+            Err(BAD)
+        );
+        assert_eq!(
+            request(&mut trial, "register", "", production.clone(), NOW),
+            Err(BAD)
+        );
+        let live = request(&mut regular, "register", "", production, NOW).unwrap();
         assert_eq!(
             request(
                 &mut trial,
                 "code",
                 "",
-                json!({"email":MAIL, "purpose":"reset"}),
+                json!({"email":MAIL,"purpose":"login"}),
                 NOW
             ),
             Err(BAD)
         );
-        let code = issue(&mut trial, "login", "", MAIL, NOW);
-        let submit = json!({"email": MAIL,"code": code,"remember": true});
         assert_eq!(
-            request(&mut regular, "login", "", submit.clone(), NOW),
+            request(
+                &mut trial,
+                "login",
+                "",
+                json!({"email":MAIL,"code":"123456"}),
+                NOW
+            ),
             Err(BAD)
         );
-        let mut insecure = submit.clone();
-        insecure["password"] = json!(PASSWORD);
-        assert_eq!(request(&mut trial, "login", "", insecure, NOW), Err(BAD));
-        let test_user = request(&mut trial, "login", "", submit, NOW).unwrap();
+        for invalid in ["0".repeat(63), "A".repeat(64), "z".repeat(64)] {
+            assert_eq!(
+                request(
+                    &mut trial,
+                    "login",
+                    "",
+                    json!({"email":MAIL,"testCredential":invalid}),
+                    NOW
+                ),
+                Err(BAD)
+            );
+        }
+        signup["code"] = issue(&mut trial, "register", "", MAIL, NOW);
+        let test_user = request(&mut trial, "register", "", signup, NOW).unwrap();
         assert_ne!(live["user"]["id"], test_user["user"]["id"]);
-        assert_eq!(live["expiresAt"], NOW + SESSION);
-        assert_eq!(test_user["expiresAt"], NOW + TEMPORARY);
+        assert_eq!(test_user["expiresAt"], NOW + SESSION);
         let live_token = live["token"].as_str().unwrap();
         let test_token = test_user["token"].as_str().unwrap();
         assert_eq!(
@@ -745,39 +806,73 @@ fn ip_test_isolates_login_codes_and_tokens_and_drops_sessions_on_restart() {
             request(&mut regular, "me", test_token, json!({}), NOW),
             Err(AUTH)
         );
-        assert!(request(&mut trial, "me", test_token, json!({}), NOW).is_ok());
         test_user
     };
     drop(trial);
     let restarted = State::open(&path, true).unwrap();
     {
         let mut trial = restarted.lock().unwrap();
-        let test_token = test_user["token"].as_str().unwrap();
-        assert_eq!(
-            request(&mut trial, "me", test_token, json!({}), NOW),
-            Err(AUTH)
-        );
-        let code = issue(&mut trial, "login", "", MAIL, NOW);
-        let next = request(
-            &mut trial,
-            "login",
-            "",
-            json!({"email":MAIL,"code":code}),
-            NOW,
-        )
-        .unwrap();
+        let token = test_user["token"].as_str().unwrap();
+        assert!(request(&mut trial, "me", token, json!({}), NOW + TEMPORARY).is_ok());
+        let now = NOW + TEMPORARY;
+        let next = request(&mut trial, "login", "", login.clone(), now).unwrap();
         assert_eq!(next["user"], test_user["user"]);
+        assert_eq!(next["expiresAt"], now + TEMPORARY);
         assert_eq!(
             request(
                 &mut trial,
                 "me",
                 next["token"].as_str().unwrap(),
                 json!({}),
-                NOW + IDLE
+                now + IDLE
             ),
             Err(AUTH)
+        );
+        let now = now + IDLE;
+        let reset = issue(&mut trial, "reset", "", MAIL, now);
+        let changed = request(
+            &mut trial,
+            "reset",
+            "",
+            json!({"email":MAIL,"code":reset,"testCredential":"b".repeat(64)}),
+            now,
+        )
+        .unwrap();
+        assert_eq!(changed["user"], test_user["user"]);
+        assert_eq!(request(&mut trial, "me", token, json!({}), now), Err(AUTH));
+        assert_eq!(
+            request(&mut trial, "login", "", login, now),
+            Err("invalid_credentials")
+        );
+        assert!(
+            request(
+                &mut trial,
+                "login",
+                "",
+                json!({"email":MAIL,"testCredential":"b".repeat(64)}),
+                now
+            )
+            .is_ok()
         );
     }
     drop(restarted);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn existing_test_player_can_set_first_password_without_creating_a_new_account() {
+    let mut state = State::new(Connection::open_in_memory().unwrap()).unwrap();
+    state.ip_test = true;
+    let tx = state.conn.transaction().unwrap();
+    let old = create_user(&tx, MAIL, Some("原玩家"), NOW).unwrap();
+    tx.commit().unwrap();
+    let mut body = json!({"email":MAIL,"testCredential":"c".repeat(64)});
+    assert_eq!(
+        request(&mut state, "login", "", body.clone(), NOW),
+        Err("invalid_credentials")
+    );
+    body["code"] = issue(&mut state, "reset", "", MAIL, NOW);
+    let updated = request(&mut state, "reset", "", body, NOW).unwrap();
+    assert_eq!(updated["user"]["id"], old);
+    assert_eq!(updated["user"]["name"], "原玩家");
 }

@@ -1,0 +1,599 @@
+.sqRail,
+.sqNav,
+.sqCenter,
+.sqPeople {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.sqRail {
+  width: 68px;
+  flex: none;
+  gap: 10px;
+  padding: 14px 6px;
+  align-items: center;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.sqRail button,
+.sqBadge {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  padding: 0;
+  flex: none;
+}
+.sqBadge {
+  color: white;
+  object-fit: cover;
+}
+.sqPreview {
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 12px;
+  margin: 10px 0;
+}
+.sqPreview b {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.sqPreview small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sqPreview small span {
+  color: var(--tint);
+  user-select: text;
+}
+.squadJoin .btn.full {
+  position: sticky;
+  bottom: 0;
+  margin-bottom: 0;
+}
+@media (max-height: 610px) {
+  .squadJoin .sqPreview {
+    margin: 5px 0;
+    padding: 8px 10px;
+  }
+  .squadJoin p {
+    margin: 8px 0;
+  }
+}
+.sqRail button {
+  position: relative;
+  background: var(--soft);
+  color: var(--tint);
+}
+.sqRail button:hover,
+.sqRail button[aria-pressed='true'] {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}
+.sqRail i {
+  position: absolute;
+  border-radius: 12px;
+  box-shadow: 0 0 0 2px var(--layer);
+}
+.sqRail .sqRequests {
+  background: #ac380c;
+  color: white;
+  padding: 0 4px;
+  min-width: 17px;
+  line-height: 17px;
+  font-size: 11px;
+  font-weight: 700;
+  font-style: normal;
+  top: -3px;
+  right: -3px;
+}
+.sqRail .sqUnread {
+  width: 11px;
+  height: 11px;
+  background: #66caff;
+  left: -2px;
+  bottom: -1px;
+}
+.squadCardName b {
+  min-width: 0;
+}
+.sqNew {
+  flex: none;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 7px;
+  color: var(--tint);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.sqCenter .sqHeading .sqReview {
+  background: #ac380c;
+  color: white;
+  font-weight: 600;
+}
+.sqLine {
+  border-top: 1px solid var(--line);
+  width: 28px;
+}
+.sqNav,
+.sqPeople {
+  background: var(--layer);
+  width: clamp(180px, 19vw, 248px);
+  border-right: 1px solid var(--line);
+  overflow: auto;
+  flex: none;
+}
+.sqHeading {
+  padding: 0 15px;
+  min-height: 57px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  font-size: 15px;
+}
+.sqHeading b,
+.sqPerson b,
+.sqDock b,
+.sqChannel b,
+.sqMe b,
+.sqPerson small,
+.sqChannel small {
+  display: block;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sqChannels {
+  padding: 14px 10px;
+  overflow: auto;
+  min-height: 56px;
+}
+.sqChannel {
+  margin-block: 2px;
+  border-radius: 9px;
+  padding: 10px;
+  width: 100%;
+  text-align: start;
+}
+.sqPeople [aria-pressed='true'],
+.sqPick [aria-pressed='true'] {
+  color: var(--tint);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  font-weight: 600;
+}
+.sqGroup {
+  margin-top: 21px;
+}
+.sqGroup > .row:first-child {
+  padding-left: 9px;
+}
+.sqGroup small,
+.sqPerson small,
+.sqDock small,
+.sqForm small,
+.sqPeople > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sqPerson small {
+  margin-top: 4px;
+}
+.sqEmpty {
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  padding: 12px 6px;
+  width: 100%;
+  font-size: 13px;
+}
+.sqMe,
+.sqDock {
+  padding: 11px;
+  border-top: 1px solid var(--line);
+}
+.sqMe button,
+.sqPerson button {
+  text-align: start;
+  padding: 4px;
+}
+.sqDock {
+  background: var(--soft);
+  overflow-wrap: anywhere;
+  padding: 9px 10px;
+  flex: none;
+  min-width: 0;
+  container-type: inline-size;
+}
+.sqDock .sqDockTitle {
+  height: 34px;
+  width: 100%;
+  margin: 0;
+  padding: 3px 6px;
+  text-align: start;
+  color: inherit;
+  font-size: 14px;
+}
+.sqDockTitle > svg:first-child {
+  color: #58dbb4;
+}
+main.light .sqDockTitle > svg:first-child {
+  color: #117659;
+}
+.sqDockTitle > svg:last-child {
+  color: var(--muted);
+}
+.sqDock .sqControls {
+  margin: 6px 0 0;
+  gap: 6px;
+}
+.sqDock .sqControls .btn {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  justify-content: center;
+  margin: 0;
+  height: 34px;
+  gap: 5px;
+  padding: 0 5px;
+  font-size: 13px;
+}
+.sqDock .sqControls .btn.grow {
+  background: var(--layer);
+  color: inherit;
+}
+.sqDock .sqControls .btn.grow:hover:enabled {
+  background: var(--base);
+}
+.sqDock .sqControls .btn svg {
+  width: 16px;
+  height: 16px;
+}
+@container (max-width: 155px) {
+  .sqControls .btn span:lang(en) {
+    display: none;
+  }
+}
+.sqDock > small[role='alert'] {
+  max-height: 40px;
+  overflow: auto;
+}
+.sqSwitch {
+  margin-top: 12px;
+  padding: 4px 14px 12px;
+  background: var(--soft);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.sqSwitch b,
+.sqSwitch small {
+  display: block;
+}
+.sqSwitch small {
+  margin: 9px 0 3px;
+  color: var(--muted);
+}
+.sqSwitch p {
+  margin-bottom: 0;
+}
+.sqSwitch ~ .actions {
+  flex-wrap: wrap;
+}
+dialog:has(.sqSwitch) {
+  width: 494px;
+}
+@media (max-height: 610px) {
+  dialog:has(.sqSwitch) {
+    width: min(620px, 94vw);
+    padding: 12px 18px 16px;
+  }
+  dialog:has(.sqSwitch) .dialogbar {
+    margin-bottom: 7px;
+  }
+  dialog:has(.sqSwitch) :is(.field, p, .exitFiles, .actions) {
+    margin-block: 6px;
+  }
+  dialog:has(.sqSwitch) .sqSwitch {
+    padding: 6px 12px;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: 6px 12px;
+  }
+  .sqSwitch small {
+    margin: 0;
+  }
+  .sqSwitch p {
+    grid-column: 1/-1;
+  }
+  .sqSwitch ~ .actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--layer);
+  }
+}
+.sqDock > button {
+  width: 100%;
+  color: var(--tint);
+}
+.sqDock > button.sqTransfers {
+  height: auto;
+  min-height: 30px;
+  padding: 6px;
+  margin: 3px 0 7px;
+  font-size: 12px;
+  border-radius: 7px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 17%, var(--layer));
+}
+.sqTransfers:hover {
+  text-decoration: underline;
+}
+.sqDock > small {
+  display: block;
+  padding: 3px 0;
+}
+.sqDock > .btn {
+  font-size: 12px;
+}
+.club-home nav dialog button {
+  width: auto;
+  margin: 0;
+}
+@media (max-height: 610px) {
+  .sqDock {
+    padding-block: 6px;
+  }
+  .sqNav:has(.sqVoiceDock) .sqHeading {
+    min-height: 40px;
+  }
+  .sqNav:has(.sqVoiceDock) .sqChannels {
+    padding: 6px;
+  }
+  .sqMe {
+    padding-block: 4px;
+  }
+}
+.sqCenter {
+  flex: 1;
+}
+.sqNotice {
+  background: var(--soft);
+  color: var(--tint);
+  padding: 10px 18px;
+  overflow-wrap: anywhere;
+  max-height: 100px;
+  overflow: auto;
+}
+.sqPosts {
+  overflow: auto;
+  min-height: 0;
+  user-select: text;
+  padding: 15px 22px;
+}
+.sqPosts article {
+  display: flex;
+  gap: 12px;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.sqPosts time {
+  font-size: 11px;
+  margin-left: 10px;
+  color: var(--muted);
+}
+.sqPosts p {
+  white-space: pre-wrap;
+  margin: 4px 0 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1.6;
+}
+.sqForm {
+  padding: 12px 18px 16px;
+}
+.sqForm .row {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 6px;
+}
+.sqForm textarea {
+  border: none;
+  background: transparent;
+  min-width: 0;
+}
+.sqForm small {
+  display: block;
+  margin-top: 8px;
+}
+.sqPeople {
+  border: 0;
+  border-left: 1px solid var(--line);
+  padding: 0 11px 12px;
+}
+.sqPeople .sqHeading {
+  padding: 0;
+  justify-content: space-between;
+}
+.sqPeople > small {
+  padding: 16px 6px 8px;
+}
+.sqPeople .sqHeading button,
+.sqMenu button,
+.sqPick fieldset button {
+  padding: 6px 9px;
+  border-radius: 7px;
+}
+.sqPerson {
+  padding: 5px 0;
+  gap: 2px;
+}
+.sqPerson strong {
+  background: var(--accent);
+  font-size: 12px;
+  border-radius: 20px;
+  padding: 2px 6px;
+  color: white;
+}
+.sqCardIdentity b,
+.sqCardIdentity small,
+.sqCardId code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.sqCardId {
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 10px;
+  margin: 14px 0;
+}
+.sqCardId code {
+  user-select: all;
+  font-size: 13px;
+}
+.club-person button.sqRosterProfile {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 3px;
+  border-radius: 8px;
+}
+.sqRosterProfile:hover {
+  background: var(--soft);
+}
+.sqPostAvatar {
+  align-self: flex-start;
+  border-radius: 50%;
+  padding: 0;
+}
+.sqPostName {
+  text-align: start;
+  padding: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.sqPostName:hover {
+  color: var(--tint);
+  text-decoration: underline;
+}
+.sqPostTag {
+  margin-inline-start: 8px;
+}
+.sqPerson small.green {
+  color: #52cfac;
+}
+.sqPerson button:hover,
+.sqMenu,
+.sqChannel:hover,
+.sqEmpty:hover,
+.sqPick fieldset button:hover {
+  background: var(--soft);
+  border-radius: 9px;
+}
+.sqPick {
+  margin-bottom: 12px;
+}
+.sqPick fieldset {
+  border: 0;
+  padding: 10px 0;
+  min-width: 0;
+}
+.sqPick .row {
+  flex-wrap: wrap;
+}
+.sqPick fieldset .row {
+  justify-content: center;
+  gap: 4px;
+}
+.sqPick fieldset [aria-pressed='true'] {
+  outline: 2px solid var(--tint);
+  outline-offset: 1px;
+}
+.sqIcons {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin: 12px 0;
+}
+@media (max-width: 1010px) {
+  .sqPeople {
+    display: none;
+  }
+  .sqRail {
+    width: 58px;
+  }
+  .sqHeading {
+    padding: 0 9px;
+  }
+  .sqCenter .btn {
+    padding: 6px 9px;
+  }
+  .sqMe {
+    padding: 6px;
+  }
+  .sqPosts {
+    padding: 10px 14px;
+  }
+}
+@media (max-width: 870px) {
+  .sqCenter .sqHeading:has(.sqReview) {
+    gap: 6px;
+  }
+  .sqCenter .sqHeading:has(.sqReview) .btn svg {
+    display: none;
+  }
+}
+@media (max-width: 740px) {
+  .sqNav {
+    width: 158px;
+  }
+  .sqCenter .sqHeading > .btn svg,
+  .sqCenter .sqHeading > svg {
+    display: none;
+  }
+  .sqForm {
+    padding: 8px;
+  }
+  .sqCenter .sqHeading {
+    gap: 4px;
+    font-size: 13px;
+  }
+  .sqCenter .sqHeading .btn {
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+}
+
+.sqInvite {
+  width: 100%;
+  padding: 10px;
+  color: var(--tint);
+  margin-bottom: 6px;
+}
+.sqInvite:hover {
+  background: var(--soft);
+  border-radius: 9px;
+}
+.sqRail > button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.sqCenter > [role='alert'] {
+  padding: 8px 16px;
+  color: var(--tint);
+}
+.sqNav .sqHeading:hover,
+.sqMe button:hover {
+  background: var(--soft);
+}
+.sqDock > button.btn.danger {
+  color: inherit;
+}
+.sqPeople .sqPerson button:focus-visible,
+.sqRail button:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}

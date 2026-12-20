@@ -1,3 +1,5 @@
+import { connectVoice } from './squadFixture'
+import { signIntoLobby } from './emailFixture'
 import { expect } from '@playwright/test'
 import { test } from './clubServer'
 
@@ -40,13 +42,9 @@ test('signed-in players can clear all their local rooms only after confirming fr
   await page.getByTitle('设置', { exact: true }).click()
   await expect(page.getByPlaceholder('输入你的昵称')).toHaveAttribute('maxlength', '20')
   await page.locator('.prefs nav').getByRole('button', { name: '网络设置', exact: true }).click()
-  await expect(button('同一网络')).toBeDisabled()
-  await expect(page.getByText('更换主站或只玩局域网，请先退出账号。')).toBeVisible()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(page.getByLabel('中心服务器', { exact: true })).toBeDisabled()
-  await expect(button('恢复默认中心')).toHaveCount(0)
-  await expect(page.locator('.network-options select')).toBeEnabled()
-  await expect(page.locator('.network-options textarea')).toBeEnabled()
+  await expect(page.getByRole('switch', { name: '联机辅助' })).toBeEnabled()
+  await expect(page.getByLabel('中心服务器', { exact: true })).toHaveCount(0)
+  await expect(page.locator('.network-options textarea')).toHaveCount(0)
   await button('通用设置').click()
   const persist = page.getByRole('switch', { name: '在本机保存房间文字消息' })
   await persist.check()
@@ -67,9 +65,10 @@ test('signed-in players can clear all their local rooms only after confirming fr
   expect(await history()).toEqual([0, 0, 1, 1])
   await button('完成').click()
 
-  await button('创建房间').click()
-  await page.getByLabel('房间名称').fill('聊天设置测试')
+  await button('创建小队').click()
+  await page.getByLabel('小队名称').fill('聊天设置测试')
   await button('创建并进入').click()
+  await connectVoice(page, '聊天设置测试')
   await expect(page.locator('.roomname h2')).toHaveText('聊天设置测试')
   await page.getByTitle('设置', { exact: true }).click()
   await button('通用设置').click()
@@ -88,6 +87,7 @@ test('English microphone controls fit both desktop sizes', async ({ page }) => {
   ]) {
     await page.setViewportSize({ width, height })
     await page.goto('/')
+    await signIntoLobby(page, 'Gamer')
     await page.getByRole('button', { name: 'Voice settings', exact: true }).click()
     const prefs = page.locator('.prefs')
     const choice = (name: string) => prefs.getByRole('combobox', { name, exact: true })
@@ -104,8 +104,8 @@ test('English microphone controls fit both desktop sizes', async ({ page }) => {
     await expect(prefs.getByRole('switch', { name: 'Adjust mic volume automatically' })).toBeDisabled()
     await prefs.getByRole('button', { name: 'General' }).click()
     await expect(prefs.getByText(/Play a sound for mentions/)).toBeVisible()
-    await expect(prefs.getByText(/Clear all room chats/)).toHaveCount(0)
-    await expect(prefs.getByRole('switch', { name: 'Save room chats on this device' })).toBeDisabled()
+    await expect(prefs.getByText(/Clear all room chats/)).toBeVisible()
+    await expect(prefs.getByRole('switch', { name: 'Save room chats on this device' })).toBeEnabled()
     expect(
       await prefs.evaluate((root) =>
         [root, ...root.querySelectorAll('nav, section, button, .row, .toggle')].every(
@@ -137,6 +137,7 @@ test('dismissing preferences discards profile and network edits, while voice and
     }
   })
   await page.goto('/')
+  await signIntoLobby(page, '阿泽')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const prefs = page.locator('.prefs')
   const persisted = () => page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))
@@ -145,8 +146,7 @@ test('dismissing preferences discards profile and network edits, while voice and
   await button('设置').click()
   await profile.fill('我没保存')
   await page.locator('.prefs nav').getByRole('button', { name: '网络设置', exact: true }).click()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await page.getByLabel('STUN 节点 · 每行一个').fill('stun:second.example.org:3478')
+  await page.getByRole('switch', { name: '联机辅助' }).uncheck()
   await button('语音与音频').click()
   await expect(button('麦克风测试')).toBeInViewport({ ratio: 1 })
   await expect(prefs.getByText(/测试期间队友听不到你/)).toBeInViewport({ ratio: 1 })
@@ -155,11 +155,11 @@ test('dismissing preferences discards profile and network edits, while voice and
   await expect(prefs.getByRole('combobox', { name: '扬声器', exact: true })).toHaveValue('speakers')
   await page.getByLabel('语音音质').selectOption('smooth')
   await button('通用设置').click()
-  await expect(prefs.getByRole('switch', { name: '在本机保存房间文字消息' })).toBeDisabled()
-  await expect(page.getByText(/临时房间不会保存消息/)).toBeVisible()
+  await expect(prefs.getByRole('switch', { name: '在本机保存房间文字消息' })).toBeEnabled()
+  await expect(page.getByText(/此开关仅本次登录有效/)).toBeVisible()
   await expect(page.getByText(/语音和通用设置立即生效/)).toBeVisible()
   await page.getByLabel('外观').selectOption('blue')
-  const saved = { ...original, voiceQuality: 'smooth', theme: 'blue' }
+  const saved = { ...original, name: '', voiceQuality: 'smooth', theme: 'blue' }
   expect(await persisted()).toMatchObject(saved)
   await page.keyboard.press('Escape')
   await expect(prefs).toBeHidden()
@@ -172,7 +172,8 @@ test('dismissing preferences discards profile and network edits, while voice and
   await button('设置').click()
   await profile.fill('保存这次')
   await button('完成').click()
-  expect(await persisted()).toMatchObject({ ...saved, name: '保存这次' })
+  await expect(page.getByText('保存这次')).toBeVisible()
+  expect(await persisted()).toMatchObject(saved)
   expect(await page.evaluate(() => sessionStorage.getItem('opened-mic'))).toBeNull()
 })
 

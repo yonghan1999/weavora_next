@@ -1,3 +1,4 @@
+import { selectedTestSite } from './accountSite'
 import { t } from './i18n'
 import { useEffect, useState } from 'react'
 import { LoaderCircle, ShieldCheck } from 'lucide-react'
@@ -21,7 +22,7 @@ export function NumberCard({ number, error, notice }: { number?: string; error?:
     return (
       <p className="row invite-loading" aria-live="polite">
         <LoaderCircle className="spin" />
-        {error ? t('{error}。正在重试，也可以先用下方邀请。', { error }) : t('正在获取房间号…')}
+        {error ? t('{error}。正在重试，也可以先用下方邀请。', { error: t(error) }) : t('正在获取房间号…')}
       </p>
     )
   return (
@@ -90,12 +91,14 @@ export function NumberApproval({
 // have explicitly confirmed. The invitation stays out of URLs and storage.
 export function NumberJoin({
   center,
+  signalTicket,
   number,
   close,
   retry,
   join,
 }: {
   center: string
+  signalTicket?: (url: string) => Promise<string>
   number: string
   close: () => void
   retry: () => void
@@ -117,6 +120,7 @@ export function NumberJoin({
         setNode(url)
       },
       signal,
+      signalTicket,
     ).then(
       ({ url, code }) => {
         if (signal.aborted) return
@@ -144,11 +148,9 @@ export function NumberJoin({
       ) : (
         <>
           {check && <Check check={check} />}
-          {node && (
+          {node && (!signalTicket || (node.startsWith('ws:') && !selectedTestSite(node))) && (
             <div className="invite-origin">
-              {t('本次邀请服务')}
-              <b dir="ltr">{new URL(node).host}</b>
-              {node.startsWith('ws:') && (
+              {node.startsWith('ws:') && !selectedTestSite(node) && (
                 <small className="diagnostic-error">{t('邀请服务未加密，连接信息可能被截获或篡改。')}</small>
               )}
               <small>{t('只在这次使用。进房时麦克风和游戏联机都会关闭。')}</small>

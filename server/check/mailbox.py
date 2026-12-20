@@ -94,7 +94,7 @@ def receive(context, peer, mode, purpose):
         assert str(mail["From"]) == "mail@example.test"
         assert "Weavora" in mail["Subject"] and purpose in mail["Subject"]
         text = mail.get_content()
-        test_login = purpose == "sign in or register"
+        test_login = mode == "tls" and purpose == "reset your password"
         assert ("IP TEST" in mail["Subject"]) == test_login
         assert ("IP TEST" in text) == test_login
         assert mail.get_content_charset() == "utf-8", (mail.get_content_charset(), mail.get_content_type(), mail.get("Content-Transfer-Encoding"))
@@ -117,7 +117,7 @@ def main(root):
         listener.settimeout(20)
         print(listener.getsockname()[1], flush=True)
         print(root / "ca.pem", flush=True)
-        for mode, purpose in (("tls", "sign in or register"), ("starttls", "change your email"),
+        for mode, purpose in (("tls", "reset your password"), ("starttls", "change your email"),
                               ("tls", "verify your new email"), ("starttls", "delete your account"),
                               ("tls", "create your account"), ("starttls", "reset your password"),
                               ("plaintext", ""), ("untrusted", "")):

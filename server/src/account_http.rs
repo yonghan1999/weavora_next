@@ -61,6 +61,10 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Api<Option<&'a str>> {
     Ok(value)
 }
 
+pub(crate) fn local_request(headers: &HeaderMap, peer: IpAddr, proxy: Option<IpAddr>) -> bool {
+    source(headers, peer, proxy, true).is_ok()
+}
+
 fn source(headers: &HeaderMap, peer: IpAddr, proxy: Option<IpAddr>, local: bool) -> Api<IpAddr> {
     if local {
         if peer.is_loopback()
@@ -104,7 +108,7 @@ fn response(result: Api<Value>) -> Response {
                 "unauthorized" => StatusCode::UNAUTHORIZED,
                 "forbidden" | "tls_required" | "ip_test_disabled" => StatusCode::FORBIDDEN,
                 "not_found" => StatusCode::NOT_FOUND,
-                "busy" => StatusCode::TOO_MANY_REQUESTS,
+                "busy" | "media_wait" => StatusCode::TOO_MANY_REQUESTS,
                 "mail_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
                 "internal" => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
@@ -125,6 +129,19 @@ fn response(result: Api<Value>) -> Response {
 }
 
 impl Accounts {
+    pub(crate) fn socket_scope(
+        &self,
+        headers: &HeaderMap,
+        peer: IpAddr,
+        proxy: Option<IpAddr>,
+    ) -> Api<bool> {
+        if source(headers, peer, proxy, matches!(self.mail, Mail::Local(_))).is_ok() {
+            return Ok(false);
+        }
+        let test = self.ip_test.as_ref().ok_or("tls_required")?;
+        ip_test_source(headers, peer, proxy, &test.center)?;
+        Ok(true)
+    }
     pub async fn request(
         &self,
         peer: IpAddr,
@@ -221,7 +238,7 @@ impl Accounts {
                         || url == "ws://127.0.0.1/ws"
                         || url.starts_with("ws://127.0.0.1:")
                 }
-                None => url.starts_with("wss://") && self.registry.lease(url).is_some(),
+                None => url.starts_with("wss://") && self.registry.is_official(url),
             })
         };
         if path == "/v1/rooms/publish" && !body["invite"].as_str().is_some_and(allowed) {
@@ -246,7 +263,7 @@ impl Accounts {
         };
         // Admit a party logging in together. Do not tie up the general
         // request slots while waiting for memory-hard password work.
-        let hash_slot = if test.is_none() && password::route(&path) {
+        let hash_slot = if password::route(&path) {
             let _waiting = self.pending_hashes.try_acquire().map_err(|_| "busy")?;
             Some(
                 timeout(Duration::from_secs(3), self.hashes.clone().acquire_owned())
@@ -263,6 +280,7 @@ impl Accounts {
             .try_acquire_owned()
             .map_err(|_| "busy")?;
         let db = Arc::clone(state);
+        let is_status = path == "/v1/account/status";
         let reply = spawn_blocking(move || {
             let _slot = slot;
             let _hash_slot = hash_slot;
@@ -282,7 +300,12 @@ impl Accounts {
         .await
         .map_err(|_| INTERNAL)??;
         match reply {
-            Reply::Json(value) => {
+            Reply::Json(mut value) => {
+                if is_status {
+                    // Configuration presence only. Never connect to SMTP or
+                    // disclose its host, sender, credentials or provider errors.
+                    value["mailConfigured"] = json!(matches!(self.mail, Mail::Smtp(_)));
+                }
                 if check_invite
                     && value["invite"]
                         .as_str()

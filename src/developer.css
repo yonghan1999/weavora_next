@@ -1,0 +1,95 @@
+.login-settings .field {
+  margin: 8px 0 16px;
+}
+.app-version {
+  appearance: none;
+  border: 0;
+  padding: 6px 0;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  user-select: none;
+  touch-action: manipulation;
+}
+.app-version:hover {
+  background: transparent;
+  color: var(--muted);
+}
+.dev-unlock {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--layer);
+}
+.dev-unlock h4 {
+  margin: 0;
+}
+.dev-unlock p {
+  font-size: 14px;
+  margin: 6px 0 14px;
+}
+.dev-unlock .row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.sqDev .field {
+  margin: 10px 0;
+}
+.dev-host {
+  user-select: text;
+}
+.sqDev {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.sqDev .row {
+  flex-wrap: wrap;
+}
+.sqDev h4 {
+  margin: 6px 0;
+}
+.sqDev b {
+  overflow-wrap: anywhere;
+}
+.sqDev p {
+  line-height: 1.5;
+  font-size: 13px;
+  margin: 9px 0;
+}
+.site-checks {
+  background: var(--layer);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin: 10px 0;
+}
+.site-checks small {
+  display: block;
+  line-height: 1.55;
+}
+.site-checks .site-result {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+  font-size: 13px;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.site-result:first-child {
+  margin-top: 12px;
+}
+.site-result small {
+  min-width: 4.6em;
+  text-align: right;
+}
+.site-checks > .btn {
+  margin-top: 8px;
+}
+.dev-confirm {
+  scroll-margin-block: 12px;
+  margin-top: 16px;
+}

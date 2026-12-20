@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Globe2, LogOut, Monitor, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { Globe2, LogOut, Monitor } from 'lucide-react'
 import { AccountClient, type Account, type Device, type CodePurpose } from './account'
 import { CodeField } from './CodeField'
 import { languagePreference, locale, setLanguage, t, type Preference } from './i18n'
@@ -102,54 +102,49 @@ export function ManageAccount({
       </div>
       {active === 'profile' ? (
         <>
-          <div className="id-card">
+          <div className="id-card row">
             <small>{t('玩家 ID')}</small>
-            <div className="row">
-              <code className="grow">{user.id}</code>
-              <CopyButton text={user.id} notice={notice} />
-            </div>
-            <small>
-              {client.ipTest ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}{' '}
-              {new URL(client.center).host}
-              {client.ipTest && ' · ' + t('IP 测试模式')}
-            </small>
+            <code className="grow" dir="ltr">
+              {user.playerId}
+            </code>
+            <CopyButton text={user.playerId} notice={notice} label={t('复制 ID')} />
           </div>
           <h4>{t('已登录设备')}</h4>
-          {devices?.map((d) => (
-            <div className="account-device row" key={d.id}>
-              <Monitor />
-              <div className="grow">
-                <b>{d.device}</b>
-                <small>{new Date(d.createdAt).toLocaleString(locale())}</small>
+          <div className="account-devices">
+            {devices?.map((d) => (
+              <div className="account-device row" key={d.id}>
+                <Monitor />
+                <div className="grow">
+                  <b>{d.device}</b>
+                  <small>{new Date(d.createdAt).toLocaleString(locale())}</small>
+                </div>
+                {d.current ? (
+                  <small className="green">{t('当前设备')}</small>
+                ) : (
+                  <button
+                    className="link"
+                    disabled={sending}
+                    onClick={() =>
+                      void act(async () => {
+                        await client.call('account/revoke', { id: d.id })
+                        if (!activeView.current) return
+                        list(devices.filter((x) => x.id !== d.id))
+                        notice(t('已退出该设备'))
+                      })
+                    }
+                  >
+                    {t('退出设备')}
+                  </button>
+                )}
               </div>
-              {d.current ? (
-                <small className="green">{t('当前设备')}</small>
-              ) : (
-                <button
-                  className="link"
-                  disabled={sending}
-                  onClick={() =>
-                    void act(async () => {
-                      await client.call('account/revoke', { id: d.id })
-                      if (!activeView.current) return
-                      list(devices.filter((x) => x.id !== d.id))
-                      notice(t('已退出该设备'))
-                    })
-                  }
-                >
-                  {t('退出设备')}
-                </button>
-              )}
-            </div>
-          ))}
+            ))}
+          </div>
           <div className="row actions">
             <button className="link danger" disabled={sending} onClick={() => tab('delete')}>
               {t('注销账号')}
             </button>
             <div className="grow" />
-            <button className="btn" disabled={sending} onClick={() => tab('change')}>
-              {t('更换邮箱')}
-            </button>
+            {/* The email change workflow is intentionally hidden during testing. */}
             <button className="btn" disabled={sending} onClick={() => logOut()}>
               <LogOut />
               {t('退出登录')}
@@ -188,7 +183,6 @@ export function ManageAccount({
                 : t('请分别验证原邮箱和新邮箱。更换成功后，其他设备会退出登录。')}
             </p>
             <CodeField
-              ipTest={client.ipTest}
               email={user.email}
               send={send(active)}
               value={code}
@@ -212,7 +206,6 @@ export function ManageAccount({
                 </label>
                 <CodeField
                   key={email}
-                  ipTest={client.ipTest}
                   email={email}
                   send={send('new')}
                   value={newCode}

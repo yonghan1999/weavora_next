@@ -29,11 +29,14 @@ dialog:has(.friends-shell) .dialogbar {
 .friend-own {
   justify-content: space-between;
   padding: 8px 12px;
-  background: var(--base);
+  background: color-mix(in srgb, var(--accent) 9%, var(--base));
   border-radius: 11px;
 }
 .friend-own code {
-  color: #d8dbea;
+  color: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.055em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,6 +119,54 @@ dialog:has(.friends-shell) .dialogbar {
   min-width: 19px;
   background: var(--accent);
   color: white;
+}
+.recent-chats {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.recent-chat {
+  position: relative;
+}
+.sqRail .recent-open {
+  background: none;
+  border-radius: 50%;
+}
+.sqRail .recent-open:hover,
+.sqRail .recent-open:focus-visible {
+  outline-offset: 0;
+}
+.recent-open .friend-badge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  min-width: 17px;
+  padding: 1px 4px;
+  line-height: 15px;
+  background: #bc3456;
+  box-shadow: 0 0 0 2px var(--layer);
+}
+.sqRail button.recent-dismiss {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 20px;
+  height: 20px;
+  background: var(--layer);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted);
+}
+.sqRail button.recent-dismiss:hover,
+.sqRail button.recent-dismiss:focus-visible {
+  outline-offset: 0;
+  color: var(--tint);
+}
+@media (hover: hover) and (pointer: fine) {
+  .recent-chat:not(:hover, :focus-within) .recent-dismiss {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .friend-error {
   color: #ff969e;
@@ -230,6 +281,13 @@ dialog:has(.friends-shell) .dialogbar {
   margin-bottom: 9px;
   font-size: 13px;
 }
+.friend-find input {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.055em;
+}
+.friend-find input::placeholder {
+  letter-spacing: normal;
+}
 .friend-find .btn {
   height: 39px;
 }
@@ -242,6 +300,7 @@ dialog:has(.friends-shell) .dialogbar {
 }
 .friend-talk {
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding-left: 15px;
@@ -251,6 +310,18 @@ dialog:has(.friends-shell) .dialogbar {
 }
 .friend-head .icon {
   height: 28px;
+}
+.friendTag {
+  font:
+    12px/1.4 Consolas,
+    monospace;
+  color: var(--tint);
+  margin-inline-end: 6px;
+  overflow-wrap: anywhere;
+}
+.friend-head .friendTag {
+  flex: none;
+  user-select: all;
 }
 .friend-back {
   display: none;
@@ -311,10 +382,13 @@ dialog:has(.friends-shell) .dialogbar {
   font-size: 11px;
 }
 .friend-privacy {
-  margin: 8px 0;
+  margin: 7px 0 0;
   line-height: 1.4;
 }
-.friend-compose input {
+.friend-talk .chatComposer {
+  margin-top: 8px;
+}
+.friend-compose textarea {
   padding: 9px 12px;
 }
 .friend-compose .btn {
@@ -411,7 +485,10 @@ dialog:has(.friends-shell) .dialogbar {
     padding: 4px 0;
   }
   .friend-privacy {
-    margin: 5px 0;
+    margin: 5px 0 0;
+  }
+  .friend-talk .chatComposer {
+    margin-top: 5px;
   }
 }
 

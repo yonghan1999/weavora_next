@@ -92,7 +92,7 @@ export class Transport {
   ) {
     const urls = rankedServers(stun)
     this.useStun = urls.length > 0 || turn.length > 0
-    if (urls.some((url) => !url.startsWith('stun:'))) throw Error(t('仅支持 stun: 开头的 STUN 地址'))
+    if (urls.some((url) => !url.startsWith('stun:'))) throw Error(t('联机辅助设置有误，请重新开启联机辅助。'))
     try {
       this.pc = new RTCPeerConnection({
         bundlePolicy: 'max-bundle',
@@ -101,7 +101,7 @@ export class Transport {
         ...(turn.length && { iceTransportPolicy: 'relay' as const }),
       })
     } catch {
-      throw Error(t('无法开始联机，请检查网络设置或更新 WebView2'))
+      throw Error(t('无法开始联机，请检查网络或更新系统组件。'))
     }
 
     this.control = this.pc.createDataChannel('room', { negotiated: true, id: 0 })
@@ -206,7 +206,7 @@ export class Transport {
     if (!allowEmpty && !gathering && !sdp.includes('a=candidate:'))
       throw Error(t('未检测到可用网络，请检查网卡及网络权限'))
     if (candidateSummary(sdp, !!this.turn.length).families.length) this.status = 'public'
-    else if (this.turn.length) throw Error(t('服务器中转暂时不可用'))
+    else if (this.turn.length) throw Error(t('备用线路暂时不可用。'))
     else if (!this.useStun) this.status = 'off'
     else if (/^a=candidate:.* typ srflx\b/m.test(sdp)) this.status = 'private'
     else if (pc.iceGatheringState !== 'complete') this.status = 'timeout'

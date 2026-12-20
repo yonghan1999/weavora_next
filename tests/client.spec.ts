@@ -1,3 +1,5 @@
+import { enterTools, expectPrivateUi } from './developerFixture'
+import { quickLobby, signIntoLobby } from './emailFixture'
 import { expect, test, type Page } from '@playwright/test'
 import { audit } from './uiAudit'
 
@@ -10,9 +12,7 @@ async function start(page: Page, nickname: string) {
       localStorage.setItem('weavora', JSON.stringify({ lanMode: true, stun: '' }))
   })
   await page.goto('/')
-  await click(page, '匿名登录')
-  await page.getByPlaceholder('输入你的昵称').fill(nickname)
-  await click(page, '进入大厅')
+  await signIntoLobby(page, nickname, true, true)
   await expect(page.getByText('房间大厅')).toBeVisible()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
     lanMode: true,
@@ -20,45 +20,32 @@ async function start(page: Page, nickname: string) {
   })
 }
 
-test('a guest can go back, then join with a suggested nickname without contacting the account service', async ({
-  page,
-}) => {
+test('a stored nickname cannot open the lobby or replace an email login', async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 520 })
   const requests: string[] = []
   await page.route(/\/v1\/(?:ip-test\/)?account\//, (route) => {
     requests.push(new URL(route.request().url()).pathname)
     return route.abort()
   })
+  await page.addInitScript(() => {
+    localStorage.weavora = JSON.stringify({ name: 'Old nickname', lanMode: true, muted: false })
+  })
   await page.goto('/')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
-  const nickname = page.getByPlaceholder('输入你的昵称')
-  const guest = button('匿名登录')
   await expect(button('登录')).toBeInViewport({ ratio: 1 })
-  await expect(guest).toBeInViewport({ ratio: 1 })
-  await expect(nickname).toBeHidden()
+  await expect(button('匿名登录')).toHaveCount(0)
+  await expect(button('创建房间')).toHaveCount(0)
+  await expect(button('临时组队')).toHaveCount(0)
+  await expect(page.getByText('Old nickname')).toHaveCount(0)
+  await audit(page, 'email-sign-in')
   const password = page.getByLabel('密码', { exact: true })
   await password.fill('unsent-draft')
-  await guest.click()
-  await expect(nickname).toHaveValue(/\S/)
-  await expect(nickname).toBeFocused()
-  await expect(button('进入大厅')).toBeInViewport({ ratio: 1 })
-  await audit(page, 'guest-profile')
-  await nickname.fill('尚未确认')
-  await button('返回登录').click()
-  await expect(button('登录')).toBeVisible()
+  await button('注册账号').click()
   await expect(password).toHaveValue('')
-  await expect(nickname).toBeHidden()
+  await button('返回登录').click()
+  await expect(password).toHaveValue('')
   await page.reload()
-  await guest.click()
-  await expect(nickname).toHaveValue(/\S/)
-  const suggested = await nickname.inputValue()
-  expect(suggested).not.toBe('尚未确认')
-  await nickname.press('Enter')
-  await expect(page.getByText('房间大厅')).toBeVisible()
-  await expect(page.locator('header .user')).toContainText(suggested)
-  await expect(button('邮箱登录')).toBeVisible()
-  await page.reload()
-  await expect(page.locator('header .user')).toContainText(suggested)
+  await expect(button('登录')).toBeVisible()
   expect(requests).toEqual([])
 })
 
@@ -132,6 +119,7 @@ test('settings persist, failed invitations do not enter rooms', async ({ page })
   await page.getByLabel('外观').selectOption('blue')
   await click(page, '完成')
   await page.reload()
+  await quickLobby(page)
   await expect(page.locator('main')).toHaveClass('blue')
   await expect(page.getByText('雪山')).toBeVisible()
   await click(page, '加入房间')
@@ -198,15 +186,9 @@ test('voice quality and raw mode persist without changing the saved microphone p
   const gain = page.getByRole('switch', { name: '自动调节麦克风音量' })
   await expect(quality).toBeInViewport({ ratio: 1 })
   await expect(quality).toHaveValue('max')
-  await expect(quality.locator('option')).toHaveText([
-    '自动 · 16–256 kbps',
-    '流畅 · 64 kbps',
-    '高清 · 128 kbps',
-    '超清 · 192 kbps',
-    '极致 · 256 kbps',
-  ])
+  await expect(quality.locator('option')).toHaveText(['自动', '流畅', '高清', '超清', '极致'])
   await quality.selectOption('auto')
-  await expect(page.locator('#quality-hint')).toContainText('直连人数')
+  await expect(page.locator('#quality-hint')).toContainText('房间人数')
   await quality.selectOption('hd')
   await noise.selectOption('strong')
   await raw.check()
@@ -216,6 +198,7 @@ test('voice quality and raw mode persist without changing the saved microphone p
   await expect(page.getByRole('switch', { name: '回声消除' })).toBeChecked()
   await click(page, '完成')
   await page.reload()
+  await quickLobby(page)
   await click(page, '创建房间')
   await click(page, '创建并进入')
   await click(page, '音频设置')
@@ -238,6 +221,7 @@ test('invalid saved voice options restore the default quality and processing', a
     )
   })
   await page.goto('/')
+  await signIntoLobby(page, '山南')
   await click(page, '设置')
   await click(page, '语音与音频')
   await expect(page.getByLabel('语音音质')).toHaveValue('max')
@@ -248,16 +232,14 @@ test('invalid saved voice options restore the default quality and processing', a
 test('player controls and trust prompts are visible in a compact online lobby', async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 520 })
   await page.goto('/')
-  await click(page, '匿名登录')
-  await page.getByPlaceholder('输入你的昵称').fill('星野')
-  await click(page, '进入大厅')
+  await signIntoLobby(page, '星野')
   const technical = /STUN|WebRTC|P2P|UDP|NAT|公网|候选|信令|IPv[46]/
   const dialog = page.getByRole('dialog')
   const checkForm = async (action: string) => {
     expect(await dialog.innerText()).not.toMatch(technical)
     await expect(dialog.getByRole('button', { name: action, exact: true })).toBeInViewport({ ratio: 1 })
-    await expect(dialog.getByText(/队友可能看到你的 IP 地址/)).toBeVisible()
-    await expect(dialog.getByText(/用你的带宽自动中转/)).toBeInViewport({ ratio: 1 })
+    await expect(dialog.getByText(/队友可能看到你的网络地址/)).toBeVisible()
+    await expect(dialog.getByText(/用一部分网速帮忙连接/)).toBeInViewport({ ratio: 1 })
   }
   expect(await page.locator('.home').innerText()).not.toMatch(technical)
   await click(page, '语音设置')
@@ -275,12 +257,17 @@ test('player controls and trust prompts are visible in a compact online lobby', 
   await expect(dialog.getByText(/和房主核对六位校验码/)).toBeVisible()
   await checkForm('确认加入')
   await field.fill('ws://join.example.org/ws#abcdefghijklmnopqrstuv')
-  await expect(dialog.locator('.invite-origin')).toContainText('join.example.org')
-  await expect(dialog.locator('.invite-origin')).toContainText('未加密')
+  await expectPrivateUi(page, 'join.example.org')
+  await expect(field).toHaveValue(/^WVI\./)
+  // A foreign invitation is rejected before any connection. Give players a way to fix it.
+  await expect(dialog.locator('.invite-origin')).toContainText('请和队友使用同一服务器后再试')
+  await expect(dialog.getByRole('button', { name: '确认加入' })).toBeDisabled()
   await checkForm('确认加入')
 })
 
-test('a player can see who relays a game and how many pairs they help', async ({ page }) => {
+test('players see game addresses while relay metrics and diagnostic exports stay behind developer confirmation', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 760, height: 520 })
   await start(page, '星野')
   // Feed the view a guest's roster with stale direct stats from before the switch.
@@ -319,30 +306,37 @@ test('a player can see who relays a game and how many pairs they help', async ({
   })
   await click(page, '创建房间')
   await click(page, '创建并进入')
-  await expect(page.getByText('正在为 1 对队友中转')).toBeInViewport()
+  await expectPrivateUi(page, 'join.example.org')
+  await expect(page.getByText('正在帮 1 对队友连接')).toHaveCount(0)
   const peer = page.locator('.person').filter({ hasText: '山风' })
-  await expect(peer.getByText(/通过 白露 中转/)).toBeInViewport({ ratio: 1 })
-  await expect(peer).toContainText('10.42.0.4')
+  await expect(peer).not.toContainText('在帮忙连接')
+  await expect(peer).toContainText('联机中')
+  await expect(peer).not.toContainText('10.42.0.4')
   await peer.click()
-  const details = page.locator('dialog .game-details')
-  await details.locator('summary').click()
-  await expect(details).toContainText('通过 白露 中转')
-  await expect(details).toContainText('自动切回')
-  await expect(details).not.toContainText(/P2P|IPv4|延迟|丢包|42 ms/)
+  await expect(page.getByRole('dialog').getByRole('button', { name: '10.42.0.4' })).toBeVisible()
+  await expect(page.getByRole('dialog')).not.toContainText(/连接详情|自动切回|P2P|IPv4|丢包|42 ms/)
   await page.keyboard.press('Escape')
   await page.locator('.person').filter({ hasText: '飞鸟' }).click()
-  await details.locator('summary').click()
+  await expect(page.getByRole('dialog')).not.toContainText(/74 ms|2%|连接诊断/)
+  await page.keyboard.press('Escape')
+  await enterTools(page, true)
+  const details = page.locator('.sqDev')
+  await expect(details).toContainText('正在帮 1 对队友连接')
   await expect(details).toContainText('74 ms')
   await expect(details).toContainText('2%')
+  await expect(details).not.toContainText('42 ms')
+  await details.getByText('连接诊断').click()
+  await expect(details.getByLabel('脱敏诊断预览')).toBeVisible()
+  await click(page, '关闭开发模式')
+  await expectPrivateUi(page, 'join.example.org')
 })
 
-test('join preview matches the actual microphone policy when the player normally speaks freely', async ({
-  page,
-}) => {
+test('an old local microphone preference cannot unmute a signed-in player', async ({ page }) => {
   await page.addInitScript(() =>
     localStorage.setItem('weavora', JSON.stringify({ name: '飞鸟', muted: false })),
   )
   await page.goto('/')
+  await signIntoLobby(page, '飞鸟')
   await click(page, '加入房间')
   const form = page.getByRole('dialog')
   const invitation = page.getByPlaceholder('房主发来的邀请')
@@ -350,8 +344,8 @@ test('join preview matches the actual microphone policy when the player normally
   await invitation.fill('123456789')
   await expect(form.getByText(/进房时麦克风和游戏联机均关闭/)).toBeVisible()
   await invitation.fill('WV1.manual')
-  await expect(form.getByText(/进房后会自动开麦/)).toBeVisible()
-  await expect(form.getByText(/进房时麦克风/)).toHaveCount(0)
+  await expect(form.getByText(/进房后会自动开麦/)).toHaveCount(0)
+  await expect(form.getByText(/进房时麦克风/)).toBeVisible()
 })
 
 test('a compact room without a host keeps player controls and hides management until recovery', async ({
@@ -416,4 +410,19 @@ test('a compact room without a host keeps player controls and hides management u
   await expect(page.getByText('继续联机', { exact: true })).toBeVisible()
   await peer.click()
   await expect(page.getByRole('button', { name: '移出房间并撤销邀请' })).toBeVisible()
+})
+
+test('an expired account closes a local room even when the sign-in service cannot be reached', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await start(page, 'Pine')
+  await click(page, '创建房间')
+  await click(page, '创建并进入')
+  await expect(page.locator('.roomname h2')).toBeVisible()
+  await page.context().setOffline(true)
+  await page.clock.fastForward(86400001)
+  await expect(page.getByPlaceholder('name@example.com')).toBeVisible()
+  await expect(page.locator('.roomname h2')).toHaveCount(0)
+  await expect(page.getByTitle('打开麦克风')).toHaveCount(0)
 })

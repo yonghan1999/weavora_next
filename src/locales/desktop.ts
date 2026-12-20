@@ -54,8 +54,8 @@ export default {
 
   // Player guide
   '怎样加入队友的游戏？': 'How do I join a teammate’s game?',
-  '双方使用相同版本的织界和游戏，进入同一房间，点「开始连接」。':
-    'Use matching versions of Weavora and the game. Join the same room and both select Connect.',
+  '双方使用相同版本的织界和游戏，进入同一房间并开启联机。':
+    'Use matching versions of Weavora and the game. Join the same room and both start LAN play.',
   '一人在游戏里创建局域网房间，其他人打开局域网列表加入。《冰封王座》1.27 自动搜房仍在试验中。':
     'One player hosts a LAN game. Others join from the in-game LAN list. Automatic discovery for The Frozen Throne 1.27 is experimental.',
   '如果游戏要求输入地址，点开服队友的头像，复制「游戏地址」并粘贴到游戏里。端口以开服方游戏显示为准。':

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Download, FileText } from 'lucide-react'
 import type { RoomEngine } from './contract'
 import { t } from './i18n'
-import { CopyButton, Modal, type Notice } from './shared'
+import { CopyButton, type Notice } from './shared'
 
 export function readConnectionReport(room: RoomEngine) {
   try {
@@ -52,27 +52,19 @@ export function ReportPreview({ source, notice }: Props) {
   )
 }
 
-export function ConnectionReport({ source, notice, inline }: Props & { inline?: boolean }) {
+export function ConnectionReport({ source, notice }: Props) {
   const [open, setOpen] = useState(false)
-  const preview = open && <ReportPreview source={source} notice={notice} />
   return (
     <>
       <button
         type="button"
         className="link report-trigger"
-        aria-expanded={inline ? open : undefined}
-        aria-haspopup={inline ? undefined : 'dialog'}
+        aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
         <FileText size={16} /> {t('连接诊断')}
       </button>
-      {inline
-        ? preview
-        : open && (
-            <Modal title={t('连接诊断')} wide close={() => setOpen(false)}>
-              {preview}
-            </Modal>
-          )}
+      {open && <ReportPreview source={source} notice={notice} />}
     </>
   )
 }

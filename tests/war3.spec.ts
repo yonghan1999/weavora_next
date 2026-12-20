@@ -1,3 +1,4 @@
+import { signIntoLobby } from './emailFixture'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { war3Query } from '../src/gameAdapters/war3/protocol'
 
@@ -21,6 +22,7 @@ async function desktop(page: Page, name: string) {
     ws.send('ready')
   })
   await page.goto('/#native=' + 'a'.repeat(64))
+  await signIntoLobby(page, name)
   return {
     frames,
     send: (packet: Buffer) => adapter.send(packet),
@@ -122,7 +124,7 @@ test('WAR3 starts after a long idle link, survives closing player info and stops
     await createRoom(page, peer)
     const remote = await connect(peer)
     const local = await connect(page)
-    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remote.join('.'))
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText('联机中')
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
     await page.clock.fastForward(90_000)
     expect(server.frames).toHaveLength(0)
@@ -134,6 +136,7 @@ test('WAR3 starts after a long idle link, survives closing player info and stops
     expectSearch(server.frames[0], local, remote)
     player.war3('on')
     await page.locator('.person').filter({ hasText: '雨滴' }).click()
+    await expect(page.getByRole('dialog').getByRole('button', { name: remote.join('.') })).toBeVisible()
     await expect(page.getByRole('button', { name: '辅助搜房' })).toHaveCount(0)
     await click(page, '关闭弹窗')
     await page.clock.runFor(3500)
@@ -187,7 +190,7 @@ test('a native LAN broadcast works without an executable hint and never starts a
     await createRoom(page, peer)
     const remote = await connect(peer)
     const local = await connect(page)
-    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remote.join('.'))
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText('联机中')
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
 
     const broadcast = Buffer.from(war3Query(local.join('.'), remote.join('.'))!)
@@ -230,8 +233,8 @@ test('WAR3 follows multiple teammates as each enables or disables the game link'
     await page.clock.runFor(4000)
     const remoteA = await connect(first)
     const remoteB = await connect(second)
-    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText(remoteA.join('.'))
-    await expect(page.locator('.person').filter({ hasText: '山风' })).toContainText(remoteB.join('.'))
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText('联机中')
+    await expect(page.locator('.person').filter({ hasText: '山风' })).toContainText('联机中')
     await page.clock.runFor(2000)
     await expect.poll(() => [a.frames.length, b.frames.length]).toEqual([1, 1])
     expectSearch(a.frames[0], local, remoteA)
@@ -251,7 +254,7 @@ test('WAR3 follows multiple teammates as each enables or disables the game link'
     b.send(lobbyB)
     await expect.poll(() => player.frames[1]).toEqual(Buffer.concat([remoteB, lobbyB]))
     await click(first, '断开连接')
-    await expect(page.locator('.person').filter({ hasText: '雨滴' })).not.toContainText(remoteA.join('.'))
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).not.toContainText('联机中')
     await page.clock.runFor(7000)
     expect(b.frames).toHaveLength(2)
     await page.clock.runFor(1500)

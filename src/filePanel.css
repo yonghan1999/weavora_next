@@ -163,3 +163,39 @@ dialog:has(.file-history) .dialogbar {
   border-color: var(--high);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
+.sqFileConfirm {
+  overflow-wrap: anywhere;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.sqFileConfirm small {
+  display: block;
+  user-select: all;
+}
+.exitFiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  margin-block: 10px;
+  background: var(--soft);
+}
+.exitFiles [role='alert'] {
+  flex: 1 0 170px;
+}
+.exitFiles p {
+  color: var(--text);
+  margin: 0;
+  line-height: 1.5;
+  font-size: 13px;
+}
+.exitFiles .btn {
+  font-size: 13px;
+  padding-inline: 10px;
+  color: var(--tint);
+  background: var(--layer);
+}

@@ -1,4 +1,12 @@
-import { AccountClient, type Membership, type RoomDetails, ServiceError } from './account'
+import { signalTicket } from './signalTicket'
+import {
+  AccountClient,
+  type ActivitySpec,
+  type HallPage,
+  type Membership,
+  type RoomDetails,
+  ServiceError,
+} from './account'
 import type { Network } from './contract'
 import type { Room } from './rtc'
 import type { BoundDevice } from './rtcCoordinator'
@@ -20,6 +28,7 @@ type Renewal = {
   rotateInvite: boolean
 }
 type Turn = { iceServers: RTCIceServer[]; expiresAt: number }
+export type Replacement = { from: string; lease: RoomLease }
 
 export type RoomEvents = {
   updated: () => void
@@ -27,7 +36,7 @@ export type RoomEvents = {
   removed: (message: string) => void
 }
 
-function waitForPublication(ms: number, signal: AbortSignal) {
+function waitForEntry(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     function finish() {
       clearTimeout(timer)
@@ -39,10 +48,40 @@ function waitForPublication(ms: number, signal: AbortSignal) {
   })
 }
 
+// A route change can interrupt the first lookup before ICE even starts.
+// Retry only short-lived failures of read-only lookups. Opening a room,
+// claiming its lease and issuing proofs must never be replayed here.
+async function readForEntry<T>(signal: AbortSignal, read: (cancel: AbortSignal) => Promise<T>) {
+  signal.throwIfAborted()
+  const start = performance.now()
+  try {
+    return await read(signal)
+  } catch (error) {
+    if (
+      signal.aborted ||
+      !(error instanceof ServiceError) ||
+      !['unavailable', 'ip_test_unavailable'].includes(error.code) ||
+      performance.now() - start > 1500
+    )
+      throw error
+    await waitForEntry(180, signal)
+    signal.throwIfAborted()
+    const timeout = AbortSignal.timeout(2000)
+    try {
+      return await read(AbortSignal.any([signal, timeout]))
+    } catch (retryError) {
+      // Keep the localized connection error if only the retry timed out.
+      throw timeout.aborted && !signal.aborted ? error : retryError
+    }
+  }
+}
+
 // The long-lived owner and administrators are separate from this short-lived
 // role. The first online member coordinates WebRTC but gains no admin rights.
 export class RoomLease {
   private timer?: number
+  private countTimer?: number
+  private reportedCount = 1
   private joined?: Room
   private events?: RoomEvents
   private done = false
@@ -87,9 +126,62 @@ export class RoomLease {
     return this.mine?.role === 'admin' || this.mine?.role === 'owner'
   }
 
+  // Prepare only after the player confirms. Keep the existing call or game
+  // while checking the new destination. No peer transport opens here.
+  static async replacement(
+    client: AccountClient,
+    parent: string,
+    spec: ActivitySpec,
+    id: string | undefined,
+    signal: AbortSignal,
+  ) {
+    if (id) {
+      const hall = await readForEntry(signal, (cancel) =>
+        client.call<HallPage>('rooms/hall', { roomId: parent }, cancel),
+      )
+      const target = hall.activities.find((item) => item.id === id && item.kind === spec.kind)
+      if (!target?.ready) throw Error(t('目标房间已关闭或暂时不可用。'))
+      if (target.count >= target.max) throw new ServiceError('room_full')
+    }
+    const lease = id
+      ? await RoomLease.acquire(client, id, signal)
+      : await RoomLease.open(client, parent, spec, signal)
+    const room = lease.details.room
+    if (
+      signal.aborted ||
+      room.parentId !== parent ||
+      room.kind !== spec.kind ||
+      (id && (room.id !== id || !room.online))
+    ) {
+      await lease.close()
+      throw Error(t('目标房间已关闭或暂时不可用。'))
+    }
+    return lease
+  }
+
+  static async open(client: AccountClient, roomId: string, spec: ActivitySpec, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const { id, claim } = await client.call<{ id: string; claim: Claim & { hosting: true } }>('rooms/open', {
+      roomId,
+      ...spec,
+    })
+    try {
+      const details = await readForEntry(signal, (cancel) => client.details(id, cancel))
+      if (
+        signal.aborted ||
+        details.room.id !== id ||
+        details.room.parentId !== roomId ||
+        details.room.kind !== spec.kind
+      )
+        throw new ServiceError('invalid_request')
+      return new RoomLease(client, details, claim)
+    } catch (error) {
+      await client.call('rooms/release', { roomId: id, lease: claim.lease }).catch(() => {})
+      throw error
+    }
+  }
   static async acquire(client: AccountClient, roomId: string, signal: AbortSignal) {
-    if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
-    const details = await client.details(roomId)
+    const details = await readForEntry(signal, (cancel) => client.details(roomId, cancel))
     const until = Date.now() + 72000
     let delay = 120
     // If another player is opening the room, wait for publication under
@@ -113,7 +205,7 @@ export class RoomLease {
       // so a full party sharing one IP stays within the center's budget.
       const remaining = until - Date.now()
       if (remaining <= 0) break
-      await waitForPublication(Math.min(delay, remaining), signal)
+      await waitForEntry(Math.min(delay, remaining), signal)
       delay = Math.min(delay * 2, 1800)
     }
     if (!signal.aborted) throw new ServiceError('unavailable')
@@ -136,11 +228,12 @@ export class RoomLease {
     if (!this.credentials.iceServers.length) this.unavailableUntil = Date.now() + 15000
     return this.credentials.iceServers
   }
-  network(): Pick<Network, 'admission' | 'turn'> {
+  network(): Pick<Network, 'admission' | 'turn' | 'signalTicket'> {
     const admission = {
       invite: this.invite,
       ipTestCenter: this.ipTest ? this.center : undefined,
       userId: this.userId,
+      playerIdOf: (accountId: string) => this.details.members.find((m) => m.id === accountId)?.playerId,
       hostId: this.claim.hostId,
       muted: this.mine?.muted,
       proof: async () => {
@@ -160,7 +253,7 @@ export class RoomLease {
         })
       },
     }
-    return { admission, turn: () => this.turn() }
+    return { admission, turn: () => this.turn(), signalTicket: (url) => signalTicket(this.client, url) }
   }
 
   attach(room: Room, events: RoomEvents) {
@@ -186,6 +279,24 @@ export class RoomLease {
     this.warning = t('主站暂时不可用。已连接的队友可以继续玩。')
     this.events?.updated()
   }
+  // Coalesce a burst of joins/leaves. A full activity must show its free
+  // seat again without waiting for the regular 12-second heartbeat.
+  private countChanged() {
+    if (
+      !this.details.room.parentId ||
+      !this.joined ||
+      this.done ||
+      !this.host ||
+      this.countTimer !== undefined ||
+      this.reportedCount === this.joined.state.members.length
+    )
+      return
+    this.countTimer = window.setTimeout(() => {
+      this.countTimer = undefined
+      if (this.joined && this.host && this.reportedCount !== this.joined.state.members.length)
+        this.backgroundRefresh()
+    }, 600)
+  }
   changed() {
     if (this.done || !this.joined) return
     const s = this.joined.state
@@ -201,12 +312,16 @@ export class RoomLease {
     if (!this.claim.hosting || !s.signalUrl || !s.code || this.publication || this.renewing) return
     if (!permittedRoomNode(this.center, s.signalUrl, this.ipTest)) return
     const invite = s.signalUrl + '#' + s.code
-    if (invite === this.lastEntry || invite === this.lastRotate) return
+    if (invite === this.lastEntry) return this.countChanged()
+    if (invite === this.lastRotate) return
+    const count = this.details.room.parentId ? s.members.length : undefined
     this.publication = this.client
-      .call('rooms/publish', { roomId: this.roomId, lease: this.claim.lease, invite })
+      .call('rooms/publish', { roomId: this.roomId, lease: this.claim.lease, invite, count })
       .then(() => {
         if (this.done) return
         this.lastEntry = invite
+        if (count !== undefined) this.reportedCount = count
+        this.countChanged()
         this.warning = ''
         this.events?.updated()
       })
@@ -324,12 +439,14 @@ export class RoomLease {
         if (this.done) return
         const state = this.joined.state
         const available = !!state.code
+        this.reportedCount = state.members.length
         const apply = this.joined.membershipSnapshot()
         const data = await this.client.call<Renewal>('rooms/renew', {
           roomId: this.roomId,
           lease: this.claim.lease,
           available,
           connected: state.members.length > 1,
+          count: state.members.length,
         })
         if (this.done) return
         if (data.epoch !== this.claim.epoch) throw new ServiceError('lease_expired')
@@ -421,6 +538,7 @@ export class RoomLease {
     if (this.done) return
     this.done = true
     clearInterval(this.timer)
+    clearTimeout(this.countTimer)
     clearTimeout(this.retry)
     window.removeEventListener('online', this.backgroundRefresh)
     const joined = this.joined

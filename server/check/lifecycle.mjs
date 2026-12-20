@@ -11,7 +11,9 @@ import { resolve } from 'node:path'
 const [binary] = process.argv.slice(2)
 if (!binary) throw Error('Usage: node check/lifecycle.mjs /path/to/weavora-signald')
 const host = '127.0.0.1'
-const server = spawn(resolve(binary), ['-listen', host + ':0'])
+const server = spawn(resolve(binary), ['-listen', host + ':0'], {
+  env: { ...process.env, WEAVORA_PROTOCOL_TEST: '1' },
+})
 const exit = once(server, 'exit')
 const sockets = new Set()
 let port

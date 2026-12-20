@@ -15,6 +15,7 @@ export type IPFamily = 'IPv4' | 'IPv6'
 export interface Member extends Profile, Flags {
   id: string
   accountId?: string
+  playerId?: string // Local account directory lookup only. Never taken from a peer.
   silenced?: boolean // host-enforced, independent of the member's own mute control
   ip: string
   status: 'connecting' | 'connected' | 'reconnecting'
@@ -80,12 +81,14 @@ export interface RoomState {
   error: string
 }
 export interface Network {
+  signalTicket?: (url: string) => Promise<string>
   // Isolated timing trials only; never supplied by an invitation or a peer.
   relayExperiment?: 'early' | 200 | 350 | 500
   localIPv6?: (signal: AbortSignal) => Promise<string | undefined>
   turn?: () => Promise<RTCIceServer[]> // fetch a short-lived credential only on fallback
   admission?: {
     userId: string
+    playerIdOf?: (accountId: string) => string | undefined
     hostId: string
     invite: string // exact current entry from the center, empty on the session coordinator
     readonly ipTestCenter?: string // pinned by the signed-in client, never supplied by an invite

@@ -1,3 +1,4 @@
+import { emailService } from '../tests/emailService.mjs'
 import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
@@ -24,29 +25,31 @@ async function connect(name, expectLaunch = false) {
     if (path.startsWith('/lan/')) lanRequests.push(path)
   })
   const response = await p.goto(url)
-  await p.getByRole('button', { name: '匿名登录', exact: true }).click()
-  await p.getByPlaceholder('输入你的昵称').fill(name)
+  const email = await emailService(p, name)
+  await p.getByPlaceholder('name@example.com').fill(email)
   if (!expectLaunch) {
     await p.getByTitle('组队指南').click()
     const guide = p.getByRole('dialog', { name: '组队指南' })
     await guide.getByRole('button', { name: '传大文件' }).click()
     assert.match(await guide.getByRole('article').innerText(), /软件不设文件大小上限/)
     await p.keyboard.press('Escape')
-    assert.equal(await p.getByPlaceholder('输入你的昵称').inputValue(), name)
+    assert.equal(await p.getByPlaceholder('name@example.com').inputValue(), email)
   }
-  await p.getByRole('button', { name: '进入大厅' }).click()
-  await p.getByRole('heading', { name: '在线联机', exact: true }).waitFor()
-  // The first WebView receives the queued protocol launch through the real
-  // authenticated Go bridge, after the fresh profile has chosen a nickname.
+  await p.getByLabel('密码', { exact: true }).fill('fixture email sign-in')
+  await p.getByRole('button', { name: '登录', exact: true }).click()
   if (expectLaunch) {
-    await p.getByText('join.example:8443', { exact: true }).waitFor()
-    assert.equal(await p.getByRole('button', { name: '确认加入' }).isEnabled(), true)
+    // A queued link must not send the signed-in account to a different service.
+    await p.getByText(/这份邀请来自其他服务器/).waitFor()
+    assert.equal(await p.getByText('join.example:8443', { exact: true }).count(), 0)
+    assert.match(await p.locator('#join-info').inputValue(), /^WVI\./)
+    assert.equal(await p.getByRole('button', { name: '确认加入' }).isEnabled(), false)
     await p.getByTitle('关闭弹窗').click()
   }
+  await p.getByRole('button', { name: '临时组队', exact: true }).click()
+  await p.getByRole('heading', { name: '在线联机', exact: true }).waitFor()
   const lanHeading = p.getByRole('heading', { name: '附近的房间', exact: true })
   assert.equal(await lanHeading.count(), 0)
   await p.getByTitle('网络设置').click()
-  await p.getByText('高级网络设置', { exact: true }).click()
   if (expectLaunch) {
     // Only the explicitly opted-in IP test API and node directory allow
     // plain HTTP. Normal account traffic must continue to require HTTPS.
@@ -87,8 +90,7 @@ async function connect(name, expectLaunch = false) {
         json: { nodes: [{ official: true, url: endpoint.origin.replace(/^http/, 'ws') + '/ws' }] },
       })
     })
-    const center = p.getByLabel('中心服务器')
-    assert.equal(await center.inputValue(), 'wss://api.weavora.nullptr.work/ws')
+    assert.equal(await p.getByLabel('中心服务器').count(), 0)
     for (const origin of [
       'https://api.weavora.nullptr.work',
       'http://101.42.1.164:18080',
@@ -96,15 +98,14 @@ async function connect(name, expectLaunch = false) {
       'http://center.example.org:8080',
       'https://center.example.org:8443',
     ]) {
-      await center.fill(origin)
-      await p.getByRole('button', { name: '刷新公共节点' }).click()
-      await p.getByText('目录内共 1 个节点').waitFor()
+      await p.evaluate(async (origin) => {
+        const response = await fetch(origin + '/v1/nodes', { credentials: 'omit' })
+        if (!(await response.json()).nodes.length) throw Error('Directory unavailable')
+      }, origin)
       assert.equal(calls.at(-1), origin + '/v1/nodes')
     }
-    await p.getByRole('button', { name: '恢复默认中心' }).click()
-    assert.equal(await center.inputValue(), 'wss://api.weavora.nullptr.work/ws')
   }
-  await p.getByRole('button', { name: '同一网络', exact: true }).click()
+  await p.getByRole('switch', { name: '仅限同一网络', exact: true }).check()
   assert.deepEqual(lanRequests, [])
   // Keep the real LAN listener and ICE stack, without public STUN queries.
   const ready = p.waitForResponse((r) => r.url().endsWith('/lan/state'))
@@ -132,7 +133,9 @@ try {
   const direct = host.getByRole('button', { name: '附近邀请' })
   if (await direct.count()) {
     await direct.click()
-    const invite = await host.getByLabel('邀请', { exact: true }).inputValue()
+    const shown = await host.getByLabel('邀请', { exact: true }).inputValue()
+    assert.match(shown, /^WVI\.[\w-]+$/)
+    const invite = Buffer.from(shown.slice(4), 'base64url').toString()
     assert.equal(invite.split('#')[1]?.length, 22)
     await host.getByTitle('关闭弹窗').click()
     await guest.getByPlaceholder('粘贴完整邀请').fill(lan.local + '#' + invite.split('#')[1])

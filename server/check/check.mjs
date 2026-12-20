@@ -12,7 +12,10 @@ const probe = createServer().listen(0, loopback)
 await once(probe, 'listening')
 const addr = loopback + ':' + probe.address().port
 await new Promise((done) => probe.close(done))
-const child = spawn(resolve(process.argv[2]), ['-listen', addr], { stdio: 'inherit' })
+const child = spawn(resolve(process.argv[2]), ['-listen', addr], {
+  env: { ...process.env, WEAVORA_PROTOCOL_TEST: '1' },
+  stdio: 'inherit',
+})
 const exit = once(child, 'exit')
 const clients = new Set()
 let opened = 0

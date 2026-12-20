@@ -13,7 +13,9 @@ export const test = base.extend<{ signald: { url: string; stop(): Promise<void> 
       process.env.WEAVORA_SIGNAL_BIN ||
       info.outputPath(process.platform === 'win32' ? 'signald.exe' : 'signald')
     if (!process.env.WEAVORA_SIGNAL_BIN) execFileSync('go', ['build', '-o', binary, './cmd/signald'])
-    const server = spawn(binary, ['-listen', '127.0.0.1:0'])
+    const server = spawn(binary, ['-listen', '127.0.0.1:0'], {
+      env: { ...process.env, WEAVORA_PROTOCOL_TEST: '1' },
+    })
     const stop = async () => {
       if (!server.pid || server.exitCode !== null || server.signalCode !== null || server.killed) return
       const exited = once(server, 'exit')

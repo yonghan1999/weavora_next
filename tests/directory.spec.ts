@@ -1,3 +1,5 @@
+import { expectLoginSite } from './developerFixture'
+import { quickLobby, signIntoLobby } from './emailFixture'
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 
 const directory = 'https://api.weavora.nullptr.work/v1/nodes'
@@ -56,9 +58,7 @@ test('signaling follows the selected mode and only keeps a valid explicit server
   ])
 })
 
-test('directory refresh is explicit, validates node origins and persists only the selection', async ({
-  page,
-}) => {
+test('directory validation excludes unknown origins and never persists a server list', async ({ page }) => {
   let requests = 0
   const nodes = [
     official,
@@ -89,79 +89,35 @@ test('directory refresh is explicit, validates node origins and persists only th
     expect(route.request().headers().referer).toBeUndefined()
     return route.fulfill({ headers, json: { nodes } })
   })
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
-  const selection = page.getByLabel('建房邀请服务')
-  const prefs = () => page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))
-  await page.goto('/')
-  await button('匿名登录').click()
-  await page.getByPlaceholder('输入你的昵称').fill('测试')
-  await button('进入大厅').click()
-  await button('网络设置').click()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(page.getByLabel('中心服务器')).toHaveValue(official.url)
-  await expect(selection).toHaveValue('auto')
-  expect(requests).toBe(0)
-  await button('刷新公共节点').click()
-  await expect(selection.locator('optgroup option')).toHaveText([
-    '中心 · WSS · api.weavora.nullptr.work',
-    '公共 · WSS · node.example.org',
-    '公共 · WSS · [2400:3200::1]:8443',
-  ])
-  await selection.selectOption(approved.url)
-  await button('完成').click()
-  expect(await prefs()).toMatchObject({ center: official.url, signalMode: 'node', server: approved.url })
-  expect(JSON.stringify(await prefs())).not.toContain('2400:3200')
-  await page.reload()
-  await button('网络设置').click()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(selection).toHaveValue(approved.url)
+  await page.goto('/mark.svg')
+  expect(
+    await page.evaluate(async () => {
+      const { loadNodes } = await import('/src/directory.ts')
+      return loadNodes()
+    }),
+  ).toEqual([official.url, approved.url, 'wss://[2400:3200::1]:8443/ws'])
   expect(requests).toBe(1)
-  await selection.selectOption('off')
-  await button('完成').click()
-  expect(await prefs()).toMatchObject({ signalMode: 'off', server: '' })
-  await page.reload()
-  await button('网络设置').click()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(selection).toHaveValue('off')
-  await button('同一网络').click()
-  await expect(selection).toHaveCount(0)
-  await button('完成').click()
-  expect(await prefs()).toMatchObject({ signalMode: 'off', server: '', lanMode: true })
-  expect(requests).toBe(1)
+  expect(await page.evaluate(() => localStorage.getItem('weavora'))).toBeNull()
 })
 
-test('an explicit IP center survives a restart until the user restores the secure default', async ({
-  page,
-}) => {
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-  const center = page.getByLabel('中心服务器')
-  const selection = page.getByLabel('建房邀请服务')
+test('an old IP preference never enables IP test login on launch or reload', async ({ page }) => {
+  await page.addInitScript(
+    (center) => localStorage.setItem('weavora', JSON.stringify({ center })),
+    ipCenter.url,
+  )
+  const attempted: string[] = []
+  await page.route(ipDirectory, (route) => {
+    attempted.push(route.request().url())
+    return route.abort()
+  })
   await page.goto('/')
-  await click('匿名登录')
-  await page.getByPlaceholder('输入你的昵称').fill('测试')
-  await click('进入大厅')
-  await click('网络设置')
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await center.fill(ipCenter.url)
-  await selection.selectOption(ipCenter.url)
-  await click('完成')
-  await page.reload()
-  await click('网络设置')
-  await expect(page.getByText(/邀请服务未加密/)).toBeVisible()
-  await expect(center).toBeHidden()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(center).toHaveValue(ipCenter.url)
-  await expect(selection).toHaveValue(ipCenter.url)
-  await expect(page.getByText(/中心连接未加密/)).toBeVisible()
-  await click('恢复默认中心')
-  await expect(center).toHaveValue(official.url)
-  await expect(selection).toHaveValue('auto')
-  await expect(page.getByText(/中心连接未加密/)).toHaveCount(0)
-  await click('完成')
-  await page.reload()
-  await click('网络设置')
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(center).toHaveValue(official.url)
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByRole('checkbox', { name: 'IP 测试模式' })).toHaveCount(0)
+    await expectLoginSite(page, 'api.weavora.nullptr.work')
+    await expect(page.getByLabel('密码', { exact: true })).toBeVisible()
+    await page.reload()
+  }
+  expect(attempted).toEqual([])
 })
 
 test('new rooms revalidate selected nodes and fail closed on withdrawal or unavailable directory', async ({
@@ -236,17 +192,28 @@ test('dual-entry directories require the selected center and exclude its alterna
   }
 })
 
-test('a saved WSS center handles directory refresh, number requests, publication and HTTPS invitations', async ({
+test('a saved WSS center handles authenticated number requests, publication and HTTPS invitations', async ({
   page,
 }) => {
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   const numbers = 'wss://center.example.org:8443/numbers'
   const calls: string[][] = []
-  await page.route('https://center.example.org:8443/v1/nodes', (route) =>
-    route.fulfill({ headers, json: { nodes: [official, secure, plain, approved] } }),
+  await page.addInitScript(
+    (center) => localStorage.setItem('weavora', JSON.stringify({ center, stun: '' })),
+    secure.url,
   )
+  const tickets = new Set<string>()
   await page.routeWebSocket(remoteSocket, (ws) => {
+    let first = true
     ws.onMessage((frame) => {
+      if (first) {
+        first = false
+        const ticket = String(frame)
+        expect(ticket).toMatch(/^[a-f0-9]{64}$/)
+        expect(tickets.has(ticket)).toBe(false)
+        tickets.add(ticket)
+        return
+      }
       const msg = JSON.parse(String(frame))
       calls.push([ws.url(), msg.type])
       if (msg.type === 'create')
@@ -258,28 +225,9 @@ test('a saved WSS center handles directory refresh, number requests, publication
     })
   })
   await page.goto('/')
-  await click('匿名登录')
-  await page.getByPlaceholder('输入你的昵称').fill('测试')
-  await click('进入大厅')
-  await click('网络设置')
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await click('关闭 STUN')
-  await page.getByLabel('中心服务器').fill(secure.url)
-  await click('刷新公共节点')
-  const selection = page.getByLabel('建房邀请服务')
-  await expect(selection.locator('optgroup option')).toHaveText([
-    '中心 · WSS · center.example.org:8443',
-    '公共 · WSS · node.example.org',
-  ])
-  await selection.selectOption(secure.url)
-  await click('完成')
+  await signIntoLobby(page, '测试', true, true)
   await page.reload()
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
-    center: secure.url,
-    signalMode: 'node',
-    server: secure.url,
-    stun: '',
-  })
+  await quickLobby(page)
   await click('加入房间')
   await page.getByPlaceholder('房主发来的邀请').fill('123456789')
   await click('确认加入')
@@ -312,117 +260,66 @@ test('a saved WSS center handles directory refresh, number requests, publication
   await expect(manual).toHaveValue(previous)
 })
 
-test('a failed first WSS attempt retries the same node without a downgrade to the WS center', async ({
+test('reconnect and invite renewal stay on the signed-in center and obtain fresh tickets', async ({
   page,
 }) => {
-  await page.addInitScript((center) => {
-    localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '', center }))
-    Math.random = () => 0.75
-  }, ipCenter.url)
-  await page.route(ipDirectory, (route) => route.fulfill({ headers, json: { nodes: [ipCenter, approved] } }))
-  const attempts: string[] = []
-  await page.routeWebSocket(remoteSocket, (ws) => {
-    attempts.push(ws.url())
-    if (attempts.length === 1) ws.onMessage(() => ws.close())
-  })
-  await page.goto('/')
-  await page.getByRole('button', { name: '创建房间', exact: true }).click()
-  await page.getByRole('button', { name: '创建并进入' }).click()
-  await expect.poll(() => attempts).toEqual([approved.url, approved.url])
-})
-
-for (const unavailable of [false, true]) {
-  test(
-    unavailable
-      ? 'automatic selection retries the WS center if the first WS node cannot create a room'
-      : 'a published room stays on its selected node through reconnect and invitation renewal',
-    async ({ page }) => {
-      const center = unavailable ? ipCenter : official
-      await page.addInitScript(
-        (center) => {
-          localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '', server: '', center }))
-          Math.random = () => 0.75 // Pick the second of two nodes. Keys still use Web Crypto.
-        },
-        unavailable ? ipCenter.url : undefined,
-      )
-      let refreshes = 0
-      const chosen = unavailable ? plain : approved
-      await page.route(unavailable ? ipDirectory : directory, (route) => {
-        refreshes++
-        return route.fulfill({ headers, json: { nodes: [center, chosen] } })
-      })
-      const published: string[] = []
-      const created: string[] = []
-      let active: WebSocketRoute
-      await page.routeWebSocket(remoteSocket, (ws) => {
-        ws.onMessage((frame) => {
-          const msg = JSON.parse(String(frame))
-          if (ws.url() === new URL('/numbers', center.url).href) {
-            expect(msg.type).toBe('publish')
-            published.push(msg.url)
-            ws.send(JSON.stringify({ type: 'published', number: '123456789' }))
-            return
-          }
-          expect(msg.type).toBe('create')
-          created.push(ws.url())
-          if (unavailable && ws.url() === chosen.url) return ws.close()
-          active = ws
-          ws.send(JSON.stringify({ type: 'created', room: msg.room, owner: 'owner', link: true }))
-        })
-      })
-      await page.goto('/')
-      const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-      await click('创建房间')
-      await click('创建并进入')
-      const expected = unavailable ? ipCenter.url : approved.url
-      await expect.poll(() => published).toEqual([expected])
-      await click('邀请队友')
-      // Neither WS nor a third-party landing page may be given the invitation secret.
-      await expect(page.getByLabel('邀请链接', { exact: true })).toHaveCount(0)
-      const invitation = page.getByLabel('邀请', { exact: true })
-      if (unavailable) {
-        expect(created).toEqual([plain.url, ipCenter.url])
-        await expect(invitation).toHaveValue(/^WVI\.[\w-]+$/)
-        const encoded = await invitation.inputValue()
-        expect(Buffer.from(encoded.slice(4), 'base64url').toString()).toMatch(
-          /^ws:\/\/101\.42\.1\.164:18080\/ws#[\w-]{22}$/,
-        )
-        await expect(page.locator('dialog')).not.toContainText(ipCenter.name)
-      } else {
-        const original = await invitation.inputValue()
-        expect(original).toMatch(/^wss:\/\/node\.example\.org\/ws#[\w-]{22}$/)
-        await active!.close()
-        await expect.poll(() => published.length).toBe(2)
-        await expect(invitation).toHaveValue(original)
-        await click('撤销全部邀请')
-        await expect.poll(() => published.length).toBe(3)
-        await expect(invitation).not.toHaveValue(original)
-        expect(created).toEqual([approved.url, approved.url, approved.url])
-        expect(published).toEqual(created)
-      }
-      expect(refreshes).toBe(1)
-      expect(JSON.parse(await page.evaluate(() => localStorage.getItem('weavora')!)).server).toBe('')
-    },
+  await page.addInitScript(
+    (server) => localStorage.setItem('weavora', JSON.stringify({ server, signalMode: 'node', stun: '' })),
+    approved.url,
   )
-}
-
-test('a withdrawn selection stays offline even after a manual invitation is generated', async ({ page }) => {
-  await page.addInitScript((server) => {
-    localStorage.setItem('weavora', JSON.stringify({ name: '房主', stun: '', server, signalMode: 'node' }))
-  }, approved.url)
-  await page.route(directory, (route) => route.fulfill({ headers, json: { nodes: [official] } }))
-  const attempts: string[] = []
+  let refreshes = 0
+  await page.route(directory, (route) => {
+    refreshes++
+    return route.fulfill({ headers, json: { nodes: [official, approved] } })
+  })
+  const published: string[] = []
+  const created: string[] = []
+  const tickets = new Set<string>()
+  let active: WebSocketRoute
   await page.routeWebSocket(remoteSocket, (ws) => {
-    attempts.push(ws.url())
+    let authenticated = false
+    ws.onMessage((frame) => {
+      if (!authenticated) {
+        expect(String(frame)).toMatch(/^[a-f0-9]{64}$/)
+        expect(tickets.has(String(frame))).toBe(false)
+        tickets.add(String(frame))
+        authenticated = true
+        return
+      }
+      const msg = JSON.parse(String(frame))
+      if (ws.url() === new URL('/numbers', official.url).href) {
+        expect(msg.type).toBe('publish')
+        published.push(msg.url)
+        ws.send(JSON.stringify({ type: 'published', number: '123456789' }))
+        return
+      }
+      expect(msg.type).toBe('create')
+      created.push(ws.url())
+      active = ws
+      ws.send(JSON.stringify({ type: 'created', room: msg.room, owner: 'owner', link: true }))
+    })
   })
   await page.goto('/')
+  await signIntoLobby(page, '房主')
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('创建房间')
   await click('创建并进入')
-  await expect(page.locator('aside')).toContainText('已离线或移出目录')
+  await expect.poll(() => published).toEqual([official.url])
   await click('邀请队友')
-  await expect(page.getByLabel('邀请', { exact: true })).toHaveValue(/^WV1\./)
-  await click('自动邀请')
-  await expect(page.getByRole('dialog')).toContainText('已离线或移出目录')
-  expect(attempts).toEqual([])
+  const field = page.getByLabel('邀请', { exact: true })
+  const original = await field.inputValue()
+  expect(original).toMatch(/^WVI\.[\w-]+$/)
+  expect(Buffer.from(original.slice(4), 'base64url').toString()).toMatch(
+    /^wss:\/\/api\.weavora\.nullptr\.work\/ws#[\w-]{22}$/,
+  )
+  await active!.close()
+  await expect.poll(() => published.length).toBe(2)
+  await expect(field).toHaveValue(original)
+  await click('撤销全部邀请')
+  await expect.poll(() => published.length).toBe(3)
+  await expect(field).not.toHaveValue(original)
+  expect(created).toEqual([official.url, official.url, official.url])
+  expect(published).toEqual(created)
+  expect(tickets.size).toBe(6)
+  expect(refreshes).toBe(0)
 })

@@ -2,12 +2,33 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from './i18n'
 import { Activity, LoaderCircle } from 'lucide-react'
 import { post } from './platform'
+import type { Member } from './contract'
 import { err } from './shared'
 import './GameProbe.css'
 
 type Result = { sent: number; received: number; averageMs: number }
 
-export function GameProbe({ local, peer }: { local: string; peer: string }) {
+// Ordinary stats refreshes don't invalidate the result. A change of the
+// game address, route or helping peer does.
+export function gameProbeKey(local: string, peer: Member) {
+  const route =
+    peer.path === 'relay'
+      ? [peer.path, peer.via, peer.viaSecond].join('/')
+      : peer.path === 'turn'
+        ? 'turn'
+        : 'direct'
+  return [peer.id, peer.ip, local, route].join(':')
+}
+
+export function GameProbe({
+  local,
+  peer,
+  technical = false,
+}: {
+  local: string
+  peer: string
+  technical?: boolean
+}) {
   const request = useRef<AbortController | null>(null)
   const [result, setResult] = useState<Result>()
   const [error, setError] = useState('')
@@ -44,13 +65,16 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
               t('等待队友回复…')
             ) : result ? (
               <span className={complete ? 'green' : partial ? 'gold' : ''}>
-                {complete ? t('测试通过') : partial ? t('部分收到') : t('没收到队友的回复')} ·{' '}
-                {t('{received}/{sent} 次回复', { received: result.received, sent: result.sent })}
+                {complete ? t('测试通过') : partial ? t('连接不太稳定') : t('没收到队友的回复')}
+                {technical &&
+                  ' · ' + t('{received}/{sent} 次回复', { received: result.received, sent: result.sent })}
               </span>
             ) : error ? (
               t('未完成测试')
-            ) : (
+            ) : technical ? (
               t('自动测试 10 次，约需 4 秒')
+            ) : (
+              t('大约需要 4 秒')
             )}
           </div>
         </div>
@@ -59,12 +83,14 @@ export function GameProbe({ local, peer }: { local: string; peer: string }) {
           {busy ? t('测试中') : result || error ? t('重新测试') : t('测试联机')}
         </button>
       </div>
-      {result && (
+      {technical && result && (
         <div className="row">
           <span>
             {t('平均延迟　{time}', { time: result.received ? result.averageMs.toFixed(1) + ' ms' : '—' })}
           </span>
-          <span>{t('丢包　{loss}%', { loss: Math.round((1 - result.received / result.sent) * 100) })}</span>
+          <span>
+            {t('未收到回复　{loss}%', { loss: Math.round((1 - result.received / result.sent) * 100) })}
+          </span>
         </div>
       )}
       {error && <small role="alert">{error}</small>}

@@ -265,10 +265,7 @@ export class PeerRelay {
       if (p.active) {
         const s = p.active
         if (now - s.last > 14_000) this.end(s)
-        else {
-          s.sentAt = performance.now()
-          this.send(s, { type: 'ping', time: s.sentAt, counts: { ...s.delivery.sent } })
-        }
+        else this.ping(s)
       }
       if (me > id || p.pending || now - p.since < 5000) continue
       const choices = peers.flatMap((leg) => {
@@ -389,6 +386,12 @@ export class PeerRelay {
   private async sealed(s: Session, packet: object) {
     const data = await s.crypto.seal('control', encode.encode(JSON.stringify(packet)))
     this.write(s, Kind.control, data)
+  }
+  private ping(s: Session) {
+    const time = performance.now()
+    // A regular tick can follow the initial probe almost immediately.
+    if (s.sentAt !== undefined && time - s.sentAt < 1000) return
+    if (this.send(s, { type: 'ping', time, counts: { ...s.delivery.sent } })) s.sentAt = time
   }
   private send(s: Session, packet: object) {
     return this.ordered(s, () => this.sealed(s, packet))
@@ -608,7 +611,9 @@ export class PeerRelay {
         this.send(s, packet)
         if (both && p.active?.instance === prior) this.send(p.active, packet)
       },
-      activate: () => {},
+      activate: (rtt) => {
+        s.measured = rtt
+      },
       stop: (reason) => {
         if (p.pending !== s) return
         if (reason === 'drain' && this.live(s) && this.o.epoch() === epoch) this.activate(p, s)
@@ -654,12 +659,13 @@ export class PeerRelay {
       via: s.via,
       viaSecond: s.viaSecond,
       jitter: undefined,
-      relayPing: undefined,
+      relayPing: s.measured,
       family: undefined,
       ping: undefined,
       loss: undefined,
     })
     this.send(s, { type: 'user', user: this.o.user() })
+    if (s.measured === undefined) this.ping(s)
     if (s.nativeVoice) this.send(s, { type: 'nativeVoice' })
     else this.startVoice(s)
   }
@@ -672,7 +678,7 @@ export class PeerRelay {
       this.voice.start()
     } catch {
       this.voiceFallback(s.id)
-      this.o.error(t('中转语音不可用，请更新 WebView2。聊天和游戏仍可使用。'))
+      this.o.error(t('语音暂时不可用，请更新织界和系统组件。聊天和游戏仍可使用。'))
     }
   }
 

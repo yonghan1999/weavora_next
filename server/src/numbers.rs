@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::IpAddr,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 use tokio::{
@@ -299,7 +299,13 @@ async fn send(ws: &mut WebSocket, msg: Message) -> Result<()> {
         .map_err(|_| "offline")
 }
 
-async fn exchange(ws: &mut WebSocket, server: &Server, session: &mut Session) -> Result<()> {
+async fn exchange(
+    ws: &mut WebSocket,
+    server: &Server,
+    rooms: &super::Rooms,
+    access: Option<&crate::account::Access>,
+    session: &mut Session,
+) -> Result<()> {
     let check = || {
         if lease(server, &session.url) == Some(session.lease) {
             Ok(())
@@ -321,10 +327,12 @@ async fn exchange(ws: &mut WebSocket, server: &Server, session: &mut Session) ->
             }
             _ = sleep_until(read_until) => return Err("timeout"),
             _ = heartbeat.tick() => {
+                if !super::current(access).await { return Err("expired"); }
                 check()?;
                 send(ws, Message::Ping(Default::default())).await?;
             }
             msg = session.inbox.recv() => {
+                if !super::current(access).await { return Err("expired"); }
                 check()?;
                 send(ws, msg.ok_or("expired")?).await?;
                 if session.guest_id.is_some() {
@@ -336,9 +344,10 @@ async fn exchange(ws: &mut WebSocket, server: &Server, session: &mut Session) ->
                 Some(Ok(Message::Ping(_))) => {},
                 Some(Ok(Message::Text(data))) if session.guest_id.is_none() => {
                     commands.check(Instant::now(), 48)?;
+                    if !super::current(access).await { return Err("expired"); }
                     let command = serde_json::from_str(&data).map_err(|_| "invalid")?;
                     check()?;
-                    server.numbers.directory.lock().unwrap().decide(session.number, command, Instant::now())?;
+                    rooms.numbers.directory.lock().unwrap().decide(session.number, command, Instant::now())?;
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
                 _ => return Err("invalid"),
@@ -347,8 +356,14 @@ async fn exchange(ws: &mut WebSocket, server: &Server, session: &mut Session) ->
     }
 }
 
-async fn run(ws: &mut WebSocket, server: &Server, ip: IpAddr) -> Result<()> {
-    let directory = &server.numbers.directory;
+async fn run(
+    ws: &mut WebSocket,
+    server: &Server,
+    rooms: &super::Rooms,
+    ip: IpAddr,
+    access: Option<&crate::account::Access>,
+) -> Result<()> {
+    let directory = &rooms.numbers.directory;
     directory.lock().unwrap().admit(ip, Instant::now())?;
     let Some(Ok(Message::Text(raw))) = timeout(Duration::from_secs(10), ws.recv())
         .await
@@ -356,18 +371,27 @@ async fn run(ws: &mut WebSocket, server: &Server, ip: IpAddr) -> Result<()> {
     else {
         return Err("invalid");
     };
+    if !super::current(access).await {
+        return Err("expired");
+    }
     let first = serde_json::from_str(&raw).map_err(|_| "invalid")?;
     let mut session = directory
         .lock()
         .unwrap()
         .attach(first, Instant::now(), |url| lease(server, url))?;
-    let result = exchange(ws, server, &mut session).await;
+    let result = exchange(ws, server, rooms, access, &mut session).await;
     directory.lock().unwrap().detach(&session, Instant::now());
     result
 }
 
-pub(super) async fn client(mut ws: WebSocket, server: Arc<Server>, ip: IpAddr) {
-    if let Err(reason) = run(&mut ws, &server, ip).await {
+pub(super) async fn client(
+    mut ws: WebSocket,
+    server: &Server,
+    rooms: &super::Rooms,
+    ip: IpAddr,
+    access: Option<&crate::account::Access>,
+) {
+    if let Err(reason) = run(&mut ws, server, rooms, ip, access).await {
         let _ = send(&mut ws, text(json!({"type":"error","reason":reason}))).await;
     }
     let _ = send(&mut ws, Message::Close(None)).await;

@@ -1,3 +1,5 @@
+import { enterTools } from './developerFixture'
+import { signIntoLobby } from './emailFixture'
 import { expect, test, type Page } from '@playwright/test'
 import { audit } from './uiAudit'
 
@@ -19,6 +21,7 @@ async function desktop(page: Page, name: string, theme = 'iris') {
   )
   await page.routeWebSocket(/\/game\?ip=/, (ws) => ws.send('ready'))
   await page.goto('/#native=' + token)
+  await signIntoLobby(page, name)
 }
 
 test('only enabled peers can test game UDP; show measured loss and clear results on disconnect', async ({
@@ -67,12 +70,11 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     expect(requests).toEqual([])
     await click(host, '测试联机')
     const probe = host.locator('.game-probe')
-    await expect(probe).toContainText('部分收到 · 9/10 次回复')
+    await expect(probe).toContainText('连接不太稳定')
     await expect(probe).toContainText('暂停下载')
     await audit(host, 'game-partial-zh')
     await expect(probe.locator('.green')).toHaveCount(0)
-    await expect(host.locator('.game-probe')).toContainText('27.4 ms')
-    await expect(host.locator('.game-probe')).toContainText('丢包　10%')
+    await expect(probe).not.toContainText(/27\.4 ms|未收到回复|10%|9\/10/)
     expect(requests).toEqual([
       [
         'POST',
@@ -85,7 +87,7 @@ test('only enabled peers can test game UDP; show measured loss and clear results
     ])
     await click(host, '重新测试')
     await expect(host.locator('.game-probe')).toContainText('没收到队友的回复')
-    await expect(host.locator('.game-probe')).toContainText('丢包　100%')
+    await expect(probe).not.toContainText('未收到回复　100%')
     // The host switches language without leaving the game or changing
     // the remote player name. The probe still uses the same local API.
     await host.evaluate(async () => {
@@ -94,10 +96,10 @@ test('only enabled peers can test game UDP; show measured loss and clear results
       setLanguage('en')
     })
     await expect(probe).toContainText('No response')
-    await expect(probe).toContainText('Packet loss 100%')
+    await expect(probe).not.toContainText('No reply 100%')
     await expect(probe).not.toContainText(/[\p{Script=Han}]/u)
     await probe.getByRole('button').click()
-    await expect(probe).toContainText('Partial response · 1/10 replies')
+    await expect(probe).toContainText('Unstable connection')
     await expect(probe).toContainText('pause downloads')
     await expect(probe.locator('.green')).toHaveCount(0)
     await expect(probe).not.toContainText(/[\p{Script=Han}]/u)
@@ -111,14 +113,14 @@ test('only enabled peers can test game UDP; show measured loss and clear results
       expect(await probe.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     }
     await probe.getByRole('button').click()
-    await expect(probe.locator('.green')).toContainText('Connected · 10/10 replies')
+    await expect(probe.locator('.green')).toContainText('Connected')
     await expect(probe).not.toContainText('pause downloads')
     await host.evaluate(async () => {
       const path = '/src/i18n.ts'
       const { setLanguage }: typeof import('../src/i18n') = await import(path)
       setLanguage('zh-CN')
     })
-    await expect(probe).toContainText('测试通过 · 10/10 次回复')
+    await expect(probe).toContainText('测试通过')
     await audit(host, 'game-success-zh')
     await click(guest, '断开连接')
     await expect(host.locator('.game-probe')).toHaveCount(0)
@@ -165,17 +167,22 @@ test('game checks survive routine stats refreshes but never carry over to a diff
   await expect(probe).toContainText('测试通过')
   await audit(page, 'game-direct-zh')
   await page.evaluate(() => window.dispatchEvent(new Event('direct-stats')))
-  const routeSummary = page.locator('.game-details summary')
-  await expect(routeSummary).toContainText('已直连 · 28 ms')
+  await expect(page.getByRole('dialog')).not.toContainText(/28 ms|连接详情/)
   await expect(probe).toContainText('测试通过')
   for (const route of ['via-team', 'via-peer', 'via-server']) {
     await page.evaluate((name) => window.dispatchEvent(new Event(name)), route)
-    await expect(routeSummary).toContainText(route === 'via-server' ? '服务器中转' : '通过 队友 中转')
-    await expect(routeSummary).not.toContainText('已直连')
-    await expect(probe).toContainText('自动测试 10 次')
+    await expect(page.getByRole('dialog')).not.toContainText(/在帮忙连接|28 ms/)
+    await expect(probe).toContainText('大约需要 4 秒')
     await click(page, '测试联机')
     await expect(probe).toContainText('测试通过')
   }
+  await page.keyboard.press('Escape')
+  await enterTools(page, true)
+  await expect(page.locator('.dev-room')).toContainText('turn')
+  await click(page, '测试联机')
+  await expect(page.locator('.dev-room')).toContainText('12.0 ms')
+  await expect(page.locator('.dev-room')).toContainText('10/10 次回复')
+  await expect(page.locator('.dev-room')).toContainText('未收到回复　0%')
 })
 
 test('a late packet from the previous room cannot reach a new game link', async ({ page }) => {

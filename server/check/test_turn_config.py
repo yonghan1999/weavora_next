@@ -44,7 +44,7 @@ class TurnConfig(unittest.TestCase):
         for line in ("external-ip=8.8.8.8/10.1.2.3", "no-cli", "no-stun", "no-tcp-relay",
                      "no-dtls", "no-tlsv1", "no-tlsv1_1", "no-multicast-peers", "use-auth-secret",
                      "denied-peer-ip=9.0.0.0-9.255.255.255", "denied-peer-ip=127.0.0.0-127.255.255.255",
-                     "denied-peer-ip=169.254.0.0-169.254.255.255", "user-quota=8", "total-quota=160",
+                     "denied-peer-ip=169.254.0.0-169.254.255.255", "user-quota=24", "total-quota=160",
                      "max-bps=1000000", "bps-capacity=10000000", "tls-listening-port=5349"):
             self.assertTrue(line in conf.splitlines(), line)
         env = self.out / "turn.env"

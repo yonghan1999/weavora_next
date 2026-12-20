@@ -5,6 +5,7 @@ function pair(drop: (frame: SwitchFrame, from: number) => boolean = () => false)
   let now = 0,
     serial = 0
   const activated = [0, 0],
+    measured: number[][] = [[], []],
     stopped: string[][] = [[], []]
   const pending: { packet: SwitchFrame; from: number }[] = []
   const endpoints = [0, 1].map(
@@ -18,7 +19,8 @@ function pair(drop: (frame: SwitchFrame, from: number) => boolean = () => false)
         send(packet) {
           if (!drop(packet, from)) pending.push({ packet, from })
         },
-        activate() {
+        activate(rtt) {
+          measured[from].push(rtt)
           activated[from]++
         },
         stop(reason) {
@@ -28,6 +30,7 @@ function pair(drop: (frame: SwitchFrame, from: number) => boolean = () => false)
   )
   return {
     activated,
+    measured,
     stopped,
     endpoints,
     run(ms: number, game = false, ready = true) {
@@ -46,6 +49,7 @@ test('a missed ready, commit, ack or confirmation retries the same transaction o
     p.run(9000)
     expect(used).toBe(true)
     expect(p.activated, lost).toEqual([1, 1])
+    expect(p.measured, lost).toEqual([[10], [10]])
     expect(p.stopped, lost).toEqual([['drain'], ['drain']])
   }
 })
@@ -55,6 +59,7 @@ test('a partition, a missing game proof or a stale transaction never promotes an
   p.endpoints[0].receive({ type: 'switch', call: 'next', prior: 'stale', action: 'ack' }, true)
   p.run(11_000, true, false)
   expect(p.activated).toEqual([0, 0])
+  expect(p.measured).toEqual([[], []])
   expect(p.stopped).toEqual([['abort'], ['abort']])
   const q = pair(({ action }) => action === 'ack')
   q.run(11_000)

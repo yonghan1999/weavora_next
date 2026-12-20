@@ -17,6 +17,7 @@ for (const mode of ['direct', 'blocked direct routes', 'no discovery', 'first po
       test.skip(relay && (!port || !process.env.WEAVORA_TEST_TURN_SECRET), 'Requires isolated coturn')
       const service = {
         signal: club.signal,
+        ticket: club.ticket,
         publicUrl: 'ws://9.9.9.9:18080/ws',
         turnUrl: testTurnUrl(port || 3478),
       }

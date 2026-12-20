@@ -6,9 +6,9 @@
 
 双方准备好同一版本的织界 Windows 10/11 x64 客户端、相同的游戏版本和模组。游戏联机会让同房间已开启联机的队友访问你电脑上允许联网的服务。只和信任的人开启，保持防火墙开启。
 
-1. **进入同一个织界房间。** 各自在底栏点「开始连接」，按 Windows 提示授权。只有自己开启时会显示「等待队友联机」。看到「已连接」就可以回到游戏了。
+1. **进入同一个织界房间。** 点房间名静音加入，再各自点「开启联机」（临时组队点「开始连接」），按 Windows 提示授权。只有自己开启时会显示「等待队友联机」。看到「已连接」就可以回到游戏了。
 2. **在游戏里建房和加入。** 一人建房，其他人打开游戏的局域网列表。游戏开服者可以是任何队友，同一织界房间内换人建房无需重新连接。
-3. **结束后点「断开连接」。** 离开织界房间也会自动停止联机。只退出游戏时，织界会保留连接，便于再开一局。
+3. **结束后点「关闭联机」。** 这样还能接着聊。临时组队用「断开连接」。退房也会自动停止联机。只退出游戏时，织界会保留连接，便于再开一局。
 
 **游戏要求输入地址时**，点开服队友的头像，点击「游戏地址」旁的数字复制。在游戏的「直接连接」或「通过 IP 加入」中粘贴，按游戏要求输入端口。房间邀请只用于进入织界。
 
@@ -39,7 +39,7 @@
 | --- | --- |
 | 看不到「测试联机」 | 双方是否在同一房间、都已开启联机，并且都能看到自己的游戏地址？ |
 | 提示地址冲突 | 请房主重建联机会话以更换网段，或请网络管理员检查 VPN 是否与游戏地址重叠。 |
-| 没收到回复或丢包较多 | 双方各测一次。确认版本一致、防火墙允许织界使用虚拟网络、UDP 45320 没有被其他程序占用。点「断开连接」，再点「开始连接」后重测。 |
+| 没收到回复或丢包较多 | 双方各测一次。确认版本一致、防火墙允许织界使用虚拟网络、UDP 45320 没有被其他程序占用。关闭联机再开启后重测。 |
 | 测试通过，找不到服务器 | 游戏可能只向实体网卡广播。用开服玩家的游戏地址直接连接，并检查游戏是否监听虚拟网卡。 |
 | 能找到服务器，但进不去 | 重新核对游戏端口、版本、模组和密码，确认 Windows 防火墙允许对应游戏联网。 |
 | 系统 ping 没反应 | 织界只转发游戏用的 IPv4 TCP 和 UDP。请使用内置「测试联机」和实际游戏验证。 |
@@ -50,9 +50,9 @@
 
 Use matching versions of Weavora Lite for 64-bit Windows 10 or 11, the game and any mods. Game link can expose services allowed by your firewall to other players who have enabled it. Only enable it with people you trust and keep the firewall on.
 
-1. **Join the same Weavora room.** Each player selects **Connect** and approves the Windows prompt. Wait for **Connected**.
+1. **Join the same Weavora room.** Select the room name to join with your mic muted. Each player selects **Start LAN** (**Connect** in a quick game) and approves the Windows prompt. Wait for **Connected**.
 2. **Host or join in the game.** One player creates a LAN game and others join from the LAN list. Any player can host the next game without reconnecting to Weavora.
-3. **Select Disconnect when finished.** Leaving the room also turns off Game link. Closing only the game keeps the link available for the next round.
+3. **Select Stop LAN to keep talking.** In a quick game, select **Disconnect**. Leaving the room also turns off Game link. Closing only the game keeps the link available for the next round.
 
 **If the game requires an address**, click the game host’s avatar and copy their **Game address**. Paste it into the game’s direct connection field and supply the port if required.
 

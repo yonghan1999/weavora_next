@@ -1,6 +1,7 @@
+import { signIntoLobby } from './emailFixture'
 import { expect, test } from '@playwright/test'
 
-test('local IPv6 assistance is a device preference and does not run in settings or in LAN mode', async ({
+test('local IPv6 assistance never starts while viewing or changing connection preferences', async ({
   page,
 }) => {
   let helpers = 0
@@ -15,22 +16,17 @@ test('local IPv6 assistance is a device preference and does not run in settings 
   })
   const settings = async () => {
     await page.goto('/#native=' + 'b'.repeat(64))
+    await signIntoLobby(page, '房主')
     await page.getByTitle('网络设置').click()
-    await page.getByText('高级网络设置', { exact: true }).click()
+    await expect(page.locator('.network-options')).not.toContainText(/IPv6|STUN/)
   }
   await settings()
-  const toggle = page.getByRole('switch', { name: '辅助查找 IPv6 直连线路' })
+  const toggle = page.getByRole('switch', { name: '联机辅助' })
   await expect(toggle).toBeChecked()
   await toggle.uncheck()
   await page.getByRole('button', { name: '完成', exact: true }).click()
-  await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).discoverIPv6))
-    .toBe(false)
-  await page.goto('/mark.svg')
-  await settings()
+  await page.getByTitle('网络设置').click()
   await expect(toggle).not.toBeChecked()
-  await page.getByRole('button', { name: '同一网络', exact: true }).click()
-  await expect(toggle).toHaveCount(0)
   expect(helpers).toBe(0)
 })
 

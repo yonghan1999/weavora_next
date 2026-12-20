@@ -1,3 +1,4 @@
+import { signIntoLobby } from './emailFixture'
 import { expect, test } from '@playwright/test'
 
 test('an inconclusive lobby check offers another network in either language', async ({ page }) => {
@@ -15,6 +16,7 @@ test('an inconclusive lobby check offers another network in either language', as
     Object.defineProperty(window, 'RTCPeerConnection', { value: EmptyProbe })
   })
   await page.goto('/')
+  await signIntoLobby(page, 'Player')
   await page.getByRole('button', { name: '检测连接', exact: true }).click()
   const result = page.locator('.internet [aria-live]')
   await expect(result).toContainText('确认能上网，或换个网络再试')
@@ -26,7 +28,7 @@ test('an inconclusive lobby check offers another network in either language', as
 
 for (const language of ['zh-CN', 'en'] as const) {
   test(
-    'failed invites avoid assuming a network type and keep address families in details, ' + language,
+    'failed invites avoid assuming a network type and offer plain-language recovery, ' + language,
     async ({ page }) => {
       await page.goto('/mark.svg')
       const issues = await page.evaluate(async (language) => {
@@ -57,12 +59,10 @@ for (const language of ['zh-CN', 'en'] as const) {
         expect(advice).not.toMatch(/热点|hotspot|协议|protocol|不匹配|incompatible|IPv[46]|\bNAT\b|STUN/i)
       }
       expect(issues.missing.advice).toContain(english ? 'Teammate' : '队友')
-      expect(issues.different.candidates).toContain(
-        english ? 'Host IPv4 · Teammate IPv6' : '房主　IPv4　·　队友　IPv6',
-      )
-      expect(issues.different.candidates).toContain(english ? 'on this attempt' : '这次')
-      expect(issues.different.candidates).not.toMatch(/没有共同|no common protocol/i)
-      expect(issues.multiple.candidates).toContain(english ? 'multiple ports' : '多个映射端口')
+      for (const issue of Object.values(issues)) {
+        expect(issue.candidates).toBe(english ? 'The connection did not finish.' : '连接没有完成。')
+        expect(JSON.stringify(issue)).not.toMatch(/IPv[46]|STUN|TURN|NAT|映射端口|直连|中转/)
+      }
       expect(issues.multiple.advice).toContain(english ? 'Teammate' : '队友')
       expect(issues.both.advice).toContain(english ? 'Either player' : '一方')
     },

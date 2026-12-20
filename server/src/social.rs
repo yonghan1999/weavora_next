@@ -16,6 +16,7 @@ const ONLINE: i64 = 60_000;
 const DELIVERY: i64 = 120_000;
 
 pub(crate) fn schema(db: &Connection) -> rusqlite::Result<()> {
+    crate::attachments::schema(db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS friendships(
             a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -38,7 +39,7 @@ pub(crate) fn schema(db: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS temp.presence_expiry ON presence(expires);
         CREATE TEMP TABLE IF NOT EXISTS whispers(
             id TEXT PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL,
-            text TEXT NOT NULL, sent INTEGER NOT NULL, expires INTEGER NOT NULL
+            text TEXT NOT NULL, sent INTEGER NOT NULL, expires INTEGER NOT NULL,media_meta TEXT
         );
         CREATE INDEX IF NOT EXISTS temp.delivery_expiry ON whispers(expires);
         CREATE INDEX IF NOT EXISTS temp.inboxes ON whispers(recipient);
@@ -75,8 +76,8 @@ fn list(tx: &Transaction<'_>, me: &str) -> Api {
     let mut q = tx
         .prepare(
             "SELECT u.id,u.name,f.accepted,f.sender,
-            CASE WHEN p.status IN ('online','away','busy') THEN p.status ELSE 'offline' END
-        FROM friendships f JOIN users u ON u.id=CASE WHEN f.a=?1 THEN f.b ELSE f.a END
+            CASE WHEN p.status IN ('online','away','busy') THEN p.status ELSE 'offline' END,u.player_id
+        FROM friendships f JOIN players u ON u.id=CASE WHEN f.a=?1 THEN f.b ELSE f.a END
         LEFT JOIN presence p ON p.user_id=u.id
         WHERE f.a=?1 OR f.b=?1 ORDER BY u.name,u.id",
         )
@@ -84,6 +85,7 @@ fn list(tx: &Transaction<'_>, me: &str) -> Api {
     let mut rows = q.query([me]).map_err(internal)?;
     while let Some(row) = rows.next().map_err(internal)? {
         let mut user = json!({"id":row.get::<_,String>(0).map_err(internal)?,
+                            "playerId":row.get::<_,String>(5).map_err(internal)?,
                             "name":row.get::<_,String>(1).map_err(internal)?});
         if row.get::<_, bool>(2).map_err(internal)? {
             let status = row.get::<_, String>(4).map_err(internal)?;
@@ -97,19 +99,32 @@ fn list(tx: &Transaction<'_>, me: &str) -> Api {
         }
     }
     let mut q=tx.prepare(
-        "SELECT u.id,u.name FROM blocks b JOIN users u ON u.id=b.target WHERE b.owner=?1 ORDER BY u.name,u.id",
+        "SELECT u.id,u.name,u.player_id FROM blocks b JOIN players u ON u.id=b.target WHERE b.owner=?1 ORDER BY u.name,u.id",
     ).map_err(internal)?;
     let mut rows = q.query([me]).map_err(internal)?;
     while let Some(row) = rows.next().map_err(internal)? {
         blocked.push(json!({"id":row.get::<_,String>(0).map_err(internal)?,
+                            "playerId":row.get::<_,String>(2).map_err(internal)?,
                             "name":row.get::<_,String>(1).map_err(internal)?}));
     }
     Ok(json!({"friends":friends,"incoming":incoming,"outgoing":outgoing,"blocked":blocked}))
 }
 
+fn require_online(tx: &Transaction<'_>, other: &str, now: i64) -> Api<()> {
+    let online: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM presence WHERE user_id=?1 AND status<>'invisible' AND expires>?2)",
+        params![other, now],
+        |r| r.get(0),
+    ).map_err(internal)?;
+    if !online {
+        return Err("offline");
+    }
+    Ok(())
+}
+
 fn send(tx: &Transaction<'_>, me: &str, other: &str, body: &Value, now: i64) -> Api {
     let text = body["text"].as_str().ok_or("invalid_request")?.trim();
-    if text.is_empty()
+    if (text.is_empty() && body.get("attachmentId").is_none())
         || text.chars().count() > 500
         || text
             .chars()
@@ -117,13 +132,11 @@ fn send(tx: &Transaction<'_>, me: &str, other: &str, body: &Value, now: i64) -> 
     {
         return Err("invalid_request");
     }
-    let online:bool=tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM presence WHERE user_id=?1 AND status<>'invisible' AND expires>?2)",
-        params![other,now],|r|r.get(0),
-    ).map_err(internal)?;
-    if !online {
-        return Err("offline");
+    if body.get("attachmentId").is_some() && crate::attachments::sent_dm(tx, me, other, body, now)?
+    {
+        return Ok(json!({"ok":true}));
     }
+    require_online(tx, other, now)?;
     // Rate-limit independently of consumption so a fast reader cannot bypass
     // the budget. Store at most 64 per inbox and 2048 across the process.
     let allowed = tx
@@ -136,12 +149,13 @@ fn send(tx: &Transaction<'_>, me: &str, other: &str, body: &Value, now: i64) -> 
     if allowed == 0 {
         return Err("busy");
     }
+    let meta = crate::attachments::publish(tx, me, other, true, body, now)?;
     let sent = tx
         .execute(
-            "INSERT INTO whispers(id,sender,recipient,text,sent,expires)
-        SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*) FROM whispers)<2048
+            "INSERT INTO whispers(id,sender,recipient,text,sent,expires,media_meta)
+        SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT count(*) FROM whispers)<2048
         AND (SELECT count(*) FROM whispers WHERE recipient=?3)<64",
-            params![id()?, me, other, text, now, now + DELIVERY],
+            params![id()?, me, other, text, now, now + DELIVERY, meta],
         )
         .map_err(internal)?;
     if sent == 0 {
@@ -153,16 +167,17 @@ fn send(tx: &Transaction<'_>, me: &str, other: &str, body: &Value, now: i64) -> 
 fn inbox(tx: &Transaction<'_>, me: &str) -> Api {
     let mut q = tx
         .prepare(
-            "SELECT w.id,w.sender,w.text,w.sent FROM whispers w JOIN friendships f
+            "SELECT w.id,w.sender,w.text,w.sent,w.media_meta FROM whispers w JOIN friendships f
           ON f.a=min(w.sender,?1) AND f.b=max(w.sender,?1)
          WHERE w.recipient=?1 AND f.accepted=1 ORDER BY w.sent,w.rowid",
         )
         .map_err(internal)?;
     let messages = q
         .query_map([me], |r| {
-            Ok(
+            crate::attachments::message(
                 json!({"id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,
                   "text":r.get::<_,String>(2)?,"time":r.get::<_,i64>(3)?}),
+                r.get(4)?,
             )
         })
         .map_err(internal)?
@@ -174,6 +189,11 @@ fn inbox(tx: &Transaction<'_>, me: &str) -> Api {
 }
 
 fn clear_pair(tx: &Transaction<'_>, a: &str, b: &str) -> Api<()> {
+    tx.execute(
+        "DELETE FROM media WHERE dm=1 AND ((author=?1 AND target=?2) OR (author=?2 AND target=?1))",
+        [a, b],
+    )
+    .map_err(internal)?;
     tx.execute("DELETE FROM friendships WHERE a=?1 AND b=?2", [a, b])
         .map_err(internal)?;
     tx.execute(
@@ -222,7 +242,28 @@ pub(crate) fn dispatch(
         "inbox" => return inbox(tx, me),
         _ => {}
     }
-    let other = identifier(body, "userId")?;
+    // Only exact friend searches and requests accept public player numbers.
+    // Resolve to the account key before checking self, blocks and consent.
+    let resolved: String;
+    let other = if matches!(action, "search" | "request")
+        && let Some(number) = body["userId"].as_str()
+        && number.len() == 8
+        && !number.starts_with('0')
+        && number.bytes().all(|n| n.is_ascii_digit())
+    {
+        resolved = tx
+            .query_row(
+                "SELECT user_id FROM player_ids WHERE player_id=?1 AND user_id IS NOT NULL",
+                [number],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or("not_found")?;
+        resolved.as_str()
+    } else {
+        identifier(body, "userId")?
+    };
     if other == me {
         return Err("invalid_request");
     }
@@ -235,8 +276,12 @@ pub(crate) fn dispatch(
         .map_err(internal)?;
         return Ok(json!({"ok":true}));
     }
-    let name: String = tx
-        .query_row("SELECT name FROM users WHERE id=?1", [other], |r| r.get(0))
+    let (name, player_id): (String, String) = tx
+        .query_row(
+            "SELECT name,player_id FROM players WHERE id=?1",
+            [other],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
         .map_err(internal)?
         .ok_or("not_found")?;
@@ -257,7 +302,7 @@ pub(crate) fn dispatch(
         return Err("not_found");
     }
     if action == "search" {
-        return Ok(json!({"user":{"id":other,"name":name}}));
+        return Ok(json!({"user":{"id":other,"name":name,"playerId":player_id}}));
     }
     let pair = tx
         .query_row(
@@ -295,6 +340,12 @@ pub(crate) fn dispatch(
         ("reject", Some((false, sender))) if sender == other => clear_pair(tx, a, b)?,
         ("remove", Some((true, _))) => clear_pair(tx, a, b)?,
         ("remove" | "cancel" | "reject", None) => {}
+        ("prepare" | "upload" | "discard" | "download", Some((true, _))) => {
+            if action == "prepare" {
+                require_online(tx, other, now)?;
+            }
+            return crate::attachments::transfer(tx, me, other, true, action, body, now);
+        }
         ("send", Some((true, _))) => return send(tx, me, other, body, now),
         _ => return Err("forbidden"),
     }

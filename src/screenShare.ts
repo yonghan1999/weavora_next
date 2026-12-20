@@ -254,7 +254,7 @@ export class ScreenShare {
 
   async start(ids: string[], quality: ScreenQuality = defaultScreenQuality, shareAudio = false) {
     if (this.closed || this.session) throw Error(t('请先结束当前共享'))
-    if (!navigator.mediaDevices?.getDisplayMedia) throw Error(t('当前环境无法共享屏幕，请更新 WebView2'))
+    if (!navigator.mediaDevices?.getDisplayMedia) throw Error(t('暂时无法共享屏幕，请更新系统组件。'))
     if (!ids.length) throw Error(t('请先选择要共享给的队友'))
     const recipients = ids.map((id) => {
       const peer = this.peers.get(id)

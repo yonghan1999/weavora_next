@@ -24,9 +24,12 @@ use tokio::sync::Semaphore;
 
 #[path = "account_http.rs"]
 mod http;
+pub(crate) use http::local_request;
 pub use http::route;
 #[path = "account_password.rs"]
 mod password;
+#[path = "player_id.rs"]
+pub(crate) mod player_id;
 #[cfg(test)]
 #[path = "account_tests.rs"]
 mod tests;
@@ -219,6 +222,72 @@ struct State {
     ip_test: bool,
 }
 
+// A socket retains the session and account identifiers. Never put a reusable account
+// secret into a signaling message, a URL, or a room's forwarded payload.
+pub(crate) struct Access {
+    pub(crate) player: String,
+    state: Arc<Mutex<State>>,
+    id: String,
+}
+
+impl Access {
+    pub async fn live(&self) -> bool {
+        let state = self.state.clone();
+        let id = self.id.clone();
+        tokio::task::spawn_blocking(move || {
+            state
+                .lock()
+                .is_ok_and(|s| s.active(&id, now_ms()).is_some())
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
+impl Accounts {
+    pub async fn redeem(&self, ticket: &str, numbers: bool, test: bool) -> Option<Access> {
+        if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let state = if test {
+            self.ip_test.as_ref()?.state.clone()
+        } else {
+            self.state.clone()
+        };
+        let hash = digest(ticket);
+        let slot = self.requests.clone().try_acquire_owned().ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let (id, player) = state.lock().ok()?.redeem(hash, numbers, now_ms())?;
+            Some(Access { state, id, player })
+        })
+        .await
+        .ok()?
+    }
+}
+
+impl State {
+    fn active(&self, id: &str, now: i64) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT s.user_id FROM sessions s LEFT JOIN session_activity a ON s.id=a.id
+             WHERE s.id=?1 AND s.expires_at>?2 AND
+             (s.idle_until IS NULL OR coalesce(a.deadline,s.idle_until)>?2)",
+                params![id, now],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+
+    fn redeem(&self, hash: [u8; 32], numbers: bool, now: i64) -> Option<(String, String)> {
+        let id: String = self.conn.query_row(
+            "DELETE FROM socket_tickets WHERE hash=? AND numbers=? AND deadline>? RETURNING session_id",
+            params![hash,numbers,now], |row| row.get(0)
+        ).ok()?;
+        self.active(&id, now).map(|user| (id, user))
+    }
+}
+
 enum Work<'a> {
     Ready(Reply),
     Password(password::Attempt<'a>),
@@ -281,9 +350,17 @@ fn session(tx: &Transaction<'_>, token: &str, now: i64) -> Api<Session> {
 }
 
 fn user(tx: &Transaction<'_>, me: &str) -> Api<Value> {
-    db(tx.query_row("SELECT id,name,email FROM users WHERE id=?",[me],|row|{
-        Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"email":row.get::<_,String>(2)?}))
-    }))
+    db(tx.query_row(
+        "SELECT u.id,u.name,u.email,p.player_id FROM users u
+         JOIN player_ids p ON p.user_id=u.id WHERE u.id=?1",
+        [me],
+        |row| {
+            Ok(
+                json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,
+                       "email":row.get::<_,String>(2)?,"playerId":row.get::<_,String>(3)?}),
+            )
+        },
+    ))
 }
 
 fn email(value: &Value) -> Api<String> {
@@ -340,15 +417,12 @@ impl State {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut state = Self::new(Connection::open_with_flags(path, flags)?)?;
-        if ip_test {
-            // Test identities survive a restart, test login sessions never do.
-            state.conn.execute("DELETE FROM sessions", [])?;
-            state.ip_test = true;
-        }
+        // The store, not the lifetime of the process, separates the two sites.
+        state.ip_test = ip_test;
         Ok(Arc::new(Mutex::new(state)))
     }
 
-    fn new(conn: Connection) -> rusqlite::Result<Self> {
+    fn new(mut conn: Connection) -> Result<Self, Box<dyn std::error::Error>> {
         conn.execute_batch(
             "PRAGMA foreign_keys=ON;
             PRAGMA temp_store=MEMORY;
@@ -366,8 +440,13 @@ impl State {
             CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id,created_at);
             CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires_at);
             CREATE INDEX IF NOT EXISTS session_idle ON sessions(idle_until) WHERE idle_until IS NOT NULL;
-             CREATE TEMP TABLE session_activity(id TEXT PRIMARY KEY,deadline INTEGER NOT NULL);",
+             CREATE TEMP TABLE session_activity(id TEXT PRIMARY KEY,deadline INTEGER NOT NULL);
+             CREATE TEMP TABLE socket_tickets(hash BLOB PRIMARY KEY, session_id TEXT NOT NULL,
+                numbers INTEGER NOT NULL, deadline INTEGER NOT NULL);
+             CREATE INDEX socket_expiry ON socket_tickets(deadline);
+             CREATE INDEX socket_session ON socket_tickets(session_id);",
         )?;
+        player_id::schema(&mut conn)?;
         rooms::schema(&conn)?;
         social::schema(&conn)?;
         // SQLite foreign keys cannot cross from these in-memory tables into
@@ -376,6 +455,7 @@ impl State {
         conn.execute_batch(
             "CREATE TEMP TRIGGER drop_room_access AFTER DELETE ON main.sessions BEGIN
                 DELETE FROM session_activity WHERE id=OLD.id;
+                DELETE FROM socket_tickets WHERE session_id=OLD.id;
                 DELETE FROM live_rooms WHERE host_session=OLD.id;
                 DELETE FROM entry_proofs WHERE session_id=OLD.id;
                 DELETE FROM verified_peers WHERE session_id=OLD.id;
@@ -415,7 +495,10 @@ impl State {
             .strip_prefix("/v1/")
             .and_then(|s| s.split_once('/'))
             .ok_or(BAD)?;
-        if !body.is_object() || (self.ip_test && body.get("password").is_some()) {
+        if !body.is_object()
+            || (self.ip_test && body.get("password").is_some())
+            || (!self.ip_test && body.get("testCredential").is_some())
+        {
             return Err(BAD);
         }
         let Self {
@@ -426,25 +509,45 @@ impl State {
         let tx = db(conn.transaction())?;
         let signing_in = password::route(path);
         let public = signing_in
+            || path == "/v1/account/status"
             || (path == "/v1/account/code"
-                && matches!(
-                    body["purpose"].as_str(),
-                    Some("login" | "register" | "reset")
-                ));
+                && matches!(body["purpose"].as_str(), Some("register" | "reset")));
         let auth = (!public).then(|| session(&tx, token, now));
+        let media =
+            matches!(section, "rooms" | "social") && matches!(action, "upload" | "download");
         codes.admit(
             ip,
+            media,
             auth.as_ref().and_then(|a| a.as_ref().ok()),
-            signing_in || (section == "account" && matches!(action, "email" | "delete")),
+            signing_in
+                || (section == "rooms" && action == "redeem")
+                || (section == "account" && matches!(action, "email" | "delete")),
             now,
         )?;
+        if media && matches!(auth, Some(Ok(_))) {
+            // Keep room renewals and text usable during large transfers.
+            let window = if action == "download" {
+                &mut codes.downloads
+            } else {
+                &mut codes.uploads
+            };
+            window.take(now, 1000, 12).map_err(|_| "media_wait")?;
+        }
+        if !media {
+            crate::attachments::sweep(&tx, now)?;
+        }
         let reply = match (section, action) {
+            ("account", "status") => {
+                if !token.is_empty() || !body.as_object().is_some_and(|v| v.is_empty()) {
+                    return Err(BAD);
+                }
+                Reply::Json(json!({"login":"password", "rememberDays":SESSION/(24*60*MINUTE)}))
+            }
             ("account", "code") => {
                 let address = email(&body["email"])?;
                 let purpose = body["purpose"].as_str().ok_or(BAD)?;
                 let scope = match purpose {
-                    "login" if *ip_test => String::new(),
-                    "register" | "reset" if !*ip_test => String::new(),
+                    "register" | "reset" => String::new(),
                     "change" | "delete" | "new" => {
                         let auth = auth.ok_or(AUTH)??;
                         if (purpose == "new") == (address == auth.email) {
@@ -456,12 +559,8 @@ impl State {
                 };
                 Reply::Email(codes.issue(ip, address, purpose, scope, now)?)
             }
-            ("account", "login") if *ip_test => Reply::Json(test_login(&tx, codes, body, now)?),
             _ if signing_in => {
-                if *ip_test {
-                    return Err(BAD);
-                }
-                return password::Attempt::prepare(&tx, codes, action, body, now)
+                return password::Attempt::prepare(&tx, codes, action, body, now, *ip_test)
                     .map(Work::Password);
             }
             _ => {
@@ -485,19 +584,6 @@ impl State {
     }
 }
 
-fn test_login(tx: &Transaction<'_>, codes: &mut Codes, body: &Value, now: i64) -> Api<Value> {
-    let address = email(&body["email"])?;
-    let options = SessionOptions::parse(body, false)?;
-    let name = body.get("name").map(|n| label(n, 20)).transpose()?;
-    codes.verify(&address, "login", "", &body["code"], now)?;
-    codes.consume(&address, "login");
-    let user_id = match find_user(tx, &address)? {
-        Some(uid) => uid,
-        None => create_user(tx, &address, name, now)?,
-    };
-    start_session(tx, &user_id, options, now)
-}
-
 fn find_user(tx: &Transaction<'_>, address: &str) -> Api<Option<String>> {
     db(tx
         .query_row("SELECT id FROM users WHERE email=?", [address], |row| {
@@ -515,6 +601,7 @@ fn create_user(tx: &Transaction<'_>, address: &str, name: Option<&str>, now: i64
         "INSERT INTO users(id,name,email,created_at) VALUES(?,?,?,?)",
         params![uid, name, address, now],
     ))?;
+    player_id::assign(tx, &uid).map_err(|_| INTERNAL)?;
     Ok(uid)
 }
 
@@ -524,13 +611,12 @@ struct SessionOptions<'a> {
 }
 
 impl<'a> SessionOptions<'a> {
-    fn parse(body: &'a Value, allow_remember: bool) -> Api<Self> {
-        let remember = allow_remember
-            && body
-                .get("remember")
-                .map(|v| v.as_bool().ok_or(BAD))
-                .transpose()?
-                .unwrap_or(false);
+    fn parse(body: &'a Value) -> Api<Self> {
+        let remember = body
+            .get("remember")
+            .map(|v| v.as_bool().ok_or(BAD))
+            .transpose()?
+            .unwrap_or(false);
         let device = match body.get("device") {
             Some(d) => label(d, 48)?,
             None => "Weavora",
@@ -573,6 +659,28 @@ fn manage(
 ) -> Api<Value> {
     let me = &auth.user;
     match action {
+        "ticket" => {
+            let numbers = match body["service"].as_str() {
+                Some("numbers") => true,
+                Some("room") => false,
+                _ => return Err(BAD),
+            };
+            db(tx.execute("DELETE FROM socket_tickets WHERE deadline<=?", [now]))?;
+            let count: i64 = db(tx.query_row(
+                "SELECT count(*) FROM socket_tickets WHERE session_id=?",
+                [&auth.id],
+                |row| row.get(0),
+            ))?;
+            if count >= 32 {
+                return Err("busy");
+            }
+            let ticket = random::<32>()?;
+            db(tx.execute(
+                "INSERT INTO socket_tickets VALUES(?,?,?,?)",
+                params![digest(&ticket), auth.id, numbers, now + 20_000],
+            ))?;
+            Ok(json!({"ticket":ticket}))
+        }
         "me" => Ok(json!({"user":user(tx,me)?})),
         "profile" => {
             let name = label(&body["name"], 20)?;
@@ -686,6 +794,9 @@ struct Client {
 struct Codes {
     clients: HashMap<IpAddr, Client>,
     players: HashMap<String, Window>,
+    transfers: HashMap<String, Window>,
+    uploads: Window,
+    downloads: Window,
     global: Window,
     mailboxes: HashMap<String, Window>,
     signins: HashMap<[u8; 32], Window>,
@@ -697,7 +808,7 @@ struct Codes {
     sweep: i64,
 }
 
-fn network(ip: IpAddr) -> IpAddr {
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(addr) => IpAddr::V6((u128::from(addr) & (u128::MAX << 64)).into()),
         v4 => v4,
@@ -705,7 +816,14 @@ fn network(ip: IpAddr) -> IpAddr {
 }
 
 impl Codes {
-    fn admit(&mut self, ip: IpAddr, auth: Option<&Session>, verifying: bool, now: i64) -> Api<()> {
+    fn admit(
+        &mut self,
+        ip: IpAddr,
+        media: bool,
+        auth: Option<&Session>,
+        verifying: bool,
+        now: i64,
+    ) -> Api<()> {
         if now >= self.sweep {
             self.sweep = now + MINUTE;
             self.clients.retain(|_, c| {
@@ -716,6 +834,7 @@ impl Codes {
                     .max(c.mail.reset)
                     > now
             });
+            self.transfers.retain(|_, w| w.reset > now);
             self.players.retain(|_, w| w.reset > now);
             self.signins.retain(|_, w| w.reset > now);
             self.mailboxes.retain(|_, w| w.reset > now);
@@ -731,6 +850,13 @@ impl Codes {
         if let Some(auth) = auth {
             // No individual device should starve a 12-player group behind
             // one IPv4 address. Keep unauthenticated traffic separate.
+            if media {
+                return self
+                    .transfers
+                    .entry(auth.user.clone())
+                    .or_default()
+                    .take(now, MINUTE, 600);
+            }
             self.players
                 .entry(auth.user.clone())
                 .or_default()

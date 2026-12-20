@@ -6,7 +6,7 @@ export function GameHelp() {
     <details className="game-details game-guide">
       <summary>{t('怎样加入队友的游戏？')}</summary>
       <ol>
-        <li>{t('双方使用相同版本的织界和游戏，进入同一房间，点「开始连接」。')}</li>
+        <li>{t('双方使用相同版本的织界和游戏，进入同一房间并开启联机。')}</li>
         <li>
           {t('一人在游戏里创建局域网房间，其他人打开局域网列表加入。《冰封王座》1.27 自动搜房仍在试验中。')}
         </li>

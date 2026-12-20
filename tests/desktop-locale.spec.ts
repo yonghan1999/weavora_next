@@ -1,3 +1,4 @@
+import { signIntoLobby } from './emailFixture'
 import { expect, test, type Page } from '@playwright/test'
 import { audit } from './uiAudit'
 
@@ -22,6 +23,7 @@ test('close to tray is independent of minimize, follows language changes and all
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const open = () => page.goto('/#native=' + key)
   await open()
+  await signIntoLobby(page, 'Alex', false, true)
   await expect.poll(() => settings).toMatchObject({ tray: false, closeToTray: true, language: 'zh-CN' })
   await page.locator('header select').selectOption('en')
   await expect.poll(() => settings).toMatchObject({ language: 'en' })
@@ -147,6 +149,7 @@ async function enterGameRoom(page: Page) {
     r.fulfill({ json: { local: '', addresses: [], rooms: [], warning: '' } }),
   )
   await page.goto('/#native=' + 'b'.repeat(64))
+  await signIntoLobby(page, 'Game Host')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   await button('创建房间').click()
   await button('创建并进入').click()

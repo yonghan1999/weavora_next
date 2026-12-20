@@ -96,7 +96,7 @@ pub(crate) fn credentials(me: &str, now: i64) -> Result<Value, &'static str> {
     issue(me, now, &urls, &secret, TTL)
 }
 
-// Guest traffic incurs bandwidth costs even without a registered account.
+// Quick games have a separate relay budget from saved rooms.
 // A center must explicitly opt in, separately from enabling saved rooms.
 pub(crate) fn guest_enabled() -> bool {
     let (urls, secret) = settings();
@@ -104,14 +104,14 @@ pub(crate) fn guest_enabled() -> bool {
         && validate(&urls, &secret).is_ok()
 }
 
-pub(crate) fn guest_reply(id: &str, authorized: Option<IpAddr>) -> String {
+pub(crate) fn guest_reply(id: &str, authorized: Option<&str>) -> String {
     let mut response = authorized
-        .and_then(|network| {
+        .and_then(|player| {
             // A separate namespace and stable pseudonym let coturn enforce a
-            // shared quota across rooms, without putting the IP in the username.
+            // per-account quota across rooms without exposing the account ID.
             let (urls, secret) = settings();
             issue(
-                &format!("guest:{network}"),
+                &format!("guest:{player}"),
                 crate::account::now_ms(),
                 &urls,
                 &secret,

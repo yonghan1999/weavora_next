@@ -395,16 +395,23 @@ test.describe('five players', () => {
       await expect.poll(load, { timeout: 20_000 }).toEqual([0, 3])
       await d.evaluate(({ latency }) => latency(160))
       await expect.poll(load, { timeout: 23_000 }).toEqual([1, 2])
+      const checkRtts = async () => {
+        for (const p of [b, c, e]) {
+          const rtts = await p.evaluate(({ room }) =>
+            room.state.members.filter((m) => m.path === 'relay').map((m) => m.relayPing),
+          )
+          expect(rtts).toEqual([expect.any(Number), expect.any(Number)])
+          expect(rtts.every((ms) => Number.isFinite(ms) && ms! >= 0)).toBe(true)
+        }
+      }
+      // The new route already measured RTT during validation. It must not
+      // display a blank latency until the next periodic heartbeat.
+      await checkRtts()
       const sample = () => d.evaluate(({ samples }, id) => samples(id), bid)
       const n = await sample()
       await expect.poll(sample, { timeout: 15_000 }).toBeGreaterThanOrEqual(n + 3)
       expect(await load()).toEqual([1, 2])
-      for (const p of [b, c, e]) {
-        const rtts = await p.evaluate(({ room }) =>
-          room.state.members.filter((m) => m.path === 'relay').map((m) => m.relayPing),
-        )
-        expect(rtts).toEqual([expect.any(Number), expect.any(Number)])
-      }
+      await checkRtts()
       await e.evaluate(({ room }) => room.send('balanced'))
       await checkChat([a, b, c, d, e], [['balanced', eid, 'E']])
     } finally {

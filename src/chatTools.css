@@ -1,0 +1,208 @@
+.chatComposer {
+  position: relative;
+  min-width: 0;
+  flex: none;
+}
+.chatComposer [role='alert'] .link {
+  display: block;
+  color: var(--tint);
+  text-decoration: underline;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.chatComposer.dragging {
+  outline: 2px dashed var(--accent);
+  border-radius: 13px;
+}
+.mediaInput.row {
+  gap: 3px;
+  position: relative;
+}
+.mediaInput textarea {
+  width: 0;
+  min-width: 0;
+  padding: 8px;
+  line-height: 20px;
+  max-height: min(104px, 18vh);
+}
+.mediaInput input[hidden] {
+  display: none;
+}
+.mediaInput .icon {
+  flex: none;
+  width: 31px;
+  height: 32px;
+  padding: 0;
+  color: var(--muted);
+}
+.mediaInput .icon:hover,
+.mediaInput .icon[aria-expanded='true'] {
+  color: var(--tint);
+  background: var(--layer);
+}
+.mediaFaces {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 7px;
+  border-radius: 14px;
+  width: min(250px, 100%);
+  max-height: 42vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--layer);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 30px #0003;
+  z-index: 4;
+}
+.mediaFaces button,
+.emoji button {
+  font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+}
+.mediaFaces button {
+  border-radius: 9px;
+  font-size: 20px;
+  line-height: 1.65;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.mediaFaces button:hover,
+.mediaFaces button:focus-visible {
+  background: var(--soft);
+}
+.mediaPending,
+.mediaCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: inherit;
+  text-align: left;
+  border: 1px solid var(--line);
+}
+.mediaPending {
+  margin-bottom: 6px;
+}
+.mediaReview {
+  flex: none;
+  cursor: zoom-in;
+  padding: 0;
+}
+.mediaPending img {
+  width: 66px;
+  height: 49px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.mediaName {
+  display: flex;
+  font-size: 13px;
+  font-weight: 550;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mediaName bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mediaPending progress,
+.mediaCard progress {
+  display: block;
+  height: 5px;
+  margin-top: 5px;
+  width: 100%;
+  accent-color: var(--high);
+}
+.mediaPending small,
+.sqForm .mediaPending small,
+.mediaCard small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+  line-height: 1.35;
+}
+.mediaCard span,
+.mediaPending .grow,
+.sqPosts article > .grow {
+  min-width: 0;
+}
+.chatMedia {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mediaCard {
+  max-width: min(100%, 320px);
+  cursor: pointer;
+}
+.mediaCard:hover {
+  border-color: var(--accent);
+}
+.mediaCard > svg,
+.mediaPending > svg {
+  color: var(--tint);
+  flex: none;
+}
+.mediaCard.picture {
+  padding: 5px;
+  cursor: zoom-in;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.mediaCard.picture img {
+  display: block;
+  border-radius: 8px;
+  width: 180px;
+  height: 112px;
+  max-width: 100%;
+  object-fit: contain;
+  background: var(--base);
+}
+.mediaCard.picture b {
+  display: none;
+}
+.mediaCard.picture small {
+  padding: 0 4px 3px;
+}
+.chatMedia [role='alert'],
+.chatComposer [role='alert'] {
+  font-size: 12px;
+  color: var(--tint);
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+.chatMedia dialog .chat-preview {
+  display: block;
+  width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+  margin-bottom: 10px;
+}
+@media (max-width: 800px) {
+  .mediaInput .icon {
+    width: 27px;
+  }
+  .mediaInput.row {
+    gap: 1px;
+  }
+  .mediaInput textarea {
+    padding-inline: 5px;
+  }
+  .mediaPending {
+    padding: 5px 7px;
+  }
+}

@@ -45,7 +45,7 @@ export class RelayVoice {
   private unavailable() {
     if (this.warned || this.closed) return
     this.warned = true
-    this.report(t('语音中转不可用，请更新 WebView2 或浏览器。聊天和游戏仍可使用。'))
+    this.report(t('语音暂时不可用，请更新织界和系统组件。聊天和游戏仍可使用。'))
   }
 
   private get live() {

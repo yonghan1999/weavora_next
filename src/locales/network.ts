@@ -16,8 +16,6 @@ export default {
   'WebRTC 不可用': 'WebRTC unavailable',
   已取消: 'Canceled',
   中心服务器: 'Main server',
-  '更换主站或只玩局域网，请先退出账号。':
-    'Sign out to change the main server or play on a local network only.',
   '使用房间号时，双方要选同一个中心。': 'Use the same main server to join by room number.',
   恢复默认中心: 'Restore default server',
   '中心连接未加密，房间号等信息可能被截获或篡改。请核对六位校验码。':
@@ -124,7 +122,8 @@ export default {
   游戏连接测试: 'Game connection',
   '等待队友回复…': 'Waiting for a reply…',
   测试通过: 'Connected',
-  部分收到: 'Partial response',
+  连接不太稳定: 'Unstable connection',
+  '大约需要 4 秒': 'Takes about 4 seconds',
   '游戏可能会卡顿。建议双方先暂停下载，再测一次。':
     'You may notice lag. Both players can pause downloads and try again.',
   没收到队友的回复: 'No response',

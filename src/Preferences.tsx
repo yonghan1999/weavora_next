@@ -1,16 +1,26 @@
+import { VersionTools } from './DeveloperTools'
+import type { RoomEngine } from './contract'
 import { useEffect, useState } from 'react'
-import { AudioLines, Globe, Headphones, Power, SlidersHorizontal, UserRound, StopCircle } from 'lucide-react'
+import {
+  AudioLines,
+  Globe,
+  Headphones,
+  Music2,
+  Power,
+  SlidersHorizontal,
+  UserRound,
+  StopCircle,
+} from 'lucide-react'
+import { SoundPreferences } from './SoundPreferences'
 import { Language } from './AccountPanel'
 import { type AccountClient } from './account'
 import { locale, t } from './i18n'
 import { clearAccountHistory } from './chatHistory'
 import { Voice } from './audio'
 import { voiceProfiles, voiceQuality } from './voiceQuality'
-import { deviceId } from './rtc'
 import { validateServers } from './stun'
 import { NetworkSettings } from './NetworkSettings'
 import { native, post } from './platform'
-import { version } from '../package.json'
 import {
   type Settings,
   type Patch,
@@ -25,23 +35,29 @@ import {
   validateCenter,
 } from './shared'
 
-const sections = ['个人资料', '语音与音频', '网络设置', '通用设置']
-const icons = [UserRound, Headphones, Globe, SlidersHorizontal]
+const sections = ['个人资料', '语音与音频', '网络设置', '通用设置', '开场音效']
+const icons = [UserRound, Headphones, Globe, SlidersHorizontal, Music2]
 export function Preferences({
   client,
+  allowLan,
   settings: p,
   patch,
   notice,
   close,
   voice,
+  diagnostics,
+  switchSite,
   initial,
   ip,
 }: {
   client?: AccountClient
+  allowLan?: boolean
   settings: Settings
   patch: Patch
   notice: Notice
   close: () => void
+  diagnostics?: (RoomEngine | string)[]
+  switchSite?: (server: string) => void
   voice?: Voice
   initial: number
   ip?: string
@@ -64,8 +80,19 @@ export function Preferences({
     }
   }
   const [draft, update] = useState(p)
-  const [id, identify] = useState('')
   const [test, monitor] = useState(false)
+  const [listen, hear] = useState(false)
+  useEffect(() => {
+    if (!test) {
+      hear(false)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      monitor(false)
+      void audio.test(false)
+    }, 60000)
+    return () => clearTimeout(timer)
+  }, [test])
   const [level, meter] = useState(0)
   const [overloaded, warn] = useState(false)
   const [devices, list] = useState<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }>({
@@ -74,9 +101,6 @@ export function Preferences({
   })
   const [audio] = useState(() => voice || new Voice(p, notice))
   useEffect(() => {
-    deviceId()
-      .then(identify)
-      .catch((e) => notice(err(e)))
     return () => {
       if (!voice) audio.close()
       else void audio.test(false)
@@ -142,6 +166,15 @@ export function Preferences({
         await client.saveProfile(name)
       }
       if (Object.keys(changed).length) patch(changed)
+      if (client?.remembered) {
+        busy(true)
+        try {
+          await client.flushPreferences()
+        } catch {
+          notice(t('偏好保存失败，请检查本地存储权限'))
+          return
+        }
+      }
       close()
     } catch (e) {
       notice(err(e))
@@ -180,11 +213,6 @@ export function Preferences({
                     ? t('昵称会同步到账号。已勾选「保持登录」，头像保存在本机，退出登录后清除。')
                     : t('昵称会同步到账号。未勾选「保持登录」，头像仅本次登录有效。')}
               </p>
-              <details className="device-info">
-                <summary>{t('查看设备编号')}</summary>
-                <code>{id || t('正在准备设备编号…')}</code>
-                <p>{t('此编号用于识别这台设备。用于验证身份的密钥只保存在本机。')}</p>
-              </details>
             </>
           )}
           {tab === 1 && (
@@ -222,9 +250,34 @@ export function Preferences({
                     </>
                   )}
                 </button>
-                <meter aria-label={t('处理后的麦克风音量')} value={test ? level : 0} max={1} />
+                <button
+                  className="btn"
+                  disabled={p.deaf || !p.volume}
+                  onClick={() => void audio.testSpeaker()}
+                >
+                  {t('测试扬声器')}
+                </button>
+                <meter
+                  style={{ minWidth: 0 }}
+                  aria-label={t('处理后的麦克风音量')}
+                  value={test ? level : 0}
+                  max={1}
+                />
               </div>
-              <p className="audio-hint">{t('建议戴耳机试听。测试期间队友听不到你。')}</p>
+              {test && (
+                <Toggle
+                  label={t('耳机回听')}
+                  value={listen}
+                  onChange={(v) => {
+                    audio.monitorMic(v)
+                    hear(v)
+                  }}
+                />
+              )}
+              <p className="audio-hint">
+                {t('建议戴耳机试听。测试期间队友听不到你。')}
+                {test && t('试麦将在 60 秒后自动结束。')}
+              </p>
               {test && overloaded && (
                 <p role="alert" className="mic-overload">
                   {t('麦克风输入过响，可能破音。请稍微远离麦克风，或调低 Windows 输入音量。')}
@@ -238,10 +291,9 @@ export function Preferences({
                     onChange={(e) => patch({ voiceQuality: voiceQuality(e.target.value) })}
                     aria-describedby="quality-hint"
                   >
-                    {Object.entries(voiceProfiles).map(([key, { label, kbps }]) => (
+                    {Object.entries(voiceProfiles).map(([key, { label }]) => (
                       <option key={key} value={key}>
-                        {t(label)} · {key === 'auto' ? '16–' : ''}
-                        {kbps} kbps
+                        {t(label)}
                       </option>
                     ))}
                   </select>
@@ -263,9 +315,8 @@ export function Preferences({
               </div>
               <p className="audio-hint" id="quality-hint">
                 {p.voiceQuality === 'auto'
-                  ? t('根据直连人数和网络状况自动调节。')
-                  : t('这是发给每位直连队友的音质上限，网络不稳时会降低。')}{' '}
-                {t('中转时使用 56 kbps。')}
+                  ? t('根据房间人数和网络状况自动调节音质。')
+                  : t('音质越高，消耗的流量越多。网络不稳时会自动降低音质，尽量让通话保持流畅。')}
               </p>
               <Toggle label={t('原声模式')} value={p.rawVoice} onChange={(rawVoice) => sound({ rawVoice })} />
               {p.rawVoice && (
@@ -298,6 +349,7 @@ export function Preferences({
           )}
           {tab === 2 && (
             <NetworkSettings
+              allowLan={allowLan}
               account={!!client}
               draft={draft}
               pref={pref}
@@ -376,15 +428,24 @@ export function Preferences({
               <h4>{t('房间快捷键')}</h4>
               <p>{t('麦克风')}　Ctrl + Shift + M</p>
               <p>{t('耳机')}　　Ctrl + Shift + D</p>
-              <p>
-                {t('织界 Lite')}　v{version} · {native ? 'Windows x64' : t('浏览器')}
-              </p>
+              <VersionTools
+                center={client?.center ?? p.center}
+                signedIn={!!client}
+                diagnostics={diagnostics}
+                notice={notice}
+                switchSite={switchSite}
+              />
             </>
           )}
+          {tab === 4 && <SoundPreferences settings={p} patch={patch} notice={notice} />}
         </section>
       </div>
       <div className="row actions">
-        <small className="grow">{t('语音和通用设置立即生效。资料和网络设置点「完成」保存。')}</small>
+        <small className="grow">
+          {tab === 4
+            ? t('音效设置立即生效，并保存在这台设备上。')
+            : t('语音和通用设置立即生效。资料和网络设置点「完成」保存。')}
+        </small>
         <button className="link" disabled={saving} onClick={dismiss}>
           {t('返回')}
         </button>

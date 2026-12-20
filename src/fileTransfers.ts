@@ -1,3 +1,4 @@
+import { validFile as valid } from './fileName'
 import {
   AssistedCopy,
   eligibleSize,
@@ -17,6 +18,8 @@ import { Budget } from './relaySwitch'
 export interface FileTransfer {
   id: string
   peer: string
+  // Local display data captured from the admitted roster, never from an offer.
+  participant?: { accountId: string; name: string; playerId?: string }
   direction: 'send' | 'receive'
   name: string
   size: number
@@ -85,20 +88,6 @@ function active(job: Job) {
   return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(job.info.status)
 }
 
-// Refuse ambiguous names on both ends. Never reinterpret a path as a basename
-// or change a file's extension after the recipient has seen the offer.
-function valid(name: unknown, size: unknown) {
-  if (typeof name !== 'string' || name.length > 255 || typeof size !== 'number') return false
-  const normalized = name.normalize('NFKC')
-  return (
-    Number.isSafeInteger(size) &&
-    size >= 0 &&
-    !!normalized &&
-    !/[\p{C}\p{Zl}\p{Zp}<>:"/\\|?*]|^\s|[.\s]$/u.test(normalized) &&
-    !/^(con|prn|aux|nul|conin\$|conout\$|clock\$|com\d|lpt\d)\s*(\.|$)/i.test(normalized)
-  )
-}
-
 // A rolling checksum over the ordered wire frames. Both ends keep
 // a bounded window of 32-byte digests, regardless of file size.
 async function nextHash(job: Job, bytes: Uint8Array<ArrayBuffer>) {
@@ -125,6 +114,7 @@ export class FileTransfers {
     private changed: (files: FileTransfer[]) => void,
     private priority: (peer: string) => FilePressure = () => ({ active: false, congested: false }),
     private context?: () => AssistContext,
+    private participant?: (peer: string) => FileTransfer['participant'],
   ) {}
 
   private route(id: string): Route | undefined {
@@ -653,7 +643,7 @@ export class FileTransfers {
       !eligibleSize(file.size) ||
       recipients.some((id) => !this.route(id))
     )
-      throw Error(t('文件互助需要 2 到 7 名直连队友和一份 256 KiB 到 4 MiB 的文件。'))
+      throw Error(t('文件互助需要 2 到 7 位能互相连接的队友，文件大小需在 256 KiB 到 4 MiB 之间。'))
     if (!valid(file.name, file.size)) throw Error(t('文件名无效，请重命名后再发送'))
     if (this.busy('send')) throw Error(t('请等待上一个文件发送完成'))
     if (!this.space(recipients.length)) throw Error(t('请先清理已完成的文件'))
@@ -821,6 +811,7 @@ export class FileTransfers {
     const info: FileTransfer = {
       id: nonce(),
       peer,
+      participant: this.participant?.(peer),
       direction: file ? 'send' : 'receive',
       name,
       size,

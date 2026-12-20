@@ -60,12 +60,17 @@ export default {
   '还没有账号？': 'New here?',
   注册账号: 'Create account',
   登录: 'Sign in',
-  匿名登录: 'Continue as guest',
-  '玩家{n}': 'Player{n}',
-  '用昵称即可组队，房间不会保存。': 'Play with a nickname. Guest rooms aren’t saved.',
+  登录后继续加入房间: 'Sign in to continue joining the room',
+  粘贴房间邀请: 'Paste a room invite',
   返回登录: 'Back to sign in',
   邮箱: 'Email',
   密码: 'Password',
+  确认密码: 'Confirm password',
+  再次输入密码: 'Re-enter your password',
+  显示确认密码: 'Show password confirmation',
+  隐藏确认密码: 'Hide password confirmation',
+  '请再次输入密码。': 'Enter your password again.',
+  '两次输入的密码不一致。': 'The passwords don’t match.',
   请输入密码: 'Enter your password',
   显示密码: 'Show password',
   隐藏密码: 'Hide password',
@@ -79,7 +84,8 @@ export default {
   '仅在私人电脑上勾选。': 'Only use this on a private computer.',
   '忘记密码？': 'Forgot password?',
   重设密码: 'Reset password',
-  首次设置密码: 'Set your first password',
+  通过邮箱重设: 'Reset by email',
+  '请填写有效的主站域名或 IP，可带端口。': 'Enter a valid server domain or IP, with an optional port.',
   '这个邮箱尚未注册。': 'This email isn’t registered yet.',
   注册并登录: 'Register and sign in',
   重设密码并登录: 'Reset password and sign in',
@@ -107,7 +113,6 @@ export default {
   邀请服务: 'Invite service',
   '申请后，请和房主核对六位校验码。': 'After applying, compare the six digits with the host.',
   '请在大厅切回在线联机，再用房间号加入。': 'Switch back to online play in the lobby to join by number.',
-  '这是保存的房间，使用邮箱登录后可申请加入。': 'This is a saved room. Sign in with email to request access.',
   由我发起连接: 'Connect from my side',
   '只有你建房时才能连上？试试这个选项。房主需要再发一次确认码。':
     'If it only works when you host, try this. The host will need to send a confirmation code.',
@@ -117,8 +122,8 @@ export default {
   ' · 实验性': ' · Experimental',
   '（推荐）': ' (recommended)',
   让同一网络的玩家看到房间: 'Show this room to players on my network',
-  '同一网络里的人都能看到房间名和邀请，可能包括 VPN 用户。建议设置密码。':
-    'Anyone on this network, including VPN users, may see the room name and invite. Consider setting a password.',
+  '连上这个网络的人都能看到房间名和邀请。只想让朋友进来？请设置房间密码。':
+    'Anyone on this network can see the room name and invite. Set a password to keep the room just for friends.',
   '房间密码（可选）': 'Room password (optional)',
   有密码时填写: 'Enter the password if required',
   留空则无需密码: 'Leave blank for no password',
@@ -275,27 +280,8 @@ export default {
   '{n} 秒后重发': 'Resend in {n}s',
   '本机无法记住登录，下次请重新验证。': 'This device couldn’t save your sign-in. Verify again next time.',
   邮箱验证码: 'Email code',
-  已有账号会沿用原昵称: 'Existing accounts keep their nickname',
-  登录并进入大厅: 'Sign in and enter lobby',
-  使用其他主站: 'Use another server',
-  私人主站: 'Private server',
-  登录自己部署的主站: 'Sign in to a self-hosted server',
   '主站域名或 IP': 'Server domain or IP',
-  'IP 测试模式': 'IP test mode',
   未加密: 'Unencrypted',
-  '连接未加密，邮箱、验证码和消息可能被截获。仅用测试邮箱，测试数据与正式账号分开。':
-    'Your email, codes and messages can be intercepted. Use a test email only. Test data stays separate from regular accounts.',
-  '这是测试房间。请先和队友核对地址，再开启 IP 测试模式。':
-    'This is a test room. Check the address with your teammate before enabling IP test mode.',
-  '只填标有 [IP TEST] 的邮件验证码。退出后需重新开启测试模式。':
-    'Only use codes from [IP TEST] emails. Test mode ends when you sign out.',
-  '测试模式需要公网 IP 和端口。使用域名时请开启加密连接。':
-    'Enter a public IP and port for testing. Use a secure connection for domains.',
-  '请让队友在织界里粘贴完整邀请，使用同一 IP 测试主站登录。':
-    'Ask your teammate to paste the full invite into Weavora and sign in to the same IP test server.',
-  '主站未开启 IP 测试模式，请联系管理员。': 'IP test mode is off on this server. Contact the administrator.',
-  '连不上测试主站，请检查 IP、端口和服务器的测试开关。':
-    'Cannot reach the test server. Check the IP and port, and make sure IP test mode is on at the server.',
   '请分别验证原邮箱和新邮箱。更换成功后，其他设备会退出登录。':
     'Verify both your current and new addresses. Other devices will be signed out.',
   '注销会永久删除你的账号、好友关系和你创建的房间。想保留房间，请先转让房主。':
@@ -326,9 +312,7 @@ export default {
   '验证码不正确或已过期，请检查后重试。': 'This code is incorrect or expired. Check it and try again.',
   '这个邮箱已经绑定了另一个账号。': 'That email is linked to another account.',
   '操作太频繁，请稍后再试。': 'Too many requests. Try again later.',
-  '暂时无法发送邮件，请稍后再试或先以游客身份进入。':
-    'Can’t send email right now. Try later or enter as a guest.',
-  '登录需要安全连接，请检查主站地址。': 'Sign-in requires a secure connection. Check the server address.',
+  '暂时无法发送邮件，请稍后再试。': 'Can’t send email right now. Try again later.',
   '请检查填写的内容。': 'Check the details you entered.',
   '房间已满或人数上限过低。': 'The room is full or its player limit is too low.',
   '没有找到这条记录，请刷新后重试。': 'Couldn’t find this item. Refresh and try again.',

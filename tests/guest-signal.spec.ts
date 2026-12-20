@@ -271,8 +271,8 @@ test('temporary relay failures report the stage without exposing the invite or c
     }
   })
   expect(result).toHaveLength(3)
-  expect(result[0]).toContain('当前邀请地址不支持')
-  expect(result[1]).toContain('未取得有效')
+  expect(result[0]).toContain('这份邀请暂时无法使用')
+  expect(result[1]).toContain('电脑时间')
   expect(result[2]).toContain('未通过检查')
   expect(result.join('')).not.toMatch(/private-|relay\.example|9\.9\.9\.9|127\.0\.0\.1/)
 })

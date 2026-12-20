@@ -1,3 +1,9 @@
+import { ChatComposer, ChatMedia } from './ChatTools'
+import { CallFileConfirmation, callRecipient } from './FilePanel'
+import { namesakeTags } from './playerNames'
+import { validPlayerId } from './accountResponse'
+import type { RoomEngine } from './contract'
+import type { Uploaded } from './chatMedia'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowLeft,
@@ -9,16 +15,18 @@ import {
   MessageCircle,
   RefreshCw,
   Search,
-  Send,
   UserPlus,
   UserRoundMinus,
   Users,
+  X,
 } from 'lucide-react'
 import {
   AccountClient,
   type DirectMessage,
   type Friend,
   type Friends,
+  type Membership,
+  roleName,
   type Presence,
   type User,
   ServiceError,
@@ -28,7 +36,7 @@ import { locale, t } from './i18n'
 import { Avatar, CopyButton, err, Modal, type Notice } from './shared'
 import './friends.css'
 
-type Thread = { messages: DirectMessage[]; unread: number }
+type Thread = { messages: DirectMessage[]; unread: number; hidden?: boolean }
 type Snapshot = Friends & {
   status: Presence
   threads: Map<string, Thread>
@@ -50,6 +58,7 @@ class Feed {
     ready: false,
     error: '',
   }
+  readonly drafts = new Map<string, string>()
   private listeners = new Set<() => void>()
   private alive = false
   private foreground = false
@@ -128,6 +137,7 @@ class Feed {
         const list = await this.client.call<Friends>('social/list', { status: this.state.status })
         if (!this.alive) return
         const contacts = new Set(list.friends.map((p) => p.id))
+        for (const id of this.drafts.keys()) if (!contacts.has(id)) this.drafts.delete(id)
         const threads = new Map([...this.state.threads].filter(([id]) => contacts.has(id)))
         this.update({ ...list, threads, ready: true, error: '' })
       }
@@ -147,10 +157,28 @@ class Feed {
   }
   private append(threads: Map<string, Thread>, id: string, msg: DirectMessage, incoming: boolean) {
     const thread = threads.get(id) ?? { messages: [], unread: 0 }
+    // Keep insertion order as the local activity order. A new message brings
+    // a dismissed shortcut back without having to store any chat on disk.
+    threads.delete(id)
     threads.set(id, {
       messages: [...thread.messages.slice(-99), msg],
       unread: Math.min(100, thread.unread + Number(incoming)),
     })
+  }
+  openChat(id: string) {
+    if (!this.state.friends.some((f) => f.id === id)) return
+    const threads = new Map(this.state.threads)
+    const thread = threads.get(id) ?? { messages: [], unread: 0 }
+    threads.delete(id)
+    threads.set(id, { ...thread, hidden: false })
+    this.update({ threads })
+  }
+  hideChat(id: string) {
+    const thread = this.state.threads.get(id)
+    if (!thread) return
+    const threads = new Map(this.state.threads)
+    threads.set(id, { ...thread, hidden: true })
+    this.update({ threads })
   }
   read(id: string) {
     const thread = this.state.threads.get(id)
@@ -168,20 +196,22 @@ class Feed {
     await this.client.call('social/' + action, { userId })
     if (action === 'remove' || action === 'block') {
       const threads = new Map(this.state.threads)
+      this.drafts.delete(userId)
       threads.delete(userId)
       this.update({ threads })
     }
     await this.refresh()
   }
-  async send(userId: string, text: string) {
+  async send(userId: string, text: string, media?: Uploaded) {
     if (!this.alive || !this.client) return
-    await this.client.call('social/send', { userId, text })
+    const attachment = media?.attachment
+    await this.client.call('social/send', { userId, text, attachmentId: attachment?.id, nonce: media?.nonce })
     if (!this.alive || !this.state.friends.some((f) => f.id === userId)) return
     const threads = new Map(this.state.threads)
     this.append(
       threads,
       userId,
-      { from: this.client.user.id, text, time: Date.now(), id: crypto.randomUUID() },
+      { from: this.client.user.id, text, attachment, time: Date.now(), id: crypto.randomUUID() },
       false,
     )
     this.update({ threads })
@@ -193,7 +223,8 @@ export function useFriends(client?: AccountClient) {
   const current = useSyncExternalStore(feed.subscribe, feed.snapshot)
   useEffect(() => feed.start(), [feed])
   const unread = current.incoming.length + [...current.threads.values()].reduce((n, v) => n + v.unread, 0)
-  return { ...current, feed, unread, selfId: client?.user.id }
+  const tags = useMemo(() => namesakeTags(current.friends), [current.friends])
+  return { ...current, feed, unread, tags, selfId: client?.user.id }
 }
 type Social = ReturnType<typeof useFriends>
 type Props = {
@@ -203,6 +234,7 @@ type Props = {
   close: () => void
   join: (text: string) => void
   initialId?: string
+  call?: { room: RoomEngine; show: () => void }
 }
 type Tab = 'friends' | 'requests' | 'find' | 'blocks'
 
@@ -219,6 +251,47 @@ function Face({ user, status }: { user: User; status?: Presence | 'offline' }) {
     </span>
   )
 }
+
+export function RecentChats({ social, openChat }: { social: Social; openChat: (id: string) => void }) {
+  const contacts = new Map(social.friends.map((user) => [user.id, user]))
+  const recent = [...social.threads].reverse().filter(([id, thread]) => !thread.hidden && contacts.has(id))
+  if (!recent.length) return null
+  return (
+    <div className="recent-chats" role="group" aria-label={t('最近私信')}>
+      {recent.map(([id, { unread }]) => {
+        const user = contacts.get(id)!
+        const name = user.name + ' · ID ' + user.playerId
+        const label = unread
+          ? t('与 {name} 私聊，{n} 条未读', { name, n: unread })
+          : t('与 {name} 私聊', { name })
+        const dismiss = t('关闭 {name} 的私聊快捷入口', { name })
+        return (
+          <div className="recent-chat" key={id}>
+            <button
+              type="button"
+              className="recent-open"
+              title={label}
+              aria-label={label}
+              onClick={() => openChat(id)}
+            >
+              <Avatar user={{ name: user.name, avatar: '' }} size={36} />
+              {unread > 0 && <span className="friend-badge">{unread > 99 ? '99+' : unread}</span>}
+            </button>
+            <button
+              type="button"
+              className="recent-dismiss"
+              title={dismiss}
+              aria-label={dismiss}
+              onClick={() => social.feed.hideChat(id)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="friend-empty">
@@ -232,6 +305,43 @@ function Empty({ title, children }: { title: string; children?: React.ReactNode 
 type MemberActionProps = Pick<Props, 'social' | 'notice'> & {
   user: User
   openChat: (id: string) => void
+  actionOnly?: boolean
+}
+
+export function SquadMemberCard({
+  user,
+  social,
+  notice,
+  close,
+  openChat,
+}: MemberActionProps & { user: Membership; close: () => void }) {
+  return (
+    <Modal title={t('成员资料')} close={close}>
+      <div className="row sqCardIdentity">
+        <Avatar user={{ name: user.name, avatar: '' }} size={46} />
+        <div className="grow">
+          <b dir="auto">{user.name}</b>
+          <small>
+            {roleName(user.role)}
+            {user.id === social.selfId && ' · ' + t('我')}
+          </small>
+        </div>
+        <CopyButton label={t('复制 ID')} text={user.playerId} notice={notice} />
+      </div>
+      <div className="row sqCardId">
+        <small>ID</small>
+        <code dir="ltr">{user.playerId}</code>
+      </div>
+      <MemberFriendAction
+        actionOnly
+        {...{ user, social, notice }}
+        openChat={(id) => {
+          close()
+          openChat(id)
+        }}
+      />
+    </Modal>
+  )
 }
 
 // The caller resolves this user against the account server's room roster.
@@ -242,7 +352,7 @@ export function MemberFriendAction(props: MemberActionProps) {
   return <MemberAction key={social.selfId + user.id} {...props} />
 }
 
-function MemberAction({ user, social, notice, openChat }: MemberActionProps) {
+function MemberAction({ user, social, notice, openChat, actionOnly }: MemberActionProps) {
   const { feed, blocked, friends, incoming, outgoing } = social
   const [ready, loaded] = useState(false)
   const [busy, wait] = useState(false)
@@ -270,7 +380,7 @@ function MemberAction({ user, social, notice, openChat }: MemberActionProps) {
     show('')
     try {
       if (social.error) return await feed.refresh()
-      await feed.manage(received ? 'accept' : 'request', user.id)
+      await feed.manage(received ? 'accept' : 'request', received ? user.id : user.playerId)
       if (live.current) notice(received ? t('已添加为好友') : t('好友申请已发出'))
     } catch (e) {
       // A request can be withdrawn, or either account blocked, between
@@ -297,20 +407,22 @@ function MemberAction({ user, social, notice, openChat }: MemberActionProps) {
   return (
     <div className="member-friend">
       <div className="row">
-        <div className="grow">
-          <div className="row">
-            <small>{t('主站账号')}</small>
-            <b dir="auto" title={user.name}>
-              {user.name}
-            </b>
+        {!actionOnly && (
+          <div className="grow">
+            <div className="row">
+              <small>{t('主站账号')}</small>
+              <b dir="auto" title={user.name}>
+                {user.name}
+              </b>
+            </div>
+            <small dir="ltr" title={user.playerId}>
+              ID · {user.playerId}
+            </small>
           </div>
-          <small dir="ltr" title={user.id}>
-            UID · {user.id.slice(0, 4)}…{user.id.slice(-6)}
-          </small>
-        </div>
+        )}
         <button
           type="button"
-          className={'btn' + (ready && !blockedHere && !sent ? ' primary' : '')}
+          className={'btn' + (actionOnly ? ' full' : '') + (ready && !blockedHere && !sent ? ' primary' : '')}
           onClick={() => void act()}
           disabled={!ready || busy || blockedHere || sent}
         >
@@ -333,7 +445,7 @@ export function FriendsPanel(props: Props) {
   return <FriendsView key={props.client.center + props.client.user.id + (props.initialId ?? '')} {...props} />
 }
 
-function FriendsView({ client, social, close, notice, join, initialId }: Props) {
+function FriendsView({ client, social, close, notice, join, initialId, call }: Props) {
   const { feed, incoming, outgoing, blocked, friends, threads } = social
   const [tab, view] = useState<Tab>(!initialId && incoming.length && !friends.length ? 'requests' : 'friends')
   const [active, select] = useState(initialId ?? '')
@@ -343,7 +455,7 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
   const [hint, show] = useState('')
   const [danger, ask] = useState<{ user: User; action: 'remove' | 'block' }>()
   const selected = friends.find((f) => f.id === active)
-  const key = query.toLowerCase().trim()
+  const key = query.trim()
   const live = useRef(false)
   useEffect(() => {
     live.current = true
@@ -374,7 +486,7 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
   }
   function manage(user: User, action: Action) {
     void run(async () => {
-      await feed.manage(action, user.id)
+      await feed.manage(action, action === 'request' ? user.playerId : user.id)
       if (!live.current) return
       ask(undefined)
       if (action === 'request') {
@@ -394,8 +506,8 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
         <Face user={user} />
         <div className="grow">
           <b dir="auto">{user.name}</b>
-          <small dir="ltr" title={user.id}>
-            {user.id}
+          <small dir="ltr" title={user.playerId}>
+            ID · {user.playerId}
           </small>
         </div>
         <div className="row">{buttons}</div>
@@ -413,9 +525,10 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
     e.preventDefault()
     void run(async () => {
       match(undefined)
-      if (!/^[a-f0-9]{32}$/.test(key)) return show(t('请粘贴完整的 32 位 UID。'))
-      if (key === client.user.id) return show(t('这是你自己的 UID。'))
+      if (!validPlayerId(key)) return show(t('请输入 8 位数字 ID。'))
+      if (key === client.user.playerId) return show(t('这是你自己的 ID。'))
       const { user } = await client.call<{ user: User }>('social/search', { userId: key })
+      if (user.playerId !== key) throw new ServiceError('invalid_response')
       match(user)
     })
   }
@@ -455,9 +568,9 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
       <div className="friends-shell">
         <div className="friend-own row">
           <div className="row grow">
-            <small>UID</small>
-            <code dir="ltr">{client.user.id}</code>
-            <CopyButton text={client.user.id} notice={notice} label={t('复制 UID')} />
+            <small>{t('我的 ID')}</small>
+            <code dir="ltr">{client.user.playerId}</code>
+            <CopyButton text={client.user.playerId} notice={notice} label={t('复制 ID')} />
           </div>
           <label className="friend-status row">
             <i className={'friend-dot ' + social.status} />
@@ -498,6 +611,7 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
                   ? t('将「{name}」加入黑名单？', { name: danger.user.name })
                   : t('删除好友「{name}」？', { name: danger.user.name })}
               </h3>
+              <code dir="ltr">ID · {danger.user.playerId}</code>
               <p>
                 {danger.action === 'block'
                   ? t('双方将解除好友关系，不能再发送私信和好友申请。')
@@ -519,14 +633,15 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
           ) : tab === 'find' ? (
             <div className="friend-find">
               <form onSubmit={find}>
-                <label htmlFor="friend-uid">{t('输入好友的 UID')}</label>
+                <label htmlFor="friend-id">{t('输入好友的 ID')}</label>
                 <div className="row">
                   <input
-                    id="friend-uid"
+                    id="friend-id"
+                    inputMode="numeric"
                     autoFocus
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder={t('粘贴 32 位 UID')}
+                    placeholder={t('8 位数字 ID')}
                     value={query}
                     onChange={(e) => {
                       edit(e.target.value)
@@ -545,7 +660,7 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
               {found ? (
                 person(found, result(found))
               ) : (
-                <p>{t('让朋友打开「好友」，复制上方的 UID 发给你。你们需要使用同一个主站。')}</p>
+                <p>{t('让朋友打开「好友」，复制顶部的 ID 发给你。')}</p>
               )}
             </div>
           ) : !social.ready ? (
@@ -624,7 +739,14 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
                     <Face user={f} status={f.status} />
                     <span className="grow">
                       <b dir="auto">{f.name}</b>
-                      <small>{statusText(f.status)}</small>
+                      <small>
+                        {social.tags.has(f.id) && (
+                          <bdi className="friendTag" title={f.playerId}>
+                            {social.tags.get(f.id)}
+                          </bdi>
+                        )}
+                        {statusText(f.status)}
+                      </small>
                     </span>
                     {threads.get(f.id)?.unread ? (
                       <span className="friend-badge">{threads.get(f.id)?.unread}</span>
@@ -638,6 +760,7 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
                 <Conversation
                   key={selected.id}
                   peer={selected}
+                  call={call}
                   social={social}
                   client={client}
                   join={join}
@@ -661,27 +784,33 @@ function FriendsView({ client, social, close, notice, join, initialId }: Props) 
 
 function Conversation({
   peer,
+  call,
   social,
   client,
   join,
   back,
   ask,
   notice,
-}: Pick<Props, 'social' | 'client' | 'join' | 'notice'> & {
+}: Pick<Props, 'social' | 'client' | 'join' | 'notice' | 'call'> & {
   peer: Friend
   back: () => void
   ask: (action: 'remove' | 'block') => void
 }) {
-  const [draft, edit] = useState('')
-  const [sending, wait] = useState(false)
+  const [draft, setDraft] = useState(() => social.feed.drafts.get(peer.id) ?? '')
+  const [direct, offer] = useState<{ room: RoomEngine; peerId: string; file: File }>()
+  const peerId = call && callRecipient(call.room, peer.id)
+  function edit(value: string) {
+    if (value) social.feed.drafts.set(peer.id, value)
+    else social.feed.drafts.delete(peer.id)
+    setDraft(value)
+  }
   const [options, toggle] = useState(false)
-  const [error, fail] = useState('')
   const thread = social.threads.get(peer.id)
   const box = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
   const messages = thread?.messages
   const unread = thread?.unread
   const { feed } = social
+  useEffect(() => feed.openChat(peer.id), [feed, peer.id])
   useEffect(() => {
     const read = () => {
       if (!options && !document.hidden && unread) feed.read(peer.id)
@@ -693,21 +822,6 @@ function Conversation({
   useEffect(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight
   }, [messages])
-  async function send(e: React.FormEvent) {
-    e.preventDefault()
-    if (sending || !draft.trim() || !peer.online) return
-    wait(true)
-    fail('')
-    try {
-      await feed.send(peer.id, draft.trim())
-      edit('')
-    } catch (e) {
-      fail(err(e))
-    } finally {
-      wait(false)
-      input.current?.focus()
-    }
-  }
   return (
     <div className="friend-talk">
       <div className="row friend-head">
@@ -717,6 +831,11 @@ function Conversation({
         <b className="grow" dir="auto">
           {peer.name}
         </b>
+        {social.tags.has(peer.id) && (
+          <bdi className="friendTag" title={peer.playerId}>
+            {social.tags.get(peer.id)}
+          </bdi>
+        )}
         <small>{statusText(peer.status)}</small>
         <button
           className="icon"
@@ -731,9 +850,9 @@ function Conversation({
         <div className="friend-options">
           <div className="friend-person row">
             <Face user={peer} />
-            <code dir="ltr">{peer.id}</code>
+            <code dir="ltr">{peer.playerId}</code>
           </div>
-          <CopyButton text={peer.id} label={t('复制好友 UID')} notice={notice} />
+          <CopyButton text={peer.playerId} label={t('复制好友 ID')} notice={notice} />
           <button className="btn danger" onClick={() => ask('remove')}>
             <UserRoundMinus />
             {t('删除好友')}
@@ -767,41 +886,44 @@ function Conversation({
                       <ChevronRight />
                     </button>
                   ) : (
-                    <span dir="auto">{m.text}</span>
+                    m.text && <span dir="auto">{link ? t('房间邀请') : m.text}</span>
+                  )}
+                  {m.attachment && (
+                    <ChatMedia
+                      key={m.attachment.id}
+                      client={client}
+                      target={{ userId: peer.id }}
+                      attachment={m.attachment}
+                    />
                   )}
                 </div>
               )
             })}
           </div>
-          <small className="friend-privacy">
-            {peer.online ? t('私信经主站临时转交，退出登录后清空。') : t('好友离线，暂时不能发送私信。')}
-          </small>
-          {error && (
-            <small role="alert" className="friend-error">
-              {error}
-            </small>
-          )}
-          <form className="friend-compose row" onSubmit={send}>
-            <input
-              ref={input}
-              type="text"
-              autoComplete="off"
-              aria-label={t('私信内容')}
-              placeholder={t('发送临时私信')}
-              maxLength={500}
-              value={draft}
-              readOnly={sending}
-              disabled={!peer.online}
-              onChange={(e) => edit(e.target.value)}
+          <ChatComposer
+            key={peer.id}
+            client={client}
+            target={{ userId: peer.id }}
+            draft={draft}
+            edit={edit}
+            disabled={!peer.online}
+            shareInCall={call && peerId ? (file) => offer({ room: call.room, peerId, file }) : undefined}
+            send={async (text, media) => {
+              await feed.send(peer.id, text, media)
+              if (feed.drafts.get(peer.id) === draft || !feed.drafts.has(peer.id)) edit('')
+            }}
+          />
+          {direct && call?.room === direct.room && (
+            <CallFileConfirmation
+              {...direct}
+              recipient={peer}
+              close={() => offer(undefined)}
+              sent={call.show}
             />
-            <button
-              className="btn primary"
-              title={t('发送私信')}
-              disabled={!peer.online || !draft.trim() || sending}
-            >
-              <Send />
-            </button>
-          </form>
+          )}
+          <small className="friend-privacy">
+            {peer.online ? t('主站可读取私信，退出登录会清空本机对话。') : t('好友离线，暂时不能发送私信。')}
+          </small>
         </>
       )}
     </div>

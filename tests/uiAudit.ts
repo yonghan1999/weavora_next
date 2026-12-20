@@ -43,6 +43,10 @@ export async function audit(page: Page, name: string) {
     await page.screenshot({
       path: process.env.WEAVORA_VISUAL_DIR + '/' + name + '.png',
       animations: 'disabled',
+      mask: [
+        page.locator('#club-invite, .file-address, .friend-own code, .sqCardId code, .friend-head code'),
+      ],
+      maskColor: '#464d61',
     })
   expect.soft(issues, name).toEqual([])
 }

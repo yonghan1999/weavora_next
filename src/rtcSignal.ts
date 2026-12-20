@@ -11,11 +11,12 @@ export function endpoint(input: string) {
     if (url.pathname === '/') url.pathname = '/ws'
     return url.href
   } catch {
-    throw Error(t('服务地址格式无效，请填写 ws:// 或 wss:// 开头的 IP 或域名地址'))
+    throw Error(t('地址有误，请核对完整邀请或登录地址。'))
   }
 }
 
 interface Events {
+  signalTicket?: (url: string) => Promise<string>
   observe?(
     event:
       | 'signal.connect'
@@ -63,8 +64,11 @@ export async function requestMeshTurn(
   askHost: (challenge: string) => boolean,
   cancellation: AbortSignal,
   timeout: () => void,
+  signalTicket?: Events['signalTicket'],
 ): Promise<RTCIceServer[]> {
   const { room } = await mailbox(code)
+  if (cancellation.aborted) return []
+  const ticket = await signalTicket?.(url)
   if (cancellation.aborted) return []
   const ws = new WebSocket(url)
   return new Promise((resolve) => {
@@ -87,6 +91,7 @@ export async function requestMeshTurn(
     ws.onclose = ws.onerror = cancel
     ws.onopen = () => {
       try {
+        if (ticket) ws.send(ticket)
         ws.send(JSON.stringify({ type: 'meshTurn', room }))
       } catch {
         cancel()
@@ -202,18 +207,20 @@ export class Signal {
   private async connect() {
     let box: Awaited<ReturnType<typeof mailbox>>
     let ws: WebSocket
+    let ticket: string | undefined
     try {
-      box = await this.box
+      ;[box, ticket] = await Promise.all([this.box, this.events.signalTicket?.(this.url)])
       if (this.stopped) return
       this.events.observe?.('signal.connect')
       ws = this.socket = new WebSocket(this.url)
     } catch {
-      this.retry(t('连不上邀请服务，请检查服务地址和安全设置'))
+      this.retry(t('暂时无法连接，请检查网络后重试。'))
       return
     }
     this.timer = window.setTimeout(() => this.retry(t('连接邀请服务超时')), 10000)
     ws.onopen = () => {
       if (ws !== this.socket) return
+      if (ticket) ws.send(ticket)
       ws.send(
         JSON.stringify({
           type: this.host ? 'create' : 'join',

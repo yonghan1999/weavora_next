@@ -40,7 +40,7 @@ for name, digest in {
     'manage.py': '466b8f3b01682283fe5325befab3e6226ac796a7bd680a4f0b3b8e14912270d7',
     'bundle.py': '08734db9ff584c995418d006cec0ee668c749022b2fc377987167d21cab244c5',
     'tls.py': 'a2b00c5a148f310cb30b0ba8e7280baad96506a7676a71bb11105e67d1e9a169',
-    'containers.py': '8a85de1bec253800d92572c8d032df288cfa09ca40db614152b07369676daccf',
+    'containers.py': 'b9ce9ee0ad50d022c0a47825bba4ab6d43c71bdf9b2ec627b21eb2e8a147f3b3',
 }.items():
     try:
         with ((local / name).open('rb') if local.is_dir()

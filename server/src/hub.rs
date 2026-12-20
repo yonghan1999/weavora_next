@@ -135,6 +135,12 @@ struct Room {
     reserved_until: Option<Instant>,
 }
 
+impl Session {
+    pub fn is_host(&self) -> bool {
+        self.guest.is_none()
+    }
+}
+
 pub struct Session {
     room: String,
     generation: u64,
@@ -146,7 +152,8 @@ pub struct Session {
 pub struct Hub {
     rooms: HashMap<String, Room>,
     attempts: Limits<60, 60>,
-    grants: Limits<24, 600>,
+    grants: Limits<288, 600>,
+    players: HashMap<String, (Instant, u32)>,
     guest_turn: bool,
     generation: u64,
 }
@@ -169,10 +176,7 @@ struct Limits<const COUNT: u32, const SECONDS: u64> {
 impl<const COUNT: u32, const SECONDS: u64> Limits<COUNT, SECONDS> {
     // Bound the number of IP prefixes as well as requests per prefix.
     fn take(&mut self, ip: IpAddr, now: Instant) -> Option<IpAddr> {
-        let key = match ip.to_canonical() {
-            IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & (u128::MAX << 64)).into()),
-            v4 => v4,
-        };
+        let key = crate::account::network(ip);
         if self.buckets.len() >= 4096 && !self.buckets.contains_key(&key) {
             return None;
         }
@@ -180,8 +184,11 @@ impl<const COUNT: u32, const SECONDS: u64> Limits<COUNT, SECONDS> {
         if now.duration_since(a.0) >= Duration::from_secs(SECONDS) {
             *a = (now, 0);
         }
-        a.1 = a.1.saturating_add(1);
-        (a.1 <= COUNT).then_some(key)
+        if a.1 >= COUNT {
+            return None;
+        }
+        a.1 += 1;
+        Some(key)
     }
 
     fn sweep(&mut self, now: Instant) {
@@ -202,9 +209,22 @@ impl Hub {
         self.attempts.take(ip, now).is_some()
     }
 
+    // Refund only a completed login in the same accounting window. A slow
+    // handshake from the previous window cannot offset a later rejection.
+    pub fn authenticated(&mut self, ip: IpAddr, started: Instant) {
+        let key = crate::account::network(ip);
+        if let Some((start, count)) = self.attempts.buckets.get_mut(&key)
+            && *start <= started
+        {
+            *count = count.saturating_sub(1);
+        }
+    }
+
     pub fn sweep(&mut self, now: Instant) {
         self.attempts.sweep(now);
         self.grants.sweep(now);
+        self.players
+            .retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(600));
         self.rooms
             .retain(|_, r| now < r.expires && r.reserved_until.is_none_or(|t| now < t));
     }
@@ -339,6 +359,28 @@ impl Hub {
         }
     }
 
+    // Independently bound one account across networks and twelve players
+    // sharing an egress. Neither a login refresh nor changing rooms resets this.
+    fn grant(&mut self, ip: IpAddr, player: &str, now: Instant) -> bool {
+        if self.players.len() >= 4096 && !self.players.contains_key(player) {
+            return false;
+        }
+        if let Some((start, count)) = self.players.get_mut(player) {
+            if now.duration_since(*start) >= Duration::from_secs(600) {
+                *start = now;
+                *count = 0;
+            }
+            if *count >= 24 {
+                return false;
+            }
+        }
+        if self.grants.take(ip, now).is_none() {
+            return false;
+        }
+        self.players.entry(player.to_owned()).or_insert((now, 0)).1 += 1;
+        true
+    }
+
     // The hub cannot inspect encrypted ICE messages. Require an actual
     // exchange on this pair and bound issuance independently of room IDs.
     pub fn authorize_turn(
@@ -346,8 +388,9 @@ impl Hub {
         session: &Session,
         id: &str,
         ip: IpAddr,
+        player: &str,
         now: Instant,
-    ) -> Option<IpAddr> {
+    ) -> Option<()> {
         let r = self.active(session)?;
         let guest = r.guests.get_mut(id)?;
         let turn = guest.turn.as_mut()?;
@@ -368,7 +411,7 @@ impl Hub {
             return None;
         }
         *issued = true;
-        self.grants.take(ip, now)
+        self.grant(ip, player, now).then_some(())
     }
 
     pub fn mesh_challenge(&mut self, room: &str, now: Instant) -> Option<MeshRequest> {
@@ -417,9 +460,9 @@ impl Hub {
         &mut self,
         room: &str,
         request: &MeshRequest,
-        requester: Option<IpAddr>,
+        requester: Option<(IpAddr, &str)>,
         now: Instant,
-    ) -> Option<IpAddr> {
+    ) -> Option<()> {
         let r = self.rooms.get_mut(room)?;
         if r.generation != request.generation {
             return None;
@@ -428,7 +471,8 @@ impl Hub {
         if pending.notify.is_some() || now >= pending.until || !r.host.as_ref()?.live() {
             return None;
         }
-        self.grants.take(requester?, now)
+        let (ip, player) = requester?;
+        self.grant(ip, player, now).then_some(())
     }
 
     pub fn detach(&mut self, session: &Session, now: Instant) {
@@ -567,6 +611,30 @@ mod tests {
     }
 
     #[test]
+    fn shared_network_refunds_only_authenticated_upgrades_in_the_same_window() {
+        let now = Instant::now();
+        let mut hub = Hub::default();
+        let ip = "2001:db8::1".parse().unwrap();
+        let nearby = "2001:db8::2".parse().unwrap();
+        for _ in 0..144 {
+            assert!(hub.admit(ip, now));
+            hub.authenticated(ip, now);
+        }
+        for _ in 0..60 {
+            assert!(hub.admit(ip, now));
+        }
+        assert!(!hub.admit(nearby, now));
+        hub.authenticated(nearby, now);
+        assert!(hub.admit(ip, now));
+        let later = now + Duration::from_secs(60);
+        for _ in 0..60 {
+            assert!(hub.admit(nearby, later));
+        }
+        hub.authenticated(ip, now);
+        assert!(!hub.admit(ip, later));
+    }
+
+    #[test]
     fn guest_turn_requires_a_live_pair_and_does_not_survive_host_replacement() {
         let mut hub = Hub::new(true);
         let now = Instant::now();
@@ -600,11 +668,14 @@ mod tests {
             ..Default::default()
         };
         hub.forward(&host, signal());
-        assert_eq!(hub.authorize_turn(&guest, id, ip, now), None);
+        assert_eq!(hub.authorize_turn(&guest, id, ip, "player", now), None);
         hub.forward(&guest, signal());
-        assert_eq!(hub.authorize_turn(&guest, id, ip, now), Some(ip));
-        assert_eq!(hub.authorize_turn(&guest, id, ip, now), None);
-        assert_eq!(hub.authorize_turn(&host, id, ip, guest.until), None);
+        assert_eq!(hub.authorize_turn(&guest, id, ip, "player", now), Some(()));
+        assert_eq!(hub.authorize_turn(&guest, id, ip, "player", now), None);
+        assert_eq!(
+            hub.authorize_turn(&host, id, ip, "player", guest.until),
+            None
+        );
         let (next, _next_rx, _next_stop) = new_peer();
         let restored = hub
             .attach(
@@ -616,8 +687,8 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert_eq!(hub.authorize_turn(&host, id, ip, now), None);
-        assert_eq!(hub.authorize_turn(&restored, id, ip, now), None);
+        assert_eq!(hub.authorize_turn(&host, id, ip, "player", now), None);
+        assert_eq!(hub.authorize_turn(&restored, id, ip, "player", now), None);
         assert_eq!(hub.grants.buckets[&ip].1, 1);
     }
 
@@ -657,10 +728,13 @@ mod tests {
         hub.approve_mesh(&host, &pending.id, now);
         assert_eq!(pending.approved.try_recv(), Ok(()));
         assert_eq!(
-            hub.finish_mesh(&host.room, &pending, Some(ip), now),
-            Some(ip)
+            hub.finish_mesh(&host.room, &pending, Some((ip, "player")), now),
+            Some(())
         );
-        assert_eq!(hub.finish_mesh(&host.room, &pending, Some(ip), now), None);
+        assert_eq!(
+            hub.finish_mesh(&host.room, &pending, Some((ip, "player")), now),
+            None
+        );
 
         // Replacing the host invalidates even approved but not yet consumed grants.
         let before = hub.mesh_challenge(&host.room, now).unwrap();
@@ -677,14 +751,20 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert_eq!(hub.finish_mesh(&host.room, &before, Some(ip), now), None);
+        assert_eq!(
+            hub.finish_mesh(&host.room, &before, Some((ip, "player")), now),
+            None
+        );
         let mut after = hub.mesh_challenge(&host.room, now).unwrap();
         hub.approve_mesh(&host, &after.id, now);
         assert_eq!(after.approved.try_recv(), Err(Empty));
         hub.approve_mesh(&next, &after.id, now);
         assert_eq!(after.approved.try_recv(), Ok(()));
         hub.detach(&next, now);
-        assert_eq!(hub.finish_mesh(&host.room, &after, Some(ip), now), None);
+        assert_eq!(
+            hub.finish_mesh(&host.room, &after, Some((ip, "player")), now),
+            None
+        );
         assert!(hub.mesh_challenge(&host.room, now).is_none());
         assert_eq!(hub.grants.buckets[&ip].1, 1);
     }
@@ -715,11 +795,14 @@ mod tests {
         hub.approve_mesh(&host, &aborted.id, now);
         assert_eq!(hub.finish_mesh(&host.room, &aborted, None, now), None);
         let pending = hub.mesh_challenge(&host.room, now).unwrap();
-        assert_eq!(hub.finish_mesh(&host.room, &pending, Some(ip), now), None);
+        assert_eq!(
+            hub.finish_mesh(&host.room, &pending, Some((ip, "player")), now),
+            None
+        );
         let late = now + MESH_WAIT;
         hub.approve_mesh(&host, &requests[0].id, now);
         assert_eq!(
-            hub.finish_mesh(&host.room, &requests[0], Some(ip), late),
+            hub.finish_mesh(&host.room, &requests[0], Some((ip, "player")), late),
             None
         );
         hub.approve_mesh(&host, &requests[1].id, late);
@@ -738,15 +821,21 @@ mod tests {
         let mut hub = Hub::new(true);
         let ip = "192.0.2.2".parse().unwrap();
         let mapped = "::ffff:192.0.2.2".parse().unwrap();
-        for _ in 0..24 {
-            assert_eq!(hub.grants.take(mapped, now), Some(ip));
+        for i in 0..12 {
+            let player = format!("player{i}");
+            for _ in 0..24 {
+                assert!(hub.grant(mapped, &player, now));
+            }
+            assert!(!hub.grant("192.0.2.4".parse().unwrap(), &player, now));
         }
-        assert_eq!(hub.grants.take(ip, now + Duration::from_secs(599)), None);
+        assert!(!hub.grant(ip, "extra", now + Duration::from_secs(599)));
+        assert!(hub.grant("192.0.2.4".parse().unwrap(), "extra", now));
         assert!(hub.admit(ip, now));
         let later = now + Duration::from_secs(600);
         hub.sweep(later);
         assert!(hub.grants.buckets.is_empty());
-        assert_eq!(hub.grants.take(ip, later), Some(ip));
+        assert!(hub.players.is_empty());
+        assert!(hub.grant(ip, "player0", later));
     }
 
     #[test]

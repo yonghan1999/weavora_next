@@ -75,7 +75,7 @@ class Recovery(unittest.TestCase):
             self.assertEqual(again["user"]["id"], winner["user"]["id"])
             self.assertEqual(len(self.request("account/sessions", {}, again)["sessions"]), 2)
 
-    def test_concurrent_invites_approvals_and_full_party(self):
+    def test_concurrent_invites_direct_joins_and_full_party(self):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         started = perf_counter()
         with self.center.server(test=True) as process:
@@ -87,19 +87,20 @@ class Recovery(unittest.TestCase):
             # exactly one useful capability, independent of network order.
             results = together(links, lambda link: self.request(
                 "rooms/join", link, guests[0], statuses=(200, 404)))
-            self.assertEqual(sum(r.get("status") == "pending" for r in results), 1)
-            invite = links[next(i for i, r in enumerate(results) if r.get("status") == "pending")]
-            together(guests, lambda user: self.request("rooms/join", invite, user))
-            self.assertEqual(self.request("rooms/get", base, owner)["room"]["pendingCount"], 12)
-            approved = together(guests, lambda user: self.request(
-                "rooms/approve", dict(base, userId=user["user"]["id"]), owner, statuses=(200, 400)))
-            self.assertEqual(sum(r.get("error") == "room_full" for r in approved), 1)
-            party = [owner] + [g for g, result in zip(guests, approved) if result.get("ok")]
+            self.assertEqual(sum(r.get("status") == "member" for r in results), 1)
+            invite = links[next(i for i, r in enumerate(results) if r.get("status") == "member")]
+            joined = together(guests, lambda user: self.request("rooms/join", invite, user, statuses=(200, 400)))
+            self.assertEqual(sum(r.get("error") == "room_full" for r in joined), 1)
+            self.assertEqual(joined.count(dict(base, ok=True, status="member")), 11)
+            self.assertEqual(self.request("rooms/get", base, owner)["room"]["pendingCount"], 0)
+            party = [owner] + [g for g, result in zip(guests, joined) if result.get("ok")]
             self.assertEqual(len(party), 12)
             roster = self.request("rooms/get", base, owner)
             self.assertEqual(len(roster["members"]), 12)
-            self.assertEqual(len(roster["pending"]), 1)
-            waiting = guests[next(i for i, r in enumerate(approved) if "error" in r)]
+            self.assertEqual(len(roster["pending"]), 0)
+            self.assertEqual(len({m["playerId"] for m in roster["members"]}), 12)
+            waiting = guests[next(i for i, r in enumerate(joined) if "error" in r)]
+            self.assertEqual(self.request("rooms/list", {}, waiting), {"pending": [], "rooms": []})
             self.request("rooms/claim", base, waiting, statuses=(403,))
             self.request("rooms/get", base, waiting, statuses=(403,))
             claims = together(party, lambda user: self.request("rooms/claim", base, user))
@@ -161,8 +162,7 @@ class Recovery(unittest.TestCase):
             self.request("rooms/publish", dict(base, lease=host["lease"], invite=entry), owner)
             authenticated = []
             for n, user in enumerate([successor, peer], 1):
-                self.request("rooms/join", code, user)
-                self.request("rooms/approve", dict(base, userId=user["user"]["id"]), owner)
+                self.assertEqual(self.request("rooms/join", code, user)["status"], "member")
                 key = base64.urlsafe_b64encode(bytes([4]) + bytes([n]) * 64).decode().rstrip("=")
                 request = dict(base, epoch=host["epoch"], deviceKey=key)
                 proof = self.request("rooms/proof", request, user)
@@ -207,6 +207,36 @@ class Recovery(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, success, action)
 
+    def test_one_room_gift_cannot_unlock_two_rooms_concurrently(self):
+        import subprocess
+        import sys
+        api = self.center
+        tool = Path(__file__).resolve().parents[1] / "room_gift.py"
+        with api.server(test=True):
+            players = [api.register(f"leader{i}@example.test") for i in range(2)]
+            rooms = [self.request("rooms/create", {"name": "Team"}, user)["room"]["id"]
+                     for user in players]
+        (api.state / "accounts-test.sqlite3").rename(api.state / "accounts.sqlite3")
+        with api.server():
+            issued = subprocess.run([sys.executable, "-I", tool, api.state, "--days", "1"],
+                                    capture_output=True, check=True, timeout=10)
+            code = issued.stdout.decode().strip().replace("-", "")
+            self.assertEqual(len(code), 32)
+            def claim(i):
+                return api.call("rooms/redeem", {"roomId": rooms[i], "code": code},
+                                players[i]["token"], headers=accounts.PROXY, status=(200, 400))
+            results = together(range(2), claim)
+            self.assertEqual(sum(r.get("ok", False) for r in results), 1)
+            self.assertEqual(sum(r.get("error") == "invalid_gift" for r in results), 1)
+        with api.server():
+            for i, result in enumerate(results):
+                room = api.call("rooms/get", {"roomId": rooms[i]}, players[i]["token"],
+                                headers=accounts.PROXY)["room"]
+                self.assertEqual(room["unlocked"], bool(result.get("ok")))
+            self.assertFalse(any(r.get("ok") for r in together(range(2), claim)))
+        with closing(sqlite3.connect(api.state / "accounts.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM room_gifts").fetchone()[0], 0)
+
     def test_offline_backup_recovery_drill(self):
         api = self.center
         backup = api.root / "backup"
@@ -218,10 +248,8 @@ class Recovery(unittest.TestCase):
             room = self.request("rooms/create", {"name": "恢复测试"}, owner)["room"]
             base = {"roomId": room["id"]}
             invite = self.request("rooms/invite", base, owner)
-            for player in (member, applicant):
-                self.request("rooms/join", invite, player)
+            self.assertEqual(self.request("rooms/join", invite, member)["status"], "member")
             target = dict(base, userId=member["user"]["id"])
-            self.request("rooms/approve", target, owner)
             self.request("rooms/mute", dict(target, muted=True), owner)
             self.request("social/request", {"userId": member["user"]["id"]}, owner)
             self.request("social/accept", {"userId": owner["user"]["id"]}, member)
@@ -242,6 +270,12 @@ class Recovery(unittest.TestCase):
         nodes = api.state / "nodes.json"
         nodes.write_text("[]")
         nodes.chmod(0o600)
+        with closing(sqlite3.connect(db)) as store, store:
+            # The backup still has to discard pending requests from older databases.
+            store.execute("INSERT INTO room_members(room_id,user_id,status,joined) VALUES(?,?,'pending',1)",
+                          (room["id"], applicant["user"]["id"]))
+            store.execute("INSERT INTO room_gifts VALUES(?,?)", (b"a"*32, 2_000_000_000_000))
+            store.execute("INSERT INTO room_style VALUES(?,?,?,1)", (room["id"], "周六集合", "sunset"))
         source_bytes = db.read_bytes()
         nodes.chmod(0o644)
         self.tool("backup", api.state, backup, success=False)
@@ -254,10 +288,12 @@ class Recovery(unittest.TestCase):
         backup_db = backup / "accounts.sqlite3"
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in backup.iterdir()))
+        with closing(sqlite3.connect(backup_db)) as store:
+            self.assertEqual(store.execute("SELECT count(*) FROM room_gifts").fetchone()[0], 0)
         backup_bytes = backup_db.read_bytes()
         self.assertTrue(all(text.encode() not in backup_bytes for text in [
             "test-dm-only", current["lease"], owner["token"], invite["invite"]]))
-        for value in (owner["token"], member["token"], applicant["token"], invite["invite"]):
+        for value in (owner["token"], member["token"], applicant["token"], "weavora/direct-join/v1/" + invite["invite"]):
             digest = hashlib.sha256(value.encode()).digest()
             self.assertTrue(digest in source_bytes)
             self.assertTrue(digest not in backup_bytes)
@@ -291,9 +327,14 @@ class Recovery(unittest.TestCase):
             owner2 = api.login("owner@example.test")
             member2 = api.login("member@example.test")
             self.assertEqual(owner2["user"]["id"], owner["user"]["id"])
+            self.assertEqual(owner2["user"]["playerId"], owner["user"]["playerId"])
+            self.assertEqual(member2["user"]["playerId"], member["user"]["playerId"])
             detail = self.request("rooms/get", base, owner2)
             self.assertEqual(detail["room"]["role"], "owner")
             self.assertEqual(detail["room"]["memberCount"], 2)
+            self.assertEqual(detail["room"]["notice"], "周六集合")
+            self.assertEqual(detail["room"]["theme"], "sunset")
+            self.assertTrue(detail["room"]["unlocked"])
             self.assertFalse(detail["room"]["online"])
             self.assertEqual(detail["room"]["pendingCount"], 0)
             self.assertTrue(detail["members"][1]["muted"])

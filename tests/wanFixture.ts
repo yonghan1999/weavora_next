@@ -166,16 +166,25 @@ export async function peer(
   remote: NAT,
   local6?: NAT,
   remote6?: NAT,
-  signal?: string | { signal: string; publicUrl: string; turnUrl: string },
+  signal?:
+    | string
+    | { signal: string; publicUrl: string; turnUrl: string; ticket: (service: string) => Promise<string> },
   fault?: string,
   relay?: { urls: string; username: string; credential: string },
   teammates: NAT[] = [],
 ) {
+  if (typeof signal === 'object') await page.exposeFunction('networkTicket', signal.ticket)
   await page.goto('/mark.svg')
   return page.evaluateHandle(
     async ({ name, local, remote, local6, remote6, signal, fault, relay, service, teammates }) => {
       // For guest scenarios the application must obtain credentials via
       // signaling. Never seed Network.turn or pass the coturn secret here.
+      const ticket = service
+        ? (url: string) =>
+            (window as unknown as { networkTicket: (service: string) => Promise<string> }).networkTicket(
+              new URL(url).pathname === '/numbers' ? 'numbers' : 'room',
+            )
+        : undefined
       let granted = relay
       const server = service?.publicUrl ?? 'wss://join.example/ws'
       const plain = server.startsWith('ws:')
@@ -485,6 +494,7 @@ export async function peer(
             disconnect = () => this.close()
           }
           send(data: string) {
+            if (service && /^[a-f0-9]{64}$/.test(data)) return super.send(data)
             if (service) {
               const { type } = JSON.parse(data)
               if (type === 'turn') recordRelayRequest()
@@ -563,6 +573,7 @@ export async function peer(
       const room = new Room(
         { name, avatar: '' },
         {
+          signalTicket: ticket,
           stun: configured.map((e) => e.url),
           turn:
             fault === 'late during credentials'
@@ -619,6 +630,7 @@ export async function peer(
       }
       return {
         room,
+        ticket,
         packets,
         verify,
         violations,
@@ -736,7 +748,10 @@ export async function peer(
       local6: local6?.endpoint,
       remote6: remote6?.endpoint,
       signal: typeof signal === 'string' ? signal : signal?.signal,
-      service: typeof signal === 'object' ? signal : undefined,
+      service:
+        typeof signal === 'object'
+          ? { signal: signal.signal, publicUrl: signal.publicUrl, turnUrl: signal.turnUrl }
+          : undefined,
       fault,
       relay,
     },

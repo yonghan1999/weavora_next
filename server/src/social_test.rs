@@ -5,7 +5,7 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const C: &str = "cccccccccccccccccccccccccccccccc";
 
 fn database() -> Connection {
-    let db = Connection::open_in_memory().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
         CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL);",
@@ -19,7 +19,15 @@ fn database() -> Connection {
         )
         .unwrap();
     }
+    crate::account::player_id::schema(&mut db).unwrap();
     db
+}
+
+fn number(db: &Connection, key: &str) -> String {
+    db.query_row("SELECT player_id FROM players WHERE id=?1", [key], |r| {
+        r.get(0)
+    })
+    .unwrap()
 }
 
 fn call(db: &mut Connection, me: &str, action: &str, body: Value, delta: i64) -> Api {
@@ -42,11 +50,13 @@ fn connect(db: &mut Connection) {
 #[test]
 fn contacts_require_consent_and_do_not_expose_email_or_stranger_presence() {
     let mut db = database();
+    let an = number(&db, A);
+    let bn = number(&db, B);
     let a = json!({"userId":A});
     let b = json!({"userId":B});
     assert_eq!(
         ok(&mut db, A, "search", b.clone()),
-        json!({"user":{"id":B,"name":"乙"}})
+        json!({"user":{"id":B,"playerId":bn,"name":"乙"}})
     );
     assert_eq!(
         call(&mut db, A, "search", json!({"userId":"bbbb"}), 0),
@@ -59,9 +69,15 @@ fn contacts_require_consent_and_do_not_expose_email_or_stranger_presence() {
     ok(&mut db, A, "request", b.clone());
     ok(&mut db, A, "request", b.clone());
     let sent = ok(&mut db, A, "list", json!({}));
-    assert_eq!(sent["outgoing"], json!([{"id":B,"name":"乙"}]));
+    assert_eq!(
+        sent["outgoing"],
+        json!([{"id":B,"playerId":bn,"name":"乙"}])
+    );
     let pending = ok(&mut db, B, "list", json!({}));
-    assert_eq!(pending["incoming"], json!([{"id":A,"name":"甲"}]));
+    assert_eq!(
+        pending["incoming"],
+        json!([{"id":A,"playerId":an,"name":"甲"}])
+    );
     assert_eq!(call(&mut db, A, "accept", b.clone(), 0), Err("forbidden"));
     assert_eq!(call(&mut db, A, "reject", b.clone(), 0), Err("forbidden"));
     assert_eq!(call(&mut db, B, "cancel", a.clone(), 0), Err("forbidden"));
@@ -74,12 +90,12 @@ fn contacts_require_consent_and_do_not_expose_email_or_stranger_presence() {
     ok(&mut db, B, "accept", a.clone());
     assert_eq!(
         ok(&mut db, A, "list", json!({}))["friends"],
-        json!([{"id":B,"name":"乙","status":"online","online":true}])
+        json!([{"id":B,"playerId":bn,"name":"乙","status":"online","online":true}])
     );
     ok(&mut db, A, "block", b.clone());
     assert_eq!(
         ok(&mut db, A, "list", json!({}))["blocked"],
-        json!([{"id":B,"name":"乙"}])
+        json!([{"id":B,"playerId":bn,"name":"乙"}])
     );
     assert_eq!(ok(&mut db, B, "list", json!({}))["friends"], json!([]));
     assert_eq!(call(&mut db, B, "request", a.clone(), 0), Err("not_found"));
@@ -89,6 +105,52 @@ fn contacts_require_consent_and_do_not_expose_email_or_stranger_presence() {
     assert_eq!(call(&mut db, A, "request", b, 0), Err("not_found"));
     ok(&mut db, B, "unblock", a);
     assert_eq!(ok(&mut db, A, "list", json!({}))["friends"], json!([]));
+}
+
+#[test]
+fn exact_player_numbers_cannot_bypass_block_consent_or_identity_checks() {
+    let mut db = database();
+    let key = json!({"userId":number(&db,B)});
+    let me = json!({"userId":number(&db,A)});
+    let by_key = ok(&mut db, A, "search", json!({"userId":B}));
+    assert_eq!(ok(&mut db, A, "search", key.clone()), by_key);
+    for invalid in [
+        json!("00000001"),
+        json!("1234"),
+        json!(12345678),
+        json!("1234567a"),
+        json!("12345678 "),
+        json!("１２３４５６７８"),
+    ] {
+        assert_eq!(
+            call(&mut db, A, "search", json!({"userId":invalid}), 0),
+            Err("invalid_request")
+        );
+    }
+    for op in ["search", "request"] {
+        assert_eq!(call(&mut db, A, op, me.clone(), 0), Err("invalid_request"));
+    }
+    ok(&mut db, A, "request", key.clone());
+    ok(&mut db, A, "request", json!({"userId":B}));
+    assert_eq!(
+        ok(&mut db, B, "list", json!({}))["incoming"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        call(&mut db, B, "accept", me.clone(), 0),
+        Err("invalid_request")
+    );
+    ok(&mut db, B, "accept", json!({"userId":A}));
+    ok(&mut db, B, "block", json!({"userId":A}));
+    for op in ["search", "request"] {
+        assert_eq!(call(&mut db, A, op, key.clone(), 0), Err("not_found"));
+        assert_eq!(call(&mut db, B, op, me.clone(), 0), Err("not_found"));
+    }
+    db.execute("DELETE FROM users WHERE id=?1", [B]).unwrap();
+    assert_eq!(call(&mut db, A, "search", key, 0), Err("not_found"));
 }
 
 #[test]
@@ -184,6 +246,7 @@ fn pending_request_limit_ignores_existing_friends_and_uses_a_sender_lookup() {
         let target = format!("{n:032x}");
         db.execute("INSERT INTO users VALUES(?1,'Player',?1)", [&target])
             .unwrap();
+        crate::account::player_id::assign(&db, &target).unwrap();
         ok(&mut db, A, "request", json!({"userId":target}));
     }
     let next = json!({"userId":C});
@@ -226,4 +289,45 @@ fn a_poll_can_expire_old_rows_without_scanning_online_players() {
         assert_eq!(stmt.execute([4]).unwrap(), 4);
         assert_eq!(stmt.get_status(rusqlite::StatementStatus::FullscanStep), 0);
     }
+}
+
+#[test]
+fn attachments_are_private_and_survive_delivery_but_not_removal() {
+    let mut db = database();
+    connect(&mut db);
+    let meta = json!({"userId":B,"size":3,"name":"map.bin","sha256":"b".repeat(64)});
+    for name in ["../x", "x.exe.", "", "a/b"] {
+        let mut bad = meta.clone();
+        bad["name"] = json!(name);
+        assert_eq!(call(&mut db, A, "prepare", bad, 0), Err("invalid_request"));
+    }
+    let key = ok(&mut db, A, "prepare", meta)["id"].clone();
+    let part = json!({"userId":B,"attachmentId":key,"offset":0,"data":"AAEC"});
+    ok(&mut db, A, "upload", part.clone());
+    let post = json!({"userId":B,"attachmentId":key,"text":"","nonce":A});
+    ok(&mut db, A, "send", post.clone());
+    let mut changed = post.clone();
+    changed["nonce"] = json!(B);
+    assert!(call(&mut db, A, "send", changed, 0).is_err());
+    assert_eq!(
+        ok(&mut db, B, "inbox", json!({}))["messages"][0]["attachment"]["id"],
+        key
+    );
+    // Even if the recipient consumed the inbox before an acknowledgement
+    // arrived, a retry of this upload only acknowledges the original send.
+    ok(&mut db, A, "send", post);
+    assert_eq!(ok(&mut db, B, "inbox", json!({}))["messages"], json!([]));
+    assert_eq!(ok(&mut db, A, "download", part.clone())["data"], "AAEC");
+    let read = json!({"userId":A,"attachmentId":key,"offset":0});
+    assert_eq!(ok(&mut db, B, "download", read.clone())["data"], "AAEC");
+    assert!(call(&mut db, C, "download", read.clone(), 0).is_err());
+    ok(&mut db, B, "remove", json!({"userId":A}));
+    connect(&mut db);
+    assert!(call(&mut db, B, "download", read, 0).is_err());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM media_parts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

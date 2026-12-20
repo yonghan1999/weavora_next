@@ -1,12 +1,11 @@
+import { quickLobby, signIntoLobby } from './emailFixture'
 import { expect, test } from '@playwright/test'
 
 const cn = ['stun:stun.miwifi.com:3478', 'stun:stun.hitv.com:3478', 'stun:stun.chat.bilibili.com:3478']
 
 // External services stay offline in this UI test. The separate stun-local
 // suite exercises actual Chromium ICE and UDP with a loopback STUN endpoint.
-test('the IP panel separates direct, mapped, and web addresses and preserves custom nodes', async ({
-  page,
-}) => {
+test('connection checks keep addresses private and save opt-outs only with the account', async ({ page }) => {
   const probed: string[] = []
   await page.exposeFunction('recordProbe', (url: string) => probed.push(url))
   await page.addInitScript(() => {
@@ -40,9 +39,7 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   })
   await page.goto('/')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
-  await button('匿名登录').click()
-  await page.getByPlaceholder('输入你的昵称').fill('雨音')
-  await button('进入大厅').click()
+  await signIntoLobby(page, '雨音', true, true)
   await expect(page.getByRole('heading', { name: '在线联机' })).toBeVisible()
   await expect(page.getByRole('heading', { name: '附近的房间' })).toHaveCount(0)
   expect(probed).toEqual([])
@@ -58,58 +55,30 @@ test('the IP panel separates direct, mapped, and web addresses and preserves cus
   await expect(page.getByText(/已启用默认 STUN 节点/)).toBeHidden()
   await expect(page.getByLabel('中心服务器')).toBeHidden()
   expect(await dialog.innerText()).not.toMatch(/STUN|UDP|WebRTC|IPv[46]|公网|信令|节点/)
-  await expect(button('在线联机')).toHaveAttribute('aria-pressed', 'true')
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe(cn.join('\n'))
   await dialog.getByRole('button', { name: '检测连接' }).click()
   await expect(dialog).toContainText('已找到可用的连接方式')
-  await expect(page.getByText('8.8.4.4', { exact: true })).toBeHidden()
-  await expect(page.getByText('2400:3200::1')).toBeHidden()
-  await page.getByText('检测详情', { exact: true }).click()
-  await expect(page.getByText(/已启用默认 STUN 节点/)).toBeVisible()
-  await expect(page.getByText('8.8.4.4', { exact: true })).toHaveCount(1)
-  await expect(page.getByText('2400:3200::1')).toBeVisible()
-  await expect(page.locator('dialog')).not.toContainText('100.64.0.4')
+  await expect(dialog).not.toContainText(/8\.8\.4\.4|2400:3200::1|100\.64\.0\.4|STUN|WebRTC|UDP|IPv[46]/)
   expect(probed.sort()).toEqual([...cn].sort())
   expect(web).toBe(0)
-  await button('通过 ipify 查询网页出口 IP').click()
-  await expect(page.getByText('1.1.1.1', { exact: true })).toBeVisible()
-  await expect(page.locator('.ip-line')).toHaveCount(3)
-  await page.getByText('高级网络设置', { exact: true }).click()
-  const field = page.getByLabel('STUN 节点 · 每行一个')
-  await field.fill('stun:custom.example:3478')
-  await expect(page.getByText('8.8.4.4')).toHaveCount(0)
-  await button('添加国内节点').click()
-  await button('添加国内节点').click()
-  await button('添加国际节点').click()
-  const list = [
-    'stun:custom.example:3478',
-    ...cn,
-    'stun:stun.cloudflare.com:3478',
-    'stun:stun.l.google.com:19302',
-  ].join('\n')
-  await expect(field).toHaveValue(list)
+  const assist = dialog.getByRole('switch', { name: '联机辅助' })
+  await assist.uncheck()
+  await expect(dialog.getByRole('button', { name: '检测连接' })).toBeDisabled()
   await button('完成').click()
+  await expect(dialog).toBeHidden()
   const prefs = await page.evaluate(() => localStorage.getItem('weavora')!)
-  expect(JSON.parse(prefs).stun).toBe(list)
   expect(prefs).not.toMatch(/8\.8\.4\.4|1\.1\.1\.1|2400:3200/)
   await page.reload()
+  await quickLobby(page)
   await page.getByTitle('网络设置').click()
-  await expect(field).toBeHidden()
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await expect(field).toHaveValue(list)
-  await button('同一网络').click()
-  await expect(button('同一网络')).toHaveAttribute('aria-pressed', 'true')
+  await expect(assist).not.toBeChecked()
+  await assist.check()
+  await expect(dialog.getByRole('button', { name: '检测连接' })).toBeEnabled()
   await button('完成').click()
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe('')
+  await expect(dialog).toBeHidden()
   await page.reload()
-  await expect(page.getByRole('heading', { name: '附近的房间' })).toBeVisible()
+  await quickLobby(page)
   await page.getByTitle('网络设置').click()
-  await page.getByText('检测详情', { exact: true }).click()
-  await expect(page.getByText(/STUN 未启用/)).toBeVisible()
-  await page.locator('dialog').getByRole('button', { name: '在线联机', exact: true }).click()
-  await button('完成').click()
-  await expect(page.locator('.internet')).toBeVisible()
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!).stun)).toBe(cn.join('\n'))
+  await expect(assist).toBeChecked()
 })
 
 test('failed checks keep technical details private and reset when the network changes', async ({ page }) => {
@@ -119,15 +88,15 @@ test('failed checks keep technical details private and reset when the network ch
     Object.defineProperty(window, 'RTCPeerConnection', { value: undefined })
   })
   await page.goto('/')
+  await signIntoLobby(page, '玩家')
   await page.getByTitle('网络设置').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: '检测连接' }).click()
   await expect(dialog.getByText(/重启织界再试/)).toBeVisible()
   expect(await dialog.innerText()).not.toMatch(/WebRTC|STUN|UDP/)
-  await dialog.getByText('检测详情', { exact: true }).click()
-  await expect(dialog.locator('.node-results')).toContainText('WebRTC 不可用')
+  await expect(dialog.getByText('检测详情', { exact: true })).toHaveCount(0)
   await page.evaluate(() => window.dispatchEvent(new Event('offline')))
-  await expect(dialog.locator('.node-results')).toHaveCount(0)
+  await expect(dialog.getByText(/重启织界再试/)).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: '检测连接' })).toBeVisible()
 })
 
@@ -151,7 +120,7 @@ test('saved STUN settings distinguish an explicit opt-out from missing or damage
   )
 })
 
-test('new profiles use all default nodes and can change them in the room', async ({ page }) => {
+test('new profiles use all default nodes and preserve the live settings in a room', async ({ page }) => {
   // Record the actual offer configuration, but keep the browser on local ICE.
   // Independent loopback UDP tests cover real public and private mappings.
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort())
@@ -170,6 +139,7 @@ test('new profiles use all default nodes and can change them in the room', async
     }
   })
   await page.goto('/')
+  await signIntoLobby(page, '甲')
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('创建房间')
   await expect(page.getByText(/小米/)).toBeHidden()
@@ -185,24 +155,11 @@ test('new profiles use all default nodes and can change them in the room', async
   expect(original).toMatch(/^WV1\./)
   expect(offers).toEqual([cn])
   await click('检查网络')
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await click('关闭 STUN')
+  await expect(page.getByRole('switch', { name: '联机辅助' })).toBeDisabled()
+  await expect(page.getByText('离开房间后可以修改。')).toBeVisible()
   await click('完成')
-  const local = await invite.inputValue()
-  expect(local).not.toEqual(original)
-  expect(offers.at(-1)).toEqual([])
-  await expect(page.getByText(/联机辅助已关闭/)).toBeVisible()
-  await expect(page.getByText(/把邀请发给一位队友/)).toBeVisible()
-  const answer = page.getByPlaceholder('在这里粘贴应答')
-  await answer.fill('上一次的应答')
-  await click('开启辅助并重新生成')
-  await expect(invite).toHaveValue(/^WV1\./)
-  expect(await invite.inputValue()).not.toEqual(local)
-  expect(offers).toEqual([cn, [], cn])
-  await expect(answer).toHaveValue('')
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('weavora')!))).toMatchObject({
-    stun: cn.join('\n'),
-  })
+  await expect(invite).toHaveValue(original)
+  expect(offers).toEqual([cn])
 })
 
 test('IP classification rejects local, documentation and malformed addresses', async ({ page }) => {
@@ -251,9 +208,7 @@ test('private invitation addresses are distinguished from public signaling and m
   page,
 }) => {
   await page.goto('/')
-  await page.getByRole('button', { name: '匿名登录', exact: true }).click()
-  await page.getByPlaceholder('输入你的昵称').fill('晴空')
-  await page.getByRole('button', { name: '进入大厅' }).click()
+  await signIntoLobby(page, '晴空', true, true)
   const invite = 'ws://192.168.1.12:4567/ws#abcdefghijklmnopqrstuv'
   await page.getByPlaceholder('粘贴完整邀请').fill(invite)
   await page.getByRole('button', { name: '加入', exact: true }).click()
@@ -261,7 +216,7 @@ test('private invitation addresses are distinguished from public signaling and m
   const confirm = page.getByRole('button', { name: '确认加入' })
   await expect(confirm).toBeDisabled()
   const field = page.getByPlaceholder('房主发来的邀请')
-  await field.fill('wss://signal.example.org/ws#abcdefghijklmnopqrstuv')
+  await field.fill('wss://api.weavora.nullptr.work/ws#abcdefghijklmnopqrstuv')
   await expect(confirm).toBeEnabled()
   await expect(page.getByText(/邀请服务只帮你们进房/)).toBeVisible()
   await field.fill('WV1.some-opaque-invite')
@@ -377,6 +332,8 @@ test('internet mode refuses private listener invites and fails promptly without 
   expect(result.privateError).toContain('这份邀请只能在同一网络下使用')
   expect(result.phase).toEqual('closed')
   expect(result.error).toContain('没能找到可用的连接方式')
+  expect(result.error).toContain('请确认双方能上网')
+  expect(result.error).not.toContain('检测连接')
   expect(result.answer).toBe('')
   expect(result.lanCode).toBe('')
 })
@@ -399,14 +356,17 @@ test('LAN invitations offer only private network addresses on dual-stack desktop
     })
   })
   await page.goto('/#native=' + 'a'.repeat(64))
+  await signIntoLobby(page, '房主')
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('创建房间')
   await expect(page.getByText('让同一网络的玩家看到房间')).toBeVisible()
   await click('创建并进入')
   await click('邀请队友')
   await click('附近邀请')
-  await expect(page.getByLabel('连接地址').locator('option')).toHaveText([privateAddress])
-  await expect(page.getByLabel('邀请', { exact: true })).toHaveValue(
+  await expect(page.getByLabel('连接地址')).toHaveCount(0)
+  const shared = await page.getByLabel('邀请', { exact: true }).inputValue()
+  expect(shared).toMatch(/^WVI\.[\w-]+$/)
+  expect(Buffer.from(shared.slice(4), 'base64url').toString()).toMatch(
     /^ws:\/\/192\.168\.1\.12:3456\/ws#[\w-]{22}$/,
   )
 })
@@ -416,11 +376,22 @@ test('automatic internet invitations use the configured WSS address and never fa
 }) => {
   const url = 'wss://signal.example.org/ws'
   await page.addInitScript(() => {
-    localStorage.setItem('weavora', JSON.stringify({ name: '甲', stun: '' }))
+    localStorage.setItem(
+      'weavora',
+      JSON.stringify({
+        name: '甲',
+        stun: '',
+        center: 'wss://signal.example.org/ws',
+        signalMode: 'custom',
+        server: 'wss://signal.example.org/ws',
+      }),
+    )
   })
+  await page.routeWebSocket('wss://signal.example.org/numbers', (ws) => ws.close())
   let disconnect: (() => Promise<void>) | undefined
   await page.routeWebSocket(url, (ws) => {
     ws.onMessage((message) => {
+      if (/^[a-f0-9]{64}$/.test(String(message))) return
       const { type, room } = JSON.parse(String(message))
       if (type === 'create' && !disconnect) {
         ws.send(JSON.stringify({ type: 'created', room, owner: 'owner' }))
@@ -429,27 +400,20 @@ test('automatic internet invitations use the configured WSS address and never fa
     })
   })
   await page.goto('/')
+  await signIntoLobby(page, '甲')
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('网络设置')
-  await page.getByText('高级网络设置', { exact: true }).click()
-  await page.getByLabel('建房邀请服务').selectOption('custom')
-  const server = page.getByLabel('自定义邀请地址', { exact: true })
-  await server.fill('wss://10.1.0.2/ws')
-  await click('完成')
-  await expect(page.getByRole('status')).toContainText('公网邀请地址')
-  for (const invalid of [url + '?', url + '#', 'wss://signal.example.org:0/ws']) {
-    await server.fill(invalid)
-    await click('完成')
-    await expect(page.getByRole('status')).toContainText('服务地址格式无效')
-  }
-  await server.fill(url)
+  await expect(page.locator('.network-options input[type=text]')).toHaveCount(0)
   await click('完成')
   await click('创建房间')
   await expect(page.getByText('让同一网络的玩家看到房间')).toHaveCount(0)
   await click('创建并进入')
   await click('邀请队友')
   const invite = page.getByLabel('邀请', { exact: true })
-  await expect(invite).toHaveValue(/^wss:\/\/signal\.example\.org\/ws#[\w-]{22}$/)
+  await expect(invite).toHaveValue(/^WVI\.[\w-]+$/)
+  expect(Buffer.from((await invite.inputValue()).slice(4), 'base64url').toString()).toMatch(
+    /^wss:\/\/signal\.example\.org\/ws#[\w-]{22}$/,
+  )
   // Changing UI language must not rotate the credential or expose the
   // invite on another channel. Check both automatic and manual sharing.
   async function checkEnglishInvite(tab: string) {
@@ -465,7 +429,7 @@ test('automatic internet invitations use the configured WSS address and never fa
     await expect(dialog.getByRole('button', { name: tab })).toHaveAttribute('aria-pressed', 'true')
     await expect(dialog.getByLabel('Invite', { exact: true })).toHaveValue(before)
     await expect(dialog.getByRole('button', { name: 'Copy invite' })).toBeVisible()
-    await expect(dialog.getByText(/They may see your IP/)).toBeVisible()
+    await expect(dialog.getByText(/They may see your network address/)).toBeVisible()
     await expect(dialog).not.toContainText(/[\p{Script=Han}]/u)
     for (const [width, height] of [
       [760, 520],
@@ -487,7 +451,7 @@ test('automatic internet invitations use the configured WSS address and never fa
   await checkEnglishInvite('Manual exchange')
 })
 
-test('manual timeouts show a persistent private diagnosis and a new invite action on both sides', async ({
+test('manual timeouts keep actionable retry controls and hide diagnostics on both sides', async ({
   page,
   context,
 }) => {
@@ -518,12 +482,15 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
         }
       }
     })
+    await client.routeWebSocket(/^wss:\/\//, () => {})
     await client.goto('/')
+    await signIntoLobby(client, client === page ? '房主' : '队友')
   }
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('创建房间')
   await click('创建并进入')
   await click('邀请队友')
+  await click('手动交换')
   const offer = page.getByLabel('邀请', { exact: true })
   const invite = await offer.inputValue({ timeout: 7000 })
   await guest.getByPlaceholder('粘贴完整邀请').fill(invite)
@@ -538,11 +505,12 @@ test('manual timeouts show a persistent private diagnosis and a new invite actio
   await guest.clock.fastForward(95_000)
   for (const client of [page, guest]) {
     const dialog = client.getByRole('dialog')
-    const detail = dialog.getByText(/多个映射端口/)
+    const detail = dialog.getByRole('button', { name: '复制诊断信息' })
     await expect(detail).toBeHidden()
-    await dialog.getByText('连接详情').click()
-    await expect(detail).toBeVisible()
-    await expect(dialog).not.toContainText(/8\.8\.4\.4|51111|52222|WV1\./)
+    await expect(dialog.getByText('连接详情')).toHaveCount(0)
+    await expect(dialog.getByText('连接诊断')).toHaveCount(0)
+    await expect(detail).toHaveCount(0)
+    await expect(dialog).not.toContainText(/8\.8\.4\.4|51111|52222|WV1\.|映射端口/)
   }
   await click('重新邀请')
   await expect(offer).toHaveValue(/^WV1\./)
@@ -565,18 +533,14 @@ test('English connection settings fit the lobby and compact desktop window', asy
   ]) {
     await page.setViewportSize({ width, height })
     await page.goto('/')
+    await signIntoLobby(page, 'Gamer')
     await expect(tools.getByRole('button', { name: 'Voice settings' })).toBeVisible()
     await expect(tools).not.toContainText(/[\p{Script=Han}]/u)
     await tools.getByRole('button', { name: 'Network settings' }).click()
     await network.getByRole('button', { name: 'Test connection' }).click()
-    await network.getByText('Test details', { exact: true }).click()
-    await expect(network.locator('.node-results')).toContainText('WebRTC unavailable')
-    await expect(network).not.toContainText(/[\p{Script=Han}]/u)
-    await network.getByText('Advanced settings', { exact: true }).click()
-    await network.getByLabel('Main server', { exact: true }).fill('ws://game.example.org/ws')
-    await expect(network.getByText(/This connection is unencrypted/)).toBeVisible()
-    await network.getByRole('combobox').selectOption('custom')
-    await expect(network.getByLabel('Custom invite address', { exact: true })).toBeVisible()
+    await expect(network).not.toContainText(/[\p{Script=Han}]|WebRTC|STUN|UDP|IPv[46]/u)
+    await expect(network.getByRole('switch').first()).toBeEnabled()
+    await expect(network.getByLabel('Main server', { exact: true })).toHaveCount(0)
     const overflow = await page
       .locator('.internet, .network-options')
       .evaluateAll((sections) =>
@@ -587,11 +551,6 @@ test('English connection settings fit the lobby and compact desktop window', asy
         ),
       )
     expect(overflow).toEqual([])
-    await network.getByRole('button', { name: 'Local network' }).click()
-    await expect(network.getByRole('button', { name: 'Local network' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
     await expect(network).not.toContainText(/[\p{Script=Han}]/u)
   }
 })

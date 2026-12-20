@@ -16,8 +16,8 @@ export default {
     'Sharing is unavailable right now. Voice and games can continue.',
   '没能和队友连上。请双方使用同一版本，再重新邀请。':
     'Could not connect. Update both clients to the same version and send a new invite.',
-  '没能找到可用的连接方式。请双方在大厅点击「检测连接」，或换个网络再试。':
-    'No route found. Both players can run Test connection in the lobby or try a different network.',
+  '没能找到可用的连接方式。请确认双方能上网，或换个网络再试。':
+    'Could not connect. Check that both players are online or try a different network.',
   昵称无效: 'Invalid nickname',
   请使用较小的本地图片作为头像: 'Choose a smaller picture on this device for your avatar.',
   当前设备没有主持权限: 'This device cannot host this session.',
@@ -107,8 +107,8 @@ export default {
     'Connection check unavailable. Restart Weavora and try again.',
   '这次没找到直连方式。请确认能上网，或换个网络再试。':
     'No direct connection found. Check that you’re online or try another network.',
-  '聊天图片支持 16 MB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。':
-    'Choose a PNG, JPEG or WebP of up to 16 MB. Use file transfer to send the original.',
+  '聊天图片支持 16 MiB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。':
+    'Choose a PNG, JPEG or WebP of up to 16 MiB. Use file transfer to send the original.',
   '无法生成聊天图片，请改用发送文件。': 'Could not prepare this picture. Try sending it as a file.',
   请通过桌面客户端或本机安全页面打开织界: 'Open Weavora in the desktop app or a secure local page.',
   '无法保存设备密钥，请允许本地存储后重试':

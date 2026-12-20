@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,8 +53,9 @@ func payloads() [2 * rooms * perRoom]string {
 }
 
 type endpoint struct {
-	addr string
-	tls  *tls.Config
+	addr     string
+	tls      *tls.Config
+	sessions []string
 }
 
 func (e endpoint) url(prefix, path string) string {
@@ -120,6 +123,27 @@ func (e endpoint) connect(ctx context.Context, i int) (*websocket.Conn, error) {
 		HandshakeTimeout: deadline,
 		TLSClientConfig:  e.tls,
 	}
+	var ticket string
+	if e.sessions != nil {
+		transport := &http.Transport{TLSClientConfig: e.tls, DialContext: d.NetDialContext, DisableKeepAlives: true}
+		client := &http.Client{Transport: transport, Timeout: deadline, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		req, err := http.NewRequestWithContext(ctx, "POST", e.url("http", "/v1/account/ticket"), strings.NewReader(`{"service":"room"}`))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+e.sessions[i])
+		response, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		var reply struct{ Ticket string }
+		if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&reply) != nil || len(reply.Ticket) != 64 {
+			return nil, fmt.Errorf("ticket %d: %s", i, response.Status)
+		}
+		ticket = reply.Ticket
+	}
 	c, resp, err := d.DialContext(ctx, e.url("ws", "/ws"), nil)
 	if err != nil {
 		if resp != nil {
@@ -127,6 +151,15 @@ func (e endpoint) connect(ctx context.Context, i int) (*websocket.Conn, error) {
 			return nil, fmt.Errorf("connection %d: %w (%s)", i+1, err, resp.Status)
 		}
 		return nil, err
+	}
+	if ticket != "" {
+		if err = c.SetWriteDeadline(time.Now().Add(deadline)); err == nil {
+			err = c.WriteMessage(websocket.TextMessage, []byte(ticket))
+		}
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
 	}
 	c.SetReadLimit(128 << 10)
 	return c, nil
@@ -256,14 +289,38 @@ func localAddress() (string, error) {
 	return l.Addr().String(), l.Close()
 }
 
+const seed = `
+import hashlib, secrets, sqlite3, sys, time
+from pathlib import Path
+now = int(time.time()*1000)
+with sqlite3.connect((Path(sys.argv[1])/"accounts.sqlite3").as_uri()+"?mode=rw",uri=True) as db:
+    for i in range(512):
+        uid, token = secrets.token_hex(16),secrets.token_hex(32)
+        db.execute("INSERT INTO users VALUES (?,?,?,?)",(uid,"Bench",f"bench{i}@example.test",now))
+        db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL)",(secrets.token_hex(16),hashlib.sha256(token.encode()).digest(),uid,"bench",now,now+3600000))
+        print(token)
+`
+
 // Start the server on a private loopback port. Every test gets a clean hub.
 func withServer(ctx context.Context, path string, args []string, test func(endpoint, int) error) error {
 	addr, err := localAddress()
 	if err != nil {
 		return err
 	}
-	server := endpoint{addr, nil}
+	server := endpoint{addr: addr}
+	var dir string
+	if len(args) > 0 {
+		dir, err = os.MkdirTemp("", "weavora-bench-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		args = append(args, "-registry", dir, "-public", "wss://bench.example.test/ws")
+	}
 	cmd := exec.CommandContext(ctx, path, append([]string{"-listen", addr}, args...)...)
+	if len(args) == 0 {
+		cmd.Env = append(os.Environ(), "WEAVORA_PROTOCOL_TEST=1")
+	}
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err = cmd.Start(); err != nil {
@@ -275,6 +332,17 @@ func withServer(ctx context.Context, path string, args []string, test func(endpo
 	}()
 	if err = server.ready(ctx); err != nil {
 		return err
+	}
+	if dir != "" {
+		// A disposable local database, using a separate identity for each connection.
+		out, err := exec.CommandContext(ctx, "python3", "-I", "-c", seed, dir).Output()
+		if err != nil {
+			return fmt.Errorf("preparing local test accounts: %w", err)
+		}
+		server.sessions = strings.Fields(string(out))
+		if len(server.sessions) != rooms*(perRoom+1) {
+			return errors.New("missing test accounts")
+		}
 	}
 	return test(server, cmd.Process.Pid)
 }
@@ -382,6 +450,7 @@ func main() {
 					return t.run(ctx, data[:], server, pid)
 				}
 				return withProxy(ctx, *caddy, server.addr, func(proxy endpoint, proxyPID int) error {
+					proxy.sessions = server.sessions
 					t.proxyPID = proxyPID
 					return t.run(ctx, data[:], proxy, pid)
 				})

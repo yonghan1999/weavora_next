@@ -9,7 +9,6 @@ export function validEmail(email: string) {
 
 export function CodeField({
   email,
-  ipTest = false,
   send,
   value,
   change,
@@ -19,7 +18,6 @@ export function CodeField({
   invalidEmail,
 }: {
   email: string
-  ipTest?: boolean
   send: () => Promise<unknown>
   value: string
   change: (v: string) => void
@@ -97,7 +95,7 @@ export function CodeField({
           type="text"
           required
           inputMode="numeric"
-          autoComplete={ipTest ? 'off' : 'one-time-code'}
+          autoComplete="one-time-code"
           disabled={blocked}
           id={id}
           ref={focus}

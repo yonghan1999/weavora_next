@@ -16,7 +16,7 @@ interface Options {
   coordinator: boolean
   nonce: () => string
   send: (frame: SwitchFrame, both: boolean) => void
-  activate: () => void
+  activate: (rtt: number) => void
   stop: (reason: 'abort' | 'rollback' | 'drain') => void
   now?: () => number
 }
@@ -60,7 +60,9 @@ export class PathSwitch {
     if (this.activated) return
     this.activated = true
     this.until = this.now() + 4500
-    this.o.activate()
+    // Readiness requires three authenticated echoes over the new route.
+    // Pass its own most recent RTT across the handover, never the prior link's.
+    this.o.activate(Math.round(this.samples[this.samples.length - 1]))
   }
   private finish(reason: 'abort' | 'rollback' | 'drain') {
     if (this.ended) return

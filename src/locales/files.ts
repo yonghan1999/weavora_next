@@ -1,4 +1,21 @@
 export default {
+  '文件还未保存。清除记录后无法再保存。': 'This file has not been saved. Removing it will discard the file.',
+  确认放弃: 'Discard file',
+  '还有 {n} 个文件待保存，离开后会丢失。': 'Unsaved files ({n}) will be lost if you leave.',
+  '还有 {n} 个文件在传输或等待确认，离开会中断。': 'Leaving will stop pending or active transfers ({n}).',
+  '已请求下载，请确认文件已保存再离开。': 'Download requested. Check the saved file before leaving.',
+  '文件状态已变化，请重新确认。': 'File transfers changed. Check them before you switch.',
+  查看并保存: 'Review and save',
+  放弃文件并离开: 'Discard and leave',
+  放弃文件并切换: 'Discard and switch',
+  在通话中发送文件: 'Send a file in the call',
+  去通话传文件: 'Send in the call',
+  '只把此文件发给上述队友。对方同意后才开始传输，私信草稿会保留。':
+    'Only this player will receive the offer. Transfer starts after they accept. Your message draft will be kept.',
+  '对方已离开或连接发生变化，请重新确认。':
+    'The player left or the connection changed. Check the recipient again.',
+  '{n} 个文件待接收': 'File offers ({n})',
+  '{n} 个文件待保存': 'Ready to save ({n})',
   '文件互助需要 2 到 7 名直连队友和一份 256 KiB 到 4 MiB 的文件。':
     'File assistance requires 2–7 direct peers and one file between 256 KiB and 4 MiB.',
   '网络拥挤，自动暂停': 'Paused automatically due to congestion',

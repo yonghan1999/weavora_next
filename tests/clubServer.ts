@@ -15,6 +15,7 @@ export const testPassword = 'Only for the loopback fixture 42!'
 type Club = {
   center: string
   signal: string
+  ticket: (service: string) => Promise<string>
   attach(page: Page, testIp?: string): Promise<void>
   restart(offline: () => Promise<void>): Promise<void>
   register(page: Page, email: string, name: string, remember?: boolean): Promise<void>
@@ -91,25 +92,17 @@ export const test = base.extend<{ club: Club; guestTurn: boolean }>({
         async function forward(route: Route) {
           const request = route.request()
           const headers = request.headers()
-          let path = new URL(request.url()).pathname.replace(prefix, '/v1/')
+          const path = new URL(request.url()).pathname.replace(prefix, '/v1/')
           // The loopback mail fixture only accepts loopback WS entrances.
           // Translate the test IP for the lease.
           let body = request.postData() ?? undefined
-          // Local test mail supports HTTPS-style accounts only. Assert the
-          // isolated, code-only IP wire contract before adapting first-time
-          // testers to local registrations. The Python tests exercise the
-          // actual IP store behind a trusted proxy.
-          if (testIp && path === '/v1/account/code') {
-            const data = request.postDataJSON()
-            expect(data.purpose).toBe('login')
+          // The local mailbox uses the regular schema. Keep the action and
+          // remember flag intact. Only adapt the isolated credential field.
+          if (testIp && ['/v1/account/register', '/v1/account/login', '/v1/account/reset'].includes(path)) {
+            const { testCredential, ...data } = request.postDataJSON()
             expect(data).not.toHaveProperty('password')
-            body = JSON.stringify({ ...data, purpose: 'register' })
-          } else if (testIp && path === '/v1/account/login') {
-            const data = request.postDataJSON()
-            expect(data.remember).toBe(false)
-            expect(data).not.toHaveProperty('password')
-            path = '/v1/account/register'
-            body = JSON.stringify({ ...data, password: testPassword })
+            expect(testCredential).toMatch(/^[a-f0-9]{64}$/)
+            body = JSON.stringify({ ...data, password: testCredential })
           }
           if (testIp && path === '/v1/rooms/publish') {
             const data = request.postDataJSON()
@@ -163,6 +156,7 @@ export const test = base.extend<{ club: Club; guestTurn: boolean }>({
         await page.getByRole('button', { name: '注册账号', exact: true }).click()
         await page.getByLabel('邮箱', { exact: true }).fill(email)
         await page.getByLabel('密码', { exact: true }).fill(testPassword)
+        await page.getByLabel('确认密码', { exact: true }).fill(testPassword)
         await page.getByRole('button', { name: '获取验证码' }).click()
         await expect(page.getByRole('button', { name: /秒后重发/ })).toBeVisible()
         await page.getByLabel('邮箱验证码').fill(await code(email))
@@ -176,7 +170,28 @@ export const test = base.extend<{ club: Club; guestTurn: boolean }>({
         await submitRegistration(page, email, name, remember)
         await expect(page.getByRole('button', { name: '好友', exact: true })).toBeVisible()
       }
-      await use({ center, signal, attach, register, submitRegistration, code, restart })
+      // Network-only scenarios still use the real email and ticket endpoints.
+      const post = async (action: string, body: object, token?: string) => {
+        const response = await fetch('http://' + addr + '/v1/account/' + action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+          body: JSON.stringify(body),
+        })
+        if (!response.ok) throw Error('Account fixture: ' + action + ' ' + response.status)
+        return response.json()
+      }
+      let login: Promise<string> | undefined
+      async function authenticate() {
+        const email = 'network@example.test'
+        await post('code', { email, purpose: 'register' })
+        return (
+          await post('register', { email, code: await code(email), password: testPassword, name: 'Network' })
+        ).token
+      }
+      async function ticket(service: string) {
+        return (await post('ticket', { service }, await (login ??= authenticate()))).ticket
+      }
+      await use({ center, signal, attach, register, submitRegistration, code, restart, ticket })
     } finally {
       await stop()
       await rm(home, { recursive: true, force: true })

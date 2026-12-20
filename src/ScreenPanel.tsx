@@ -5,7 +5,6 @@ import {
   ArrowDownLeft,
   Eye,
   Fullscreen,
-  Hash,
   Maximize2,
   Minimize2,
   MonitorPlay,
@@ -17,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 import type { Member, RoomEngine } from './contract'
+import { callNames } from './playerNames'
 import { defaultScreenQuality, screenQualities, type ScreenQuality } from './screenShare'
 import { Avatar, err, Modal, type Notice } from './shared'
 import { t } from './i18n'
@@ -55,6 +55,7 @@ function Quality({
 
 function Audience({ room, notice, close }: Props & { close: () => void }) {
   const { members, me } = room.state
+  const { label } = callNames(room.state)
   const others = members.filter((m) => m.id !== me)
   const connected = others.filter((m) => m.status === 'connected')
   const [chosen, select] = useState(
@@ -95,19 +96,19 @@ function Audience({ room, notice, close }: Props & { close: () => void }) {
         {others.map((m) => (
           <label className="row" key={m.id}>
             <Avatar user={m} size={30} />
-            <span className="grow">{m.name}</span>
+            <span className="grow">{label(m)}</span>
             <small>
               {m.status !== 'connected'
                 ? t('连接中')
                 : m.path === 'relay' && !room.canShare(m.id)
                   ? t('勾选后连接服务器')
                   : m.path === 'turn' || m.path === 'relay'
-                    ? t('服务器中转 · 最高 480p')
+                    ? t('已自动降低画质')
                     : m.ip}
             </small>
             <input
               type="checkbox"
-              aria-label={m.name}
+              aria-label={label(m)}
               disabled={pending || !connected.includes(m)}
               checked={ids.includes(m.id)}
               onChange={(e) => choose(m.id, e.target.checked)}
@@ -250,6 +251,7 @@ function Viewer({
   stopButton: ReactNode
 }) {
   const { screen, members } = room.state
+  const { label } = callNames(room.state)
   const watching = screen?.watching?.track === picture ? screen.watching : undefined
   const { container, opening, popOut, dock } = useViewerWindow(popup, title, notice, close)
   const stage = useRef<HTMLDivElement>(null)
@@ -295,7 +297,7 @@ function Viewer({
       if (doc.fullscreenElement === el) await doc.exitFullscreen()
       else await el.requestFullscreen()
     } catch {
-      notice(t('无法切换全屏，请检查浏览器权限或更新 WebView2。'))
+      notice(t('无法切换全屏，请检查浏览器权限或更新系统组件。'))
     }
   }
 
@@ -368,7 +370,7 @@ function Viewer({
             .map((m) => (
               <div key={m.id} className="row">
                 <Avatar user={m} size={26} />
-                <span className="grow">{m.name}</span>
+                <span className="grow">{label(m)}</span>
                 {screen.viewers.includes(m.id) ? (
                   <small className="green">{t('正在观看')}</small>
                 ) : (
@@ -389,13 +391,15 @@ function Viewer({
   )
 }
 
-export function ChatHeader({ room, notice }: Props) {
+export function ChatHeader({ room, notice, children }: Props & { children?: ReactNode }) {
   const { members, screen } = room.state
+  const { label } = callNames(room.state)
   const [panel, open] = useState<'choose' | 'sources' | 'preview'>()
   const popup = useRef<Window | null>(null)
   const stop = () => room.screens.stop()
   const close = () => open(undefined)
   const watching = screen?.watching
+  const source = watching && members.find((m) => m.id === watching.peer)
   const preview = panel === 'preview' ? screen?.local : undefined
   const sources = members.filter((m) => screen?.available.includes(m.id))
   const watch = (m: Member) => {
@@ -421,8 +425,7 @@ export function ChatHeader({ room, notice }: Props) {
   return (
     <>
       <div className="chathead row">
-        <Hash />
-        {t('房间聊天')}
+        {children ?? t('房间聊天')}
         <div className="grow" />
         <div className="row screen-controls">
           {!!sources.length && (
@@ -435,7 +438,7 @@ export function ChatHeader({ room, notice }: Props) {
                     ? watch(sources[0])
                     : open('sources')
               }
-              title={t('{names} 正在共享', { names: sources.map((m) => m.name).join(t('、')) })}
+              title={t('{names} 正在共享', { names: sources.map(label).join(t('、')) })}
             >
               <MonitorPlay size={17} />
               {t('观看屏幕')}
@@ -473,7 +476,7 @@ export function ChatHeader({ room, notice }: Props) {
             {sources.map((m) => (
               <button className="row" key={m.id} onClick={() => watch(m)}>
                 <Avatar user={m} size={30} />
-                <span className="grow">{m.name}</span>
+                <span className="grow">{label(m)}</span>
                 <small>{m.ip}</small>
                 <MonitorPlay />
               </button>
@@ -488,7 +491,7 @@ export function ChatHeader({ room, notice }: Props) {
           notice={notice}
           popup={popup}
           title={t('正在观看 · {name}', {
-            name: members.find((m) => m.id === watching.peer)?.name ?? t('队友'),
+            name: source ? label(source) : t('队友'),
           })}
           picture={watching.track}
           stopButton={stopButton}

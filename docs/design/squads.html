@@ -1,0 +1,5149 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    织界 · 开黑大厅 | 交互设计 05
+  </title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      --bg: #fff;
+      --soft: #f4f5fa;
+      --ink: #23263e;
+      --sub: #626a81;
+      --line: #e8eaf2;
+      --tint: #eeecff;
+      --brand: #5843cc;
+      --green: #11775f;
+      --red: #b63346;
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font:
+        14px/1.55 'Microsoft YaHei UI',
+        sans-serif;
+    }
+    body.dark {
+      --bg: #1c1e2d;
+      --soft: #151724;
+      --ink: #f3f3fe;
+      --sub: #abb2ca;
+      --line: #323549;
+      --tint: #383457;
+      --brand: #beb1ff;
+      --green: #5cd7b4;
+      --red: #ff9ba5;
+      color-scheme: dark;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+      min-width: 0;
+    }
+    button {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      justify-content: center;
+      padding: 8px;
+      border-radius: 10px;
+      transition: background 0.15s;
+    }
+    button:hover {
+      background: var(--soft);
+      color: var(--brand);
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid #937dfc;
+      outline-offset: 1px;
+    }
+    button:disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
+    svg {
+      width: 18px;
+      height: 18px;
+      flex: none;
+    }
+    b,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    small,
+    .muted,
+    time {
+      font-size: 12px;
+      color: var(--sub);
+      font-weight: 400;
+    }
+    small {
+      display: block;
+    }
+    h2 {
+      font-size: 20px;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    .row,
+    header,
+    footer,
+    .user,
+    .msg,
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .stack,
+    section,
+    aside,
+    main,
+    nav {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .row > * {
+      min-width: 0;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .cut {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wrap {
+      overflow-wrap: anywhere;
+    }
+    .end {
+      margin-left: auto;
+    }
+    .fill {
+      width: 100%;
+    }
+    .strong,
+    .active {
+      color: var(--brand);
+      background: var(--tint);
+      font-weight: 600;
+    }
+    .primary,
+    .primary:hover {
+      color: white;
+      background: #624de1;
+      padding: 9px 15px;
+      font-weight: 600;
+    }
+    .primary:hover {
+      background: #4935c8;
+    }
+    .danger {
+      color: var(--red);
+    }
+    .green {
+      color: var(--green);
+    }
+    .badge {
+      border-radius: 6px;
+      font-size: 12px;
+      padding: 3px 7px;
+      background: var(--soft);
+      color: var(--sub);
+    }
+    .small {
+      font-size: 13px;
+      padding: 6px 9px;
+    }
+    .scroll {
+      overflow: auto;
+      min-height: 0;
+      scrollbar-width: thin;
+      scrollbar-color: #9296ac55 transparent;
+    }
+    #app {
+      display: grid;
+      grid-template-columns: 76px 238px minmax(0, 1fr) 274px;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    nav {
+      background: #1e2037;
+      color: white;
+      align-items: center;
+      padding: 16px 0 10px;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    nav img {
+      width: 39px;
+    }
+    nav button {
+      flex: none;
+      width: 44px;
+      height: 44px;
+      border-radius: 15px;
+      background: #353853;
+    }
+    nav button:hover {
+      background: #515577;
+      color: white;
+    }
+    nav button svg {
+      width: 22px;
+      height: 22px;
+    }
+    nav .selected {
+      outline: 2px solid #c6baff;
+      outline-offset: 3px;
+    }
+    nav .line {
+      width: 33px;
+      border-top: 1px solid #ffffff33;
+    }
+    nav .last {
+      margin-top: auto;
+    }
+    aside {
+      background: var(--soft);
+      border-right: 1px solid var(--line);
+    }
+    header {
+      height: 68px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    aside header {
+      padding: 0 14px 0 19px;
+    }
+    aside header button {
+      padding: 7px;
+    }
+    aside button:hover {
+      background: var(--line);
+    }
+    aside .scroll {
+      padding: 15px 12px;
+      flex: 1;
+    }
+    .wide {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 10px 12px;
+      text-align: left;
+    }
+    aside .active,
+    .tabs .active {
+      color: var(--brand);
+      background: var(--tint);
+    }
+    .label {
+      font-size: 12px;
+      color: var(--sub);
+      font-weight: 600;
+      margin: 21px 9px 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .label:first-child {
+      margin-top: 4px;
+    }
+    .room {
+      padding: 8px 10px;
+    }
+    .room .row {
+      gap: 8px;
+    }
+    .faces {
+      display: flex;
+      align-items: center;
+      margin: 7px 0 1px 24px;
+    }
+    .faces .face {
+      margin-right: -4px;
+      width: 25px;
+      height: 25px;
+      border: 2px solid var(--soft);
+    }
+    .face {
+      display: inline-flex;
+      position: relative;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      flex: none;
+    }
+    .face svg {
+      width: 100%;
+      height: 100%;
+    }
+    .dot:after {
+      content: '';
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #27be8f;
+      position: absolute;
+      right: -1px;
+      bottom: 0;
+      border: 2px solid var(--bg);
+    }
+    .mine {
+      padding: 14px 12px;
+      border-top: 1px solid var(--line);
+      gap: 2px;
+    }
+    .mine .face {
+      margin-right: 6px;
+      width: 33px;
+      height: 33px;
+    }
+    .mine button {
+      padding: 6px;
+    }
+    .session {
+      border-top: 1px solid var(--line);
+      padding: 9px 12px;
+      gap: 4px;
+    }
+    .session button {
+      padding: 4px;
+    }
+    .session b {
+      font-size: 13px;
+    }
+    main header {
+      font-size: 17px;
+      font-weight: 700;
+    }
+    main header > svg {
+      color: var(--brand);
+      width: 22px;
+      height: 22px;
+    }
+    main header button {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .divider {
+      width: 1px;
+      height: 18px;
+      background: var(--line);
+    }
+    .pin {
+      background: var(--soft);
+      padding: 9px 15px;
+      border-radius: 11px;
+      margin: 16px 24px 0;
+      color: var(--sub);
+      font-size: 13px;
+      justify-content: flex-start;
+    }
+    .pin svg {
+      color: var(--brand);
+    }
+    #feed {
+      padding: 2px 26px 12px;
+      flex: 1;
+    }
+    .day {
+      text-align: center;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin: 18px 0;
+      color: var(--sub);
+      font-size: 12px;
+    }
+    .day:before,
+    .day:after {
+      content: '';
+      flex: 1;
+      border-top: 1px solid var(--line);
+    }
+    .msg {
+      align-items: start;
+      gap: 12px;
+      margin: 0 0 21px;
+    }
+    .msg p {
+      margin-top: 4px;
+      line-height: 1.7;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .msg time {
+      margin-left: 9px;
+    }
+    .msg b {
+      font-size: 14px;
+    }
+    .msg .badge {
+      color: var(--brand);
+      background: var(--tint);
+      padding: 2px 6px;
+      margin-left: 6px;
+      font-size: 11px;
+    }
+    article {
+      border-radius: 16px;
+      border: 1px solid var(--line);
+      max-width: 490px;
+      overflow: hidden;
+      box-shadow: 0 4px 13px #1c214508;
+      margin: 10px 0 3px;
+    }
+    .hero {
+      background:
+        linear-gradient(90deg, #26254f 0%, #2d2855d9 33%, #2824540a 100%),
+        url(../../public/valley.webp) 65% 55% / cover;
+      color: white;
+      padding: 17px 19px;
+    }
+    .hero h2 {
+      margin: 6px 0 3px;
+      letter-spacing: 0.2px;
+    }
+    .hero span {
+      font-size: 12px;
+      color: #e3e1ff;
+    }
+    .hero .row {
+      font-size: 12px;
+      gap: 6px;
+      color: #f4f1ff;
+    }
+    .hero .row svg {
+      width: 15px;
+    }
+    .hero.alt {
+      filter: hue-rotate(268deg);
+    }
+    article > .row {
+      padding: 12px 16px;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    article .faces {
+      margin: 0 6px 0 0;
+    }
+    article .face {
+      width: 30px !important;
+      height: 30px !important;
+      border-color: var(--bg) !important;
+    }
+    article button {
+      font-size: 13px;
+    }
+    .composer {
+      margin: 0 22px 19px;
+      border-radius: 14px;
+      padding: 10px;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      gap: 8px;
+    }
+    .composer:focus-within {
+      border-color: #9686ed;
+    }
+    .composer input {
+      background: none;
+      padding: 6px 4px;
+      outline: none;
+    }
+    .composer input::placeholder {
+      color: var(--sub);
+    }
+    .composer .primary {
+      padding: 9px 10px;
+    }
+    section {
+      border-left: 1px solid var(--line);
+    }
+    section header {
+      gap: 6px;
+      padding: 0 15px;
+    }
+    .tabs button {
+      flex: 1;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .tabs {
+      background: var(--soft);
+      padding: 4px;
+      border-radius: 12px;
+      flex: 1;
+      gap: 0;
+    }
+    .tabs button {
+      padding: 6px;
+    }
+    .tabs .active {
+      background: var(--bg);
+      box-shadow: 0 1px 5px #181d4014;
+    }
+    .tools {
+      margin: 16px 15px 0;
+      padding: 8px 12px;
+      background: var(--soft);
+      border-radius: 10px;
+      color: var(--sub);
+    }
+    .tools input {
+      width: 100%;
+      outline: none;
+    }
+    .tools:focus-within {
+      box-shadow: 0 0 0 2px var(--brand);
+    }
+    #list {
+      padding: 9px 11px;
+      flex: 1;
+    }
+    #list .label {
+      margin-top: 14px;
+    }
+    #list .wide {
+      padding: 11px 8px;
+      gap: 9px;
+    }
+    .user {
+      text-align: left;
+    }
+    .user b {
+      font-size: 14px;
+    }
+    .action {
+      font-size: 12px;
+      color: var(--brand);
+      background: var(--tint);
+      padding: 4px 8px;
+      border-radius: 8px;
+      flex: none;
+    }
+    .sample {
+      font-size: 12px;
+      color: var(--sub);
+      margin: 9px 16px;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+    .empty {
+      padding: 24px 12px;
+      text-align: center;
+      color: var(--sub);
+    }
+    .empty h2 {
+      color: var(--ink);
+      margin: 10px 0;
+    }
+    .empty p {
+      margin: 0 0 16px;
+    }
+    dialog {
+      width: min(425px, 94vw);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 23px;
+      background: var(--bg);
+      color: var(--ink);
+      box-shadow: 0 25px 80px #10143242;
+    }
+    dialog::backdrop {
+      background: #13162e70;
+      backdrop-filter: blur(3px);
+    }
+    dialog p {
+      color: var(--sub);
+      font-size: 14px;
+      margin: 12px 0;
+      overflow-wrap: anywhere;
+    }
+    dialog h2 {
+      overflow-wrap: anywhere;
+    }
+    dialog footer {
+      justify-content: flex-end;
+      margin-top: 21px;
+    }
+    dialog label {
+      display: block;
+      margin: 13px 0;
+      color: var(--sub);
+      font-size: 13px;
+    }
+    dialog input:not([type='checkbox']),
+    select {
+      width: 100%;
+      background: var(--soft);
+      padding: 11px;
+      border-radius: 9px;
+      margin-top: 6px;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    input[type='checkbox'] {
+      accent-color: #6252e2;
+      vertical-align: middle;
+      width: 17px;
+      height: 17px;
+      margin: 0 8px 0 0;
+    }
+    .box {
+      padding: 12px 14px;
+      background: var(--soft);
+      border-radius: 12px;
+      margin: 13px 0;
+      overflow-wrap: anywhere;
+    }
+    .box p {
+      margin: 4px 0;
+    }
+    dialog .wide {
+      margin-bottom: 5px;
+    }
+    .miniRight,
+    .miniLeft,
+    #veil {
+      display: none;
+    }
+    #toast {
+      position: fixed;
+      bottom: 75px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-radius: 12px;
+      padding: 12px 18px;
+      background: #22263e;
+      color: white;
+      box-shadow: 0 6px 20px #1112;
+      z-index: 8;
+      max-width: 90%;
+    }
+    @media (max-width: 1160px) {
+      #app {
+        grid-template-columns: 68px 210px minmax(0, 1fr) 245px;
+      }
+      .pin {
+        margin: 12px 16px 0;
+      }
+      #feed {
+        padding: 0 16px;
+      }
+      .composer {
+        margin: 0 14px 14px;
+      }
+      header {
+        padding: 0 12px;
+        gap: 6px;
+      }
+      article > .row {
+        padding: 10px;
+      }
+      .mine {
+        padding: 10px 8px;
+      }
+      .session {
+        padding: 7px 10px;
+      }
+    }
+    @media (max-width: 1000px) {
+      #app {
+        grid-template-columns: 68px 212px minmax(0, 1fr);
+      }
+      section {
+        display: none;
+        position: fixed;
+        right: 0;
+        inset-block: 0;
+        background: var(--bg);
+        width: min(285px, 95vw);
+        z-index: 5;
+      }
+      .miniRight,
+      section.fly {
+        display: flex;
+      }
+      #veil.open {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: #12152a70;
+        z-index: 3;
+      }
+    }
+    @media (max-width: 740px) {
+      #app {
+        grid-template-columns: 58px minmax(0, 1fr);
+      }
+      nav button {
+        width: 38px;
+        height: 38px;
+      }
+      aside {
+        display: none;
+        position: fixed;
+        left: 0;
+        inset-block: 0;
+        width: min(245px, 95vw);
+        z-index: 5;
+      }
+      .miniLeft,
+      aside.fly {
+        display: flex;
+      }
+      .msg {
+        gap: 7px;
+      }
+      .msg > .face {
+        width: 30px;
+        height: 30px;
+      }
+      .pin {
+        margin: 8px;
+      }
+      .composer {
+        margin: 0 8px 8px;
+      }
+      .hideSmall,
+      main header > svg {
+        display: none;
+      }
+      main header {
+        font-size: 15px;
+      }
+      #feed {
+        padding: 0 9px;
+      }
+      .hero {
+        padding: 12px;
+      }
+      .hero h2 {
+        font-size: 17px;
+      }
+      .composer .strong {
+        font-size: 0;
+        gap: 0;
+      }
+      article .faces {
+        display: none;
+      }
+      .row {
+        gap: 6px;
+      }
+    }
+    @media (max-width: 460px) {
+      .msg article {
+        margin-left: -37px;
+      }
+      main header {
+        padding: 0 5px;
+        gap: 2px;
+      }
+      main header button {
+        padding: 6px;
+      }
+      .composer {
+        gap: 3px;
+        padding: 6px;
+      }
+      article > .row {
+        font-size: 12px;
+      }
+      .msg b {
+        font-size: 13px;
+      }
+    }
+    .mobileState {
+      display: none;
+    }
+    @media (max-width: 740px) {
+      .mobileState {
+        display: flex;
+        align-items: center;
+        background: var(--soft);
+        padding: 4px 8px;
+        gap: 2px;
+        border-bottom: 1px solid var(--line);
+      }
+      .mobileState button {
+        padding: 6px;
+      }
+      .mobileState small {
+        font-size: 12px;
+      }
+      .mobileState svg {
+        width: 16px;
+      }
+      .mobileState .grow {
+        text-align: left;
+        justify-content: flex-start;
+      }
+      nav button {
+        font-size: 11px;
+        padding: 4px;
+      }
+    }
+    .dm-link {
+      position: relative;
+    }
+    .count {
+      border-radius: 14px;
+      background: #cf3566;
+      color: white;
+      font: 600 12px/19px system-ui;
+      text-align: center;
+      min-width: 19px;
+      padding: 0 4px;
+    }
+    .dm-link .count {
+      position: absolute;
+      right: -5px;
+      top: -5px;
+    }
+    .dm-person {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .dm-person > .user {
+      flex: 1;
+      min-width: 0;
+    }
+    .dm-person > .action {
+      padding: 6px;
+    }
+    .thread .wide {
+      padding: 10px 6px;
+    }
+    .thread .face,
+    .dm-person .face {
+      width: 32px;
+      height: 32px;
+    }
+    .thread small {
+      font-size: 12px;
+    }
+    .bubble {
+      max-width: 78%;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      padding: 11px 15px;
+      background: var(--soft);
+      border-radius: 3px 15px 15px 15px;
+    }
+    .mine-msg {
+      flex-direction: row-reverse;
+    }
+    .mine-msg .bubble {
+      background: var(--tint);
+      border-radius: 15px 3px 15px 15px;
+    }
+    .dm-msg {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 18px 0;
+    }
+    .dm-msg time {
+      display: block;
+      font-size: 11px;
+      margin-top: 5px;
+    }
+    .dm-msg .face {
+      width: 34px;
+      height: 34px;
+    }
+    .dm-banner {
+      text-align: center;
+      margin: 10px 0 5px;
+    }
+    .dm-banner .face {
+      width: 54px;
+      height: 54px;
+    }
+    .dm-banner small {
+      margin-top: 4px;
+    }
+    .dm-head .face {
+      width: 31px;
+      height: 31px;
+    }
+    @media (max-width: 740px) {
+      .dm-head .face {
+        display: none;
+      }
+      .dm-head .small {
+        padding: 4px;
+        font-size: 12px;
+      }
+    }
+    #dmFeed {
+      padding: 8px clamp(12px, 3vw, 42px);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      overflow-anchor: none;
+    }
+    #dmFeed > * {
+      flex: none;
+    }
+    #dmFeed .dm-msg {
+      margin: 9px 0;
+    }
+    .dm-banner {
+      margin: 6px 0 16px;
+    }
+    #dmFeed .dm-banner .face {
+      display: none;
+    }
+    #dmFeed .dm-banner h3 {
+      font-size: 14px;
+    }
+    #dmFeed .mine-msg .bubble {
+      background: #604ade;
+      color: #fff;
+      border-radius: 17px 4px 17px 17px;
+    }
+    #dmFeed .mine-msg time {
+      color: #eceaff;
+    }
+    #dmFeed .bubble {
+      font-size: 15px;
+    }
+    #dmFeed .dm-banner {
+      margin-top: auto;
+      padding-top: 15px;
+    }
+    #dmInput {
+      resize: none;
+      min-width: 0;
+      max-height: 100px;
+      height: 38px;
+      line-height: 22px;
+      padding: 8px;
+      background: transparent;
+      color: inherit;
+      border: 0;
+      outline: none;
+      font-family: inherit;
+      font-size: 14px;
+    }
+    #dmFoot {
+      align-items: end;
+    }
+    #dmFoot .primary {
+      flex: none;
+      gap: 6px;
+    }
+    .dm-person > .more {
+      flex: none;
+      padding: 7px;
+      color: var(--sub);
+      font-weight: bold;
+    }
+    .dm-person.current {
+      border-radius: 11px;
+      background: var(--tint);
+    }
+    .dm-person > .user:hover {
+      background: var(--tint);
+    }
+    #actions {
+      position: fixed;
+      z-index: 10;
+      width: 208px;
+      border-radius: 14px;
+      padding: 8px;
+      background: var(--bg);
+      color: var(--ink);
+      box-shadow: 0 8px 36px #12162f2b;
+      border: 1px solid var(--line);
+      max-height: 92vh;
+      overflow: auto;
+    }
+    #actions .row {
+      padding: 8px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 6px;
+    }
+    #actions .face {
+      width: 30px;
+      height: 30px;
+    }
+    #actions button {
+      padding: 9px 11px;
+    }
+    .dm-link {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      height: 52px;
+    }
+    .dm-link small {
+      font-size: 11px;
+      color: white;
+    }
+    .dm-link svg {
+      height: 19px;
+    }
+    #popup:has(.settings) {
+      width: min(800px, 96vw);
+      padding: 0;
+    }
+    .settings {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr);
+      height: min(530px, 72vh);
+      border-block: 1px solid var(--line);
+    }
+    .settings .options {
+      background: var(--soft);
+      padding: 14px 12px;
+      overflow: auto;
+    }
+    .settings .options button {
+      margin-bottom: 5px;
+    }
+    .settings .options .active {
+      background: var(--bg);
+      box-shadow: 0 2px 8px #1111;
+    }
+    .settings .pane {
+      padding: 20px 26px;
+      overflow: auto;
+    }
+    .settings h3 {
+      margin-bottom: 10px;
+    }
+    .settings label {
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .settings label:has([type='checkbox']) {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--line);
+      margin: 0;
+    }
+    .settings input[type='checkbox'] {
+      order: 2;
+      margin: 0;
+      flex: none;
+    }
+    .settings .box {
+      line-height: 1.75;
+    }
+    .settings .row {
+      flex-wrap: wrap;
+    }
+    .optsTitle,
+    .optsFoot {
+      padding: 12px 20px;
+    }
+    dialog .optsFoot {
+      margin: 0;
+    }
+    #devStatus {
+      color: var(--green);
+      font-size: 13px;
+    }
+    #log {
+      font: 12px/1.6 monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    body.compact #dmFeed .dm-msg,
+    body.compact .msg {
+      margin-block: 4px;
+    }
+    body.large main p,
+    body.large .bubble {
+      font-size: 17px !important;
+    }
+    body.testing nav {
+      border-top: 4px solid #ffb941;
+    }
+    body.testing nav:before {
+      content: '测试';
+      font-size: 12px;
+      color: #ffce79;
+    }
+    @media (max-width: 660px) {
+      .settings {
+        display: flex;
+        flex-direction: column;
+        height: 65vh;
+      }
+      .settings .options {
+        display: flex;
+        flex: none;
+        padding: 6px;
+        overflow: auto;
+      }
+      .options button {
+        white-space: nowrap;
+        flex: none;
+        width: auto;
+      }
+      .settings .pane {
+        padding: 14px;
+      }
+      .optsTitle,
+      .optsFoot {
+        padding: 8px 12px;
+      }
+      .dm-head .cut {
+        font-size: 13px;
+      }
+    }
+    nav .squad-icon,
+    nav .squad-icon:hover {
+      padding: 0;
+      background: transparent;
+    }
+    .squad-icon:hover .crest {
+      filter: brightness(1.15);
+    }
+    .crest {
+      width: 100%;
+      height: 100%;
+      display: inline-grid;
+      place-items: center;
+      border-radius: inherit;
+      color: #fff;
+      overflow: hidden;
+    }
+    .crest img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #crestPreview {
+      width: 68px;
+      height: 68px;
+      flex: none;
+      border-radius: 21px;
+    }
+    #crestPreview svg {
+      width: 34px;
+      height: 34px;
+    }
+    .crestGrid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin: 10px 0 16px;
+    }
+    .crestGrid button {
+      padding: 0;
+      aspect-ratio: 1;
+      border-radius: 12px;
+      background: var(--soft);
+      color: var(--sub);
+    }
+    .crestGrid button[aria-pressed='true'] {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+      color: var(--brand);
+    }
+    .crestGrid svg {
+      width: 21px;
+      height: 21px;
+    }
+    .crestGrid.palette button {
+      height: 30px;
+      aspect-ratio: auto;
+      color: white;
+    }
+    #crestError {
+      font-size: 12px;
+      color: var(--red);
+    }
+    #crestFile {
+      display: none;
+    }
+    #popup:has(#soundPanel) {
+      width: min(900px, 96vw);
+    }
+    .settings:has(#soundPanel) {
+      height: min(655px, 76vh);
+    }
+    #soundPanel .audioGrid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 18px;
+    }
+    #soundPanel label {
+      margin: 6px 0;
+    }
+    #soundPanel .slider input {
+      padding: 0;
+      accent-color: var(--brand);
+      height: 18px;
+      border: 0;
+    }
+    #soundPanel output {
+      float: right;
+      color: var(--brand);
+      font-size: 13px;
+    }
+    #soundPanel .audioGrid select {
+      padding: 8px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    #soundPanel h4 {
+      margin: 14px 0 4px;
+    }
+    #soundPanel .box {
+      margin: 10px 0;
+    }
+    #soundPanel .btns {
+      gap: 6px;
+      margin: 5px 0;
+    }
+    #soundPanel .btns button {
+      font-size: 13px;
+    }
+    #soundPanel meter {
+      width: 100%;
+      height: 20px;
+      display: block;
+      accent-color: #14b08b;
+    }
+    #soundPanel .box label {
+      border: none;
+      margin: 0;
+      padding: 3px 0;
+    }
+    #soundPanel [hidden] {
+      display: none !important;
+    }
+    #soundPanel .tiny {
+      font-size: 12px;
+      color: var(--sub);
+    }
+    #soundPanel [disabled] {
+      opacity: 0.55;
+    }
+    @media (max-width: 590px) {
+      #soundPanel .audioGrid {
+        grid-template-columns: 1fr;
+      }
+      #soundPanel .btns button {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <body>
+    <div id="app"></div>
+    <div id="actions" role="menu" hidden></div>
+    <div id="veil" onclick="closePanels()"></div>
+    <dialog id="popup" aria-labelledby="heading"></dialog>
+    <div id="toast" role="status" hidden></div>
+    <!--
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+    <svg style="position: absolute; width: 0; height: 0" aria-hidden="true">
+      <symbol id="ico-Crown" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"
+          ></path>
+          <path d="M5 21h14"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Flame" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Shield" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Trophy" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 14.66V17a1 1 0 0 1-1 1 2 2 0 0 0-2 2v2"></path>
+          <path d="M14 14.66V17a1 1 0 0 0 1 1 2 2 0 0 1 2 2v2"></path>
+          <path d="M17.916 10H19.5A2.5 2.5 0 0 0 22 7.5V5a1 1 0 0 0-1-1h-3"></path>
+          <path d="M4 22h16"></path>
+          <path d="M6 9a6 6 0 0 0 12 0V3a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1z"></path>
+          <path d="M6.084 10H4.5A2.5 2.5 0 0 1 2 7.5V5a1 1 0 0 1 1-1h3"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Rocket" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path>
+          <path
+            d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09"
+          ></path>
+          <path
+            d="M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z"
+          ></path>
+          <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Ghost" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15 10v1"></path>
+          <path
+            d="M7.528 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.114 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z"
+          ></path>
+          <path d="M9 10v1"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Sword" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m11 19-6-6"></path>
+          <path d="m5 21-2-2"></path>
+          <path d="m8 16-4 4"></path>
+          <path d="M9.5 17.5 20.414 6.586A2 2 0 0 0 21 5.172V3h-2.172a2 2 0 0 0-1.414.586L6.5 14.5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Axe" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m14 12-8.381 8.38a1 1 0 0 1-3.001-3L11 9"></path>
+          <path
+            d="M15 15.5a.5.5 0 0 0 .5.5A6.5 6.5 0 0 0 22 9.5a.5.5 0 0 0-.5-.5h-1.672a2 2 0 0 1-1.414-.586l-5.062-5.062a1.205 1.205 0 0 0-1.704 0L9.352 5.648a1.205 1.205 0 0 0 0 1.704l5.062 5.062A2 2 0 0 1 15 13.828z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Pickaxe" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m14 13-8.381 8.38a1 1 0 0 1-3.001-3L11 9.999"></path>
+          <path
+            d="M15.973 4.027A13 13 0 0 0 5.902 2.373c-1.398.342-1.092 2.158.277 2.601a19.9 19.9 0 0 1 5.822 3.024"
+          ></path>
+          <path
+            d="M16.001 11.999a19.9 19.9 0 0 1 3.024 5.824c.444 1.369 2.26 1.676 2.603.278A13 13 0 0 0 20 8.069"
+          ></path>
+          <path
+            d="M18.352 3.352a1.205 1.205 0 0 0-1.704 0l-5.296 5.296a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l5.296-5.296a1.205 1.205 0 0 0 0-1.704z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Castle" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 5V3"></path>
+          <path d="M14 5V3"></path>
+          <path d="M15 21v-3a3 3 0 0 0-6 0v3"></path>
+          <path d="M18 3v8"></path>
+          <path d="M18 5H6"></path>
+          <path d="M22 11H2"></path>
+          <path d="M22 9v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9"></path>
+          <path d="M6 3v8"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-ChessKnight" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 20a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"></path>
+          <path
+            d="M16.5 18c1-2 2.5-5 2.5-9a7 7 0 0 0-7-7H6.635a1 1 0 0 0-.768 1.64L7 5l-2.32 5.802a2 2 0 0 0 .95 2.526l2.87 1.456"
+          ></path>
+          <path d="m15 5 1.425-1.425"></path>
+          <path d="m17 8 1.53-1.53"></path>
+          <path d="M9.713 12.185 7 18"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Dice5" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect>
+          <path d="M16 8h.01"></path>
+          <path d="M8 8h.01"></path>
+          <path d="M8 16h.01"></path>
+          <path d="M16 16h.01"></path>
+          <path d="M12 12h.01"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Dices" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect width="12" height="12" x="2" y="10" rx="2" ry="2"></rect>
+          <path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"></path>
+          <path d="M6 18h.01"></path>
+          <path d="M10 14h.01"></path>
+          <path d="M15 6h.01"></path>
+          <path d="M18 9h.01"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Target" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <circle cx="12" cy="12" r="6"></circle>
+          <circle cx="12" cy="12" r="2"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Crosshair" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="22" x2="18" y1="12" y2="12"></line>
+          <line x1="6" x2="2" y1="12" y2="12"></line>
+          <line x1="12" x2="12" y1="6" y2="2"></line>
+          <line x1="12" x2="12" y1="22" y2="18"></line>
+        </g>
+      </symbol>
+      <symbol id="ico-Joystick" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 17a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"></path>
+          <path d="M6 15v-2"></path>
+          <path d="M12 15V9"></path>
+          <circle cx="12" cy="6" r="3"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Puzzle" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Medal" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M7.21 15 2.66 7.14a2 2 0 0 1 .13-2.2L4.4 2.8A2 2 0 0 1 6 2h12a2 2 0 0 1 1.6.8l1.6 2.14a2 2 0 0 1 .14 2.2L16.79 15"
+          ></path>
+          <path d="M11 12 5.12 2.2"></path>
+          <path d="m13 12 5.88-9.8"></path>
+          <path d="M8 7h8"></path>
+          <circle cx="12" cy="17" r="5"></circle>
+          <path d="M12 18v-2h-.5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Cat" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7s4.72.23 6.5 2.23A9 9 0 0 1 12 5"
+          ></path>
+          <path d="M8 14v.5"></path>
+          <path d="M16 14v.5"></path>
+          <path d="M11.25 16.25h1.5L12 17z"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Dog" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M11.25 16.25h1.5L12 17z"></path>
+          <path d="M16 14v.5"></path>
+          <path
+            d="M4.42 11.247A13.2 13.2 0 0 0 4 14.556C4 18.728 7.582 21 12 21s8-2.272 8-6.444a11.7 11.7 0 0 0-.493-3.309"
+          ></path>
+          <path d="M8 14v.5"></path>
+          <path
+            d="M8.5 8.5c-.384 1.05-1.083 2.028-2.344 2.5-1.931.722-3.576-.297-3.656-1-.113-.994 1.177-6.53 4-7 1.923-.321 3.651.845 3.651 2.235A7.5 7.5 0 0 1 14 5.277c0-1.39 1.844-2.598 3.767-2.277 2.823.47 4.113 6.006 4 7-.08.703-1.725 1.722-3.656 1-1.261-.472-1.855-1.45-2.239-2.5"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Rabbit" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M13 16a3 3 0 0 1 2.24 5"></path>
+          <path d="M18 12h.01"></path>
+          <path
+            d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"
+          ></path>
+          <path d="M20 8.54V4a2 2 0 1 0-4 0v3"></path>
+          <path d="M7.612 12.524a3 3 0 1 0-1.6 4.3"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Bird" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M16 7h.01"></path>
+          <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"></path>
+          <path d="m20 7 2 .5-2 .5"></path>
+          <path d="M10 18v3"></path>
+          <path d="M14 17.75V21"></path>
+          <path d="M7 18a6 6 0 0 0 3.84-10.61"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Fish" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M6.5 12c.94-3.46 4.94-6 8.5-6s6.06 2.54 7 6c-.94 3.47-3.44 6-7 6s-7.56-2.53-8.5-6"></path>
+          <path d="M18 12v.5"></path>
+          <path d="M16 17.93a9.77 9.77 0 0 1 0-11.86"></path>
+          <path
+            d="M7 10.67C7 8 5.58 5.97 2.73 5.5c-1 1.5-1 5 .23 6.5-1.24 1.5-1.24 5-.23 6.5C5.58 18.03 7 16 7 13.33"
+          ></path>
+          <path d="M10.46 7.26C10.2 5.88 9.17 4.24 8 3h5.8a2 2 0 0 1 1.98 1.67l.23 1.4"></path>
+          <path d="m16.01 17.93-.23 1.4A2 2 0 0 1 13.8 21H9.5a5.96 5.96 0 0 0 1.49-3.98"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Turtle" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="m12 10 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a8 8 0 1 0-16 0v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3l2-4z"
+          ></path>
+          <path d="M4.82 7.9 8 10"></path>
+          <path d="M15.18 7.9 12 10"></path>
+          <path d="M16.93 10H20a2 2 0 0 1 0 4H2"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Snail" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M2 13a6 6 0 1 0 12 0 4 4 0 1 0-8 0 2 2 0 0 0 4 0"></path>
+          <circle cx="10" cy="13" r="8"></circle>
+          <path d="M2 21h12c4.4 0 8-3.6 8-8V7a2 2 0 1 0-4 0v6"></path>
+          <path d="m18 3 1.1 2.2"></path>
+          <path d="m22 3-1.1 2.2"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Bug" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 20v-9"></path>
+          <path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"></path>
+          <path d="M14.12 3.88 16 2"></path>
+          <path d="M21 21a4 4 0 0 0-3.81-4"></path>
+          <path d="M21 5a4 4 0 0 1-3.55 3.97"></path>
+          <path d="M22 13h-4"></path>
+          <path d="M3 21a4 4 0 0 1 3.81-4"></path>
+          <path d="M3 5a4 4 0 0 0 3.55 3.97"></path>
+          <path d="M6 13H2"></path>
+          <path d="m8 2 1.88 1.88"></path>
+          <path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Rat" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M13 22H4a2 2 0 0 1 0-4h12"></path>
+          <path d="M13.236 18a3 3 0 0 0-2.2-5"></path>
+          <path d="M16 9h.01"></path>
+          <path
+            d="M16.82 3.94a3 3 0 1 1 3.237 4.868l1.815 2.587a1.5 1.5 0 0 1-1.5 2.1l-2.872-.453a3 3 0 0 0-3.5 3"
+          ></path>
+          <path d="M17 4.988a3 3 0 1 0-5.2 2.052A7 7 0 0 0 4 14.015 4 4 0 0 0 8 18"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-PawPrint" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="11" cy="4" r="2"></circle>
+          <circle cx="18" cy="8" r="2"></circle>
+          <circle cx="20" cy="16" r="2"></circle>
+          <path
+            d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045q-.64-2.065-2.7-2.705A3.5 3.5 0 0 1 5.5 10Z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Birdhouse" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 18v4"></path>
+          <path d="m17 18 1.956-11.468"></path>
+          <path d="m3 8 7.82-5.615a2 2 0 0 1 2.36 0L21 8"></path>
+          <path d="M4 18h16"></path>
+          <path d="M7 18 5.044 6.532"></path>
+          <circle cx="12" cy="10" r="2"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Origami" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 12V4a1 1 0 0 1 1-1h6.297a1 1 0 0 1 .651 1.759l-4.696 4.025"></path>
+          <path d="m12 21-7.414-7.414A2 2 0 0 1 4 12.172V6.415a1.002 1.002 0 0 1 1.707-.707L20 20.009"></path>
+          <path
+            d="m12.214 3.381 8.414 14.966a1 1 0 0 1-.167 1.199l-1.168 1.163a1 1 0 0 1-.706.291H6.351a1 1 0 0 1-.625-.219L3.25 18.8a1 1 0 0 1 .631-1.781l4.165.027"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Sun" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2"></path>
+          <path d="M12 20v2"></path>
+          <path d="m4.93 4.93 1.41 1.41"></path>
+          <path d="m17.66 17.66 1.41 1.41"></path>
+          <path d="M2 12h2"></path>
+          <path d="M20 12h2"></path>
+          <path d="m6.34 17.66-1.41 1.41"></path>
+          <path d="m19.07 4.93-1.41 1.41"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Snowflake" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m10 20-1.25-2.5L6 18"></path>
+          <path d="M10 4 8.75 6.5 6 6"></path>
+          <path d="m14 20 1.25-2.5L18 18"></path>
+          <path d="m14 4 1.25 2.5L18 6"></path>
+          <path d="m17 21-3-6h-4"></path>
+          <path d="m17 3-3 6 1.5 3"></path>
+          <path d="M2 12h6.5L10 9"></path>
+          <path d="m20 10-1.5 2 1.5 2"></path>
+          <path d="M22 12h-6.5L14 15"></path>
+          <path d="m4 10 1.5 2L4 14"></path>
+          <path d="m7 21 3-6-1.5-3"></path>
+          <path d="m7 3 3 6h4"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Mountain" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M9.895 2.553a1 1 0 0 0-1.777-.021l-.061.135-6 17A1 1 0 0 0 3 21h18a1 1 0 0 0 .942-1.336l-5-14a1 1 0 0 0-1.717-.296l-1.208 1.993a1 1 0 0 1-1.752-.067z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Waves" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M2 12q2.5 2 5 0t5 0 5 0 5 0"></path>
+          <path d="M2 19q2.5 2 5 0t5 0 5 0 5 0"></path>
+          <path d="M2 5q2.5 2 5 0t5 0 5 0 5 0"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-CloudLightning" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973"></path>
+          <path d="m13 12-3 5h4l-3 5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Leaf" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11 20a10 10 0 0 0 10-10 25.9 25.9 0 0 0-1.04-7.281 1 1 0 0 0-1.755-.325C15.833 5.5 13 5.5 9.8 6.1A7 7 0 0 0 11 20"
+          ></path>
+          <path d="M2 21a5 5 0 0 1 2.911-4.544C7.613 15.212 8.351 15.24 11 13"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Sprout" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M14 9.536V7a4 4 0 0 1 4-4h1.5a.5.5 0 0 1 .5.5V5a4 4 0 0 1-4 4 4 4 0 0 0-4 4c0 2 1 3 1 5a5 5 0 0 1-1 3"
+          ></path>
+          <path d="M4 9a5 5 0 0 1 8 4 5 5 0 0 1-8-4"></path>
+          <path d="M5 21h14"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Flower2" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M12 5a3 3 0 1 1 3 3m-3-3a3 3 0 1 0-3 3m3-3v1M9 8a3 3 0 1 0 3 3M9 8h1m5 0a3 3 0 1 1-3 3m3-3h-1m-2 3v-1"
+          ></path>
+          <circle cx="12" cy="8" r="2"></circle>
+          <path d="M12 10v12"></path>
+          <path d="M12 22c4.2 0 7-1.667 7-5-4.2 0-7 1.667-7 5"></path>
+          <path d="M12 22c-4.2 0-7-1.667-7-5 4.2 0 7 1.667 7 5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-TreePine" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7z"
+          ></path>
+          <path d="M12 22v-3"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Rainbow" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M22 17a10 10 0 0 0-20 0"></path>
+          <path d="M6 17a6 6 0 0 1 12 0"></path>
+          <path d="M10 17a2 2 0 0 1 4 0"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-CloudMoon" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M13 16a3 3 0 0 1 0 6H7a5 5 0 1 1 4.9-6z"></path>
+          <path
+            d="M18.376 14.512a6 6 0 0 0 3.461-4.127c.148-.625-.659-.97-1.248-.714a4 4 0 0 1-5.259-5.26c.255-.589-.09-1.395-.716-1.248a6 6 0 0 0-4.594 5.36"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Eclipse" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M12 2a7 7 0 1 0 10 10"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Coffee" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 2v2"></path>
+          <path d="M14 2v2"></path>
+          <path
+            d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"
+          ></path>
+          <path d="M6 2v2"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Pizza" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m12 14-1 1"></path>
+          <path d="m13.75 18.25-1.25 1.42"></path>
+          <path d="M17.775 5.654a15.68 15.68 0 0 0-12.121 12.12"></path>
+          <path d="M18.8 9.3a1 1 0 0 0 2.1 7.7"></path>
+          <path
+            d="M21.964 20.732a1 1 0 0 1-1.232 1.232l-18-5a1 1 0 0 1-.695-1.232A19.68 19.68 0 0 1 15.732 2.037a1 1 0 0 1 1.232.695z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Cake" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20 21v-8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8"></path>
+          <path d="M4 16s.5-1 2-1 2.5 2 4 2 2.5-2 4-2 2.5 2 4 2 2-1 2-1"></path>
+          <path d="M2 21h20"></path>
+          <path d="M7 8v3"></path>
+          <path d="M12 8v3"></path>
+          <path d="M17 8v3"></path>
+          <path d="M7 4h.01"></path>
+          <path d="M12 4h.01"></path>
+          <path d="M17 4h.01"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-IceCreamCone" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m7 11 4.08 10.35a1 1 0 0 0 1.84 0L17 11"></path>
+          <path d="M17 7A5 5 0 0 0 7 7"></path>
+          <path d="M17 7a2 2 0 0 1 0 4H7a2 2 0 0 1 0-4"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Cherry" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M2 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3"></path>
+          <path d="M12 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3"></path>
+          <path d="M7 14c3.22-2.91 4.29-8.75 5-12 1.66 2.38 4.94 9 5 12"></path>
+          <path d="M22 9c-4.29 0-7.14-2.33-10-7 5.71 0 10 4.67 10 7"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Apple" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 6.528V3a1 1 0 0 1 1-1"></path>
+          <path
+            d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Croissant" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10.2 18H4.774a1.5 1.5 0 0 1-1.352-.97 11 11 0 0 1 .132-6.487"></path>
+          <path d="M18 10.2V4.774a1.5 1.5 0 0 0-.97-1.352 11 11 0 0 0-6.486.132"></path>
+          <path d="M18 5a4 3 0 0 1 4 3 2 2 0 0 1-2 2 10 10 0 0 0-5.139 1.42"></path>
+          <path d="M5 18a3 4 0 0 0 3 4 2 2 0 0 0 2-2 10 10 0 0 1 1.42-5.14"></path>
+          <path
+            d="M8.709 2.554a10 10 0 0 0-6.155 6.155 1.5 1.5 0 0 0 .676 1.626l9.807 5.42a2 2 0 0 0 2.718-2.718l-5.42-9.807a1.5 1.5 0 0 0-1.626-.676"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-CupSoda" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m6 8 1.75 12.28a2 2 0 0 0 2 1.72h4.54a2 2 0 0 0 2-1.72L18 8"></path>
+          <path d="M5 8h14"></path>
+          <path d="M7 15a6.47 6.47 0 0 1 5 0 6.47 6.47 0 0 0 5 0"></path>
+          <path d="m12 8 1-6h2"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Bike" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M12 17.5v-2.672a2 2 0 0 0-.586-1.414l-2.006-2.006a.5.5 0 0 1 .053-.754l3.116-2.337a.5.5 0 0 1 .716.123l1.113 1.67a2 2 0 0 0 1.664.89H17"
+          ></path>
+          <circle cx="16" cy="5" r="1" fill="currentColor"></circle>
+          <circle cx="18.5" cy="17.5" r="3.5"></circle>
+          <circle cx="5.5" cy="17.5" r="3.5"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Tent" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3.5 21 14 3"></path>
+          <path d="M20.5 21 10 3"></path>
+          <path d="M15.5 21 12 15l-3.5 6"></path>
+          <path d="M2 21h20"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Music" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19"></path>
+          <circle cx="18" cy="16" r="3"></circle>
+          <circle cx="6" cy="19" r="3"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Camera" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"
+          ></path>
+          <circle cx="12" cy="13" r="3"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-WandSparkles" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"
+          ></path>
+          <path d="m14 7 3 3"></path>
+          <path d="M5 6v4"></path>
+          <path d="M19 14v4"></path>
+          <path d="M10 2v2"></path>
+          <path d="M7 8H3"></path>
+          <path d="M21 16h-4"></path>
+          <path d="M11 3H9"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Sparkles" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+          ></path>
+          <path d="M20 2v4"></path>
+          <path d="M22 4h-4"></path>
+          <circle cx="4" cy="20" r="2"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Gem" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10.5 3 8 9l4 13 4-13-2.5-6"></path>
+          <path
+            d="M17 3a2 2 0 0 1 1.6.8l3 4a2 2 0 0 1 .013 2.382l-7.99 10.986a2 2 0 0 1-3.247 0l-7.99-10.986A2 2 0 0 1 2.4 7.8l2.998-3.997A2 2 0 0 1 7 3z"
+          ></path>
+          <path d="M2 9h20"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Star" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Skull" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m12.5 17-.5-1-.5 1z"></path>
+          <path
+            d="M15 22a1 1 0 0 0 1-1v-1a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20v1a1 1 0 0 0 1 1z"
+          ></path>
+          <circle cx="15" cy="12" r="1"></circle>
+          <circle cx="9" cy="12" r="1"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Wand" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15 4V2"></path>
+          <path d="M15 16v-2"></path>
+          <path d="M8 9h2"></path>
+          <path d="M20 9h2"></path>
+          <path d="M17.8 11.8 19 13"></path>
+          <path d="M15 9h.01"></path>
+          <path d="M17.8 6.2 19 5"></path>
+          <path d="m3 21 9-9"></path>
+          <path d="M12.2 6.2 11 5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-HatGlasses" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M14 18a2 2 0 0 0-4 0"></path>
+          <path
+            d="m19 11-2.11-6.657a2 2 0 0 0-2.752-1.148l-1.276.61A2 2 0 0 1 12 4H8.5a2 2 0 0 0-1.925 1.456L5 11"
+          ></path>
+          <path d="M2 11h20"></path>
+          <circle cx="17" cy="18" r="3"></circle>
+          <circle cx="7" cy="18" r="3"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Telescope" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44"
+          ></path>
+          <path d="m13.56 11.747 4.332-.924"></path>
+          <path d="m16 21-3.105-6.21"></path>
+          <path
+            d="M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z"
+          ></path>
+          <path d="m6.158 8.633 1.114 4.456"></path>
+          <path d="m8 21 3.105-6.21"></path>
+          <circle cx="12" cy="13" r="2"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Satellite" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="m13.5 6.5-3.148-3.148a1.205 1.205 0 0 0-1.704 0L6.352 5.648a1.205 1.205 0 0 0 0 1.704L9.5 10.5"
+          ></path>
+          <path d="M16.5 7.5 19 5"></path>
+          <path
+            d="m17.5 10.5 3.148 3.148a1.205 1.205 0 0 1 0 1.704l-2.296 2.296a1.205 1.205 0 0 1-1.704 0L13.5 14.5"
+          ></path>
+          <path d="M9 21a6 6 0 0 0-6-6"></path>
+          <path
+            d="M9.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l4.296-4.296a1.205 1.205 0 0 0 0-1.704l-2.296-2.296a1.205 1.205 0 0 0-1.704 0z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Zap" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Heart" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Compass" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path
+            d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-X" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Mic" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 19v3"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <rect x="9" y="2" width="6" height="13" rx="3"></rect>
+        </g>
+      </symbol>
+      <symbol id="ico-MicOff" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 19v3"></path>
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path>
+          <path d="M16.95 16.95A7 7 0 0 1 5 12v-2"></path>
+          <path d="M18.89 13.23A7 7 0 0 0 19 12v-2"></path>
+          <path d="m2 2 20 20"></path>
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Headphones" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-VolumeX" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"
+          ></path>
+          <path d="m16.5 14.5 5-5"></path>
+          <path d="m16.5 9.5 5 5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Users" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <path d="M16 3.128a4 4 0 0 1 0 7.744"></path>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-UserPlus" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <line x1="19" x2="19" y1="8" y2="14"></line>
+          <line x1="22" x2="16" y1="11" y2="11"></line>
+        </g>
+      </symbol>
+      <symbol id="ico-LogOut" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m16 17 5-5-5-5"></path>
+          <path d="M21 12H9"></path>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-PhoneOff" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"
+          ></path>
+          <path d="M22 2 2 22"></path>
+          <path
+            d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Gamepad2" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <line x1="6" x2="10" y1="11" y2="11"></line>
+          <line x1="8" x2="8" y1="9" y2="13"></line>
+          <line x1="15" x2="15.01" y1="12" y2="12"></line>
+          <line x1="18" x2="18.01" y1="10" y2="10"></line>
+          <path
+            d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258q-.01-.075-.017-.151A4 4 0 0 0 17.32 5"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Volume2" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"
+          ></path>
+          <path d="M16 9a5 5 0 0 1 0 6"></path>
+          <path d="M19.364 18.364a9 9 0 0 0 0-12.728"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Plus" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 12h14"></path>
+          <path d="M12 5v14"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-MessageCircle" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Settings" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+          ></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Orbit" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20.341 6.484A10 10 0 0 1 10.266 21.85"></path>
+          <path d="M3.659 17.516A10 10 0 0 1 13.74 2.152"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+          <circle cx="19" cy="5" r="2"></circle>
+          <circle cx="5" cy="19" r="2"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-Trees" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 10v.2A3 3 0 0 1 8.9 16H5a3 3 0 0 1-1-5.8V10a3 3 0 0 1 6 0"></path>
+          <path d="M7 16v6"></path>
+          <path d="M13 19v3"></path>
+          <path
+            d="M12 19h8.3a1 1 0 0 0 .7-1.7L18 14h.3a1 1 0 0 0 .7-1.7L16 9h.2a1 1 0 0 0 .8-1.7L13 3l-1.4 1.5"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Swords" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m13 19 6-6"></path>
+          <path d="M14.5 17.5 3.586 6.586A2 2 0 0 1 3 5.172V3h2.172a2 2 0 0 1 1.414.586L17.5 14.5"></path>
+          <path
+            d="m14.828 6.172 2.586-2.586A2 2 0 0 1 18.828 3H21v2.172a2 2 0 0 1-.586 1.414l-2.586 2.586"
+          ></path>
+          <path d="m16 16 4 4"></path>
+          <path d="m19 21 2-2"></path>
+          <path d="m5 14 4 4"></path>
+          <path d="m5 21-2-2"></path>
+          <path d="M7.5 16.5 4 20"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Moon" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Bell" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10.268 21a2 2 0 0 0 3.464 0"></path>
+          <path
+            d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-BellOff" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10.268 21a2 2 0 0 0 3.464 0"></path>
+          <path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"></path>
+          <path d="m2 2 20 20"></path>
+          <path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-ChevronRight" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-ChevronDown" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m6 9 6 6 6-6"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-MessagesSquare" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"
+          ></path>
+          <path
+            d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"
+          ></path>
+        </g>
+      </symbol>
+      <symbol id="ico-SlidersHorizontal" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 5H3"></path>
+          <path d="M12 19H3"></path>
+          <path d="M14 3v4"></path>
+          <path d="M16 17v4"></path>
+          <path d="M21 12h-9"></path>
+          <path d="M21 19h-5"></path>
+          <path d="M21 5h-7"></path>
+          <path d="M8 10v4"></path>
+          <path d="M8 12H3"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Megaphone" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"
+          ></path>
+          <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"></path>
+          <path d="M8 6v8"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Menu" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M4 5h16"></path>
+          <path d="M4 12h16"></path>
+          <path d="M4 19h16"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-WifiOff" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 20h.01"></path>
+          <path d="M8.5 16.429a5 5 0 0 1 7 0"></path>
+          <path d="M5 12.859a10 10 0 0 1 5.17-2.69"></path>
+          <path d="M19 12.859a10 10 0 0 0-2.007-1.523"></path>
+          <path d="M2 8.82a15 15 0 0 1 4.177-2.643"></path>
+          <path d="M22 8.82a15 15 0 0 0-11.288-3.764"></path>
+          <path d="m2 2 20 20"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Send" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z"
+          ></path>
+          <path d="M20.7 3.3 9.34 14.66"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Search" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m21 21-4.34-4.34"></path>
+          <circle cx="11" cy="11" r="8"></circle>
+        </g>
+      </symbol>
+      <symbol id="ico-FlaskConical" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"
+          ></path>
+          <path d="M6.453 15h11.094"></path>
+          <path d="M8.5 2h7"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Clock" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M12 6v6l4 2"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-RotateCcw" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+          <path d="M3 3v5h5"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Ban" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M4.929 4.929 19.07 19.071"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Link" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"></path>
+          <path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"></path>
+          <path d="m9 15 6-6"></path>
+        </g>
+      </symbol>
+      <symbol id="ico-Mail" viewBox="0 0 24 24">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"></path>
+          <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+        </g>
+      </symbol>
+    </svg>
+    <script src="../../.weavora-dev/squad-design/local-audio.js"></script>
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const esc = (v) =>
+        String(v)
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+      function icon(n) {
+        return '<svg aria-hidden="true"><use href="#ico-' + n + '"/></svg>'
+      }
+      function btn(text, fn, cls = '', title = '') {
+        return (
+          '<button type="button" class="' +
+          cls +
+          '" onclick="' +
+          fn +
+          '" ' +
+          (title ? 'title="' + esc(title) + '" aria-label="' + esc(title) + '"' : '') +
+          '>' +
+          text +
+          '</button>'
+        )
+      }
+      const ib = (n, t, fn, c = '') => btn(icon(n), fn, c, t)
+      const users = ['林野', '阿澈', '桃子', '南风', '七七', '白昼', '米粒', '小川', '清泉']
+      for (let i = 1; i <= 71; i++) users.push('队友 ' + String(i).padStart(2, '0'))
+      // Match the default Avatar in src/shared.tsx, including its nickname-based palette.
+      const colors = ['#9286fd', '#4fa2ea', '#ec927b', '#70c7b4', '#db82b4', '#c59bf8']
+      function face(index, dot = false) {
+        const i = Array.from(users[index]).reduce((sum, c) => sum + c.codePointAt(0), 0)
+        const color = colors[i % colors.length]
+        const shape =
+          i % 2
+            ? 'M9 45 Q8 29 16 25 L15 9 Q16 5 28 21 H38 Q53 4 51 13 L49 28 Q56 32 55 46 L54 64 H9Z'
+            : 'M10 66 L8 40 Q8 33 12 27 L9 11 Q9 8 25 19 Q33 17 40 19 Q56 7 55 12 L52 28 Q57 34 56 46 L54 67Z'
+        return `<span class="face ${dot ? 'dot' : ''}" aria-hidden="true">
+          <svg viewBox="0 0 64 64" style="border-radius:50%;background:${color}">
+            <circle r="28" cx="18" cy="10" fill="#fff" opacity=".14"/>
+            <path d="${shape}" fill="#f4f0ff"/>
+            <rect x="14" y="28" width="37" height="21" rx="10" fill="#212038"/>
+            <path d="M25 36v5m15-5v5" stroke="#9df7ff" stroke-width="3.5" stroke-linecap="round"/>
+            <path d="M19 55l8 4 6-3 6 3 7-4" stroke="${color}" stroke-width="4" stroke-linejoin="round" fill="none"/>
+          </svg></span>`
+      }
+      const faces = (a) =>
+        '<div class="faces">' +
+        a
+          .slice(0, 4)
+          .map((i) => face(i))
+          .join('') +
+        '</div>'
+      let timer,
+        simulate = '',
+        fresh = false,
+        sound = false
+      function notify(s) {
+        clearTimeout(timer)
+        $('toast').hidden = false
+        $('toast').textContent = s
+        timer = setTimeout(() => ($('toast').hidden = true), 3000)
+      }
+      function closePanels() {
+        document.querySelectorAll('.fly').forEach((n) => n.classList.remove('fly'))
+        $('veil').classList.remove('open')
+      }
+      function panel(id) {
+        closePanels()
+        $(id).classList.add('fly')
+        $('veil').classList.add('open')
+      }
+      function dismiss() {
+        stopTest()
+        $('popup').close()
+      }
+      function modal(title, body, action = '', fn = null) {
+        stopTest()
+        closeActions()
+        closePanels()
+        const p = $('popup')
+        $('toast').hidden = true
+        p.innerHTML =
+          '<form><div class="row"><h2 class="grow" id="heading">' +
+          esc(title) +
+          '</h2>' +
+          ib('X', '关闭', 'dismiss()') +
+          '</div>' +
+          body +
+          (action
+            ? '<footer>' +
+              btn('取消', 'dismiss()') +
+              '<button class="primary">' +
+              esc(action) +
+              '</button></footer>'
+            : '') +
+          '</form>'
+        p.querySelector('form').onsubmit = (e) => {
+          e.preventDefault()
+          if (!fn) return
+          const data = Object.fromEntries(new FormData(e.target))
+          dismiss()
+          fn(data)
+        }
+        if (!p.open) p.showModal()
+        else p.querySelector('button').focus()
+      }
+      function field(label, key, v = '', limit = 24) {
+        return (
+          '<label>' +
+          label +
+          '<input required pattern=".*\\S.*" autocomplete="off" name="' +
+          key +
+          '" value="' +
+          esc(v) +
+          '" maxlength="' +
+          limit +
+          '"></label>'
+        )
+      }
+      function tick(label, key, on = false) {
+        return (
+          '<label><input type="checkbox" name="' +
+          key +
+          '" ' +
+          (on ? 'checked' : '') +
+          '>' +
+          label +
+          '</label>'
+        )
+      }
+      function menu(label, key, options) {
+        return (
+          '<label>' +
+          label +
+          '<select name="' +
+          key +
+          '">' +
+          options.map((x) => '<option>' + esc(x) + '</option>').join('') +
+          '</select></label>'
+        )
+      }
+
+      function squad(name, members = [], rooms = [], online = 1) {
+        return { name, members, rooms, online, posts: [], draft: '', notice: '', quiet: false, offset: 0 }
+      }
+      const groups = [
+        squad(
+          '周五开黑社',
+          [0, 1, 2, 3, 4, 5, 6, 7, ...Array.from({ length: 71 }, (_, i) => i + 9)],
+          [
+            { name: '今晚打魔兽', members: [0, 1, 2], limit: 6 },
+            { name: '休闲闲聊', members: [3, 6], limit: 8 },
+          ],
+          80,
+        ),
+        squad('森林营地', [3, 4, 6], [{ name: '生存小组', members: [3, 4], limit: 4 }], 4),
+        squad('深夜游戏室', [5, 7], [], 3),
+        squad('星际旅人', [2, 4, 5, 6], [], 5),
+      ]
+      groups[0].notice = '本周五 20:00 集合，魔兽地图和版本请提前确认。'
+      const badges = [
+        'Swords',
+        'Trees',
+        'Moon',
+        'Orbit',
+        'Gamepad2',
+        'Headphones',
+        'Crown',
+        'Flame',
+        'Shield',
+        'Trophy',
+        'Rocket',
+        'Ghost',
+        'Sword',
+        'Axe',
+        'Pickaxe',
+        'Castle',
+        'ChessKnight',
+        'Dice5',
+        'Dices',
+        'Target',
+        'Crosshair',
+        'Joystick',
+        'Puzzle',
+        'Medal',
+        'Cat',
+        'Dog',
+        'Rabbit',
+        'Bird',
+        'Fish',
+        'Turtle',
+        'Snail',
+        'Bug',
+        'Rat',
+        'PawPrint',
+        'Birdhouse',
+        'Origami',
+        'Sun',
+        'Snowflake',
+        'Mountain',
+        'Waves',
+        'CloudLightning',
+        'Leaf',
+        'Sprout',
+        'Flower2',
+        'TreePine',
+        'Rainbow',
+        'CloudMoon',
+        'Eclipse',
+        'Coffee',
+        'Pizza',
+        'Cake',
+        'IceCreamCone',
+        'Cherry',
+        'Apple',
+        'Croissant',
+        'CupSoda',
+        'Bike',
+        'Tent',
+        'Music',
+        'Camera',
+        'WandSparkles',
+        'Sparkles',
+        'Gem',
+        'Star',
+        'Skull',
+        'Wand',
+        'HatGlasses',
+        'Telescope',
+        'Satellite',
+        'Zap',
+        'Heart',
+        'Compass',
+      ]
+      const badgeNames = [
+        '双剑',
+        '森林',
+        '月亮',
+        '星球',
+        '手柄',
+        '耳机',
+        '王冠',
+        '火焰',
+        '盾牌',
+        '奖杯',
+        '火箭',
+        '幽灵',
+        '宝剑',
+        '战斧',
+        '矿镐',
+        '城堡',
+        '骑士',
+        '骰子',
+        '双骰',
+        '靶心',
+        '准星',
+        '摇杆',
+        '拼图',
+        '奖牌',
+        '猫咪',
+        '小狗',
+        '兔子',
+        '飞鸟',
+        '小鱼',
+        '乌龟',
+        '蜗牛',
+        '甲虫',
+        '小鼠',
+        '脚印',
+        '鸟屋',
+        '纸鹤',
+        '太阳',
+        '雪花',
+        '山峰',
+        '海浪',
+        '雷云',
+        '叶子',
+        '新芽',
+        '花朵',
+        '松树',
+        '彩虹',
+        '月夜',
+        '日食',
+        '咖啡',
+        '披萨',
+        '蛋糕',
+        '冰淇淋',
+        '樱桃',
+        '苹果',
+        '羊角包',
+        '饮料',
+        '自行车',
+        '帐篷',
+        '音乐',
+        '相机',
+        '魔法棒',
+        '星光',
+        '宝石',
+        '星星',
+        '骷髅',
+        '法杖',
+        '侦探',
+        '望远镜',
+        '卫星',
+        '闪电',
+        '爱心',
+        '罗盘',
+      ]
+      const categories = ['热门', '游戏', '动物', '自然', '日常', '幻想']
+      const paints = ['#6251d7', '#16846f', '#4263be', '#a34eb6', '#ce5b37', '#bf446b']
+      const paintNames = ['紫色', '青绿', '蓝色', '兰紫', '橙色', '玫红']
+      function badgeFor(j) {
+        return { shape: j % badges.length, paint: j % paints.length, image: '' }
+      }
+      function crest(b) {
+        return (
+          '<span class="crest" style="background:' +
+          paints[b.paint] +
+          '">' +
+          (b.image ? '<img alt="" src="' + b.image + '">' : icon(badges[b.shape])) +
+          '</span>'
+        )
+      }
+      function picker() {
+        return (
+          '<div class="row"><div id="crestPreview"></div><div class="grow">' +
+          btn('上传小队头像', '$(&quot;crestFile&quot;).click()', 'strong small') +
+          '<input type="file" id="crestFile" accept="image/png,image/jpeg,image/webp"><small>PNG、JPG、WebP · 8 MB 以内<br>自动居中裁剪，仅本次演示可见</small></div></div><div id="crestError" role="status"></div><div class="row"><b>内置图标 · 72</b><select id="cat" style="width:auto;margin-left:auto" aria-label="图标分类"></select></div><div id="shapes" class="crestGrid"></div><div id="paints" class="crestGrid palette"></div>'
+        )
+      }
+      function initPicker(b) {
+        const category = $('cat')
+        category.innerHTML = categories
+          .map((name, i) => '<option value="' + i + '">' + name + '</option>')
+          .join('')
+        category.value = Math.floor(b.shape / 12)
+        category.onchange = () => update()
+        const input = $('crestFile'),
+          submit = input.form.querySelector('footer .primary')
+        const update = () => {
+          $('crestPreview').innerHTML = crest(b)
+          $('shapes').innerHTML = badges
+            .map(
+              (k, j) =>
+                '<button type="button" title="' +
+                badgeNames[j] +
+                '" aria-pressed="' +
+                (!b.image && b.shape === j) +
+                '">' +
+                icon(k) +
+                '</button>',
+            )
+            .join('')
+          Array.from($('shapes').children).forEach(
+            (el, j) => (el.style.display = Math.floor(j / 12) === +category.value ? 'inline-flex' : 'none'),
+          )
+          $('paints').hidden = !!b.image
+          $('paints').style.display = b.image ? 'none' : 'grid'
+          $('paints').innerHTML = paints
+            .map(
+              (c, j) =>
+                '<button type="button" title="' +
+                paintNames[j] +
+                '" style="background:' +
+                c +
+                '" aria-pressed="' +
+                (b.paint === j) +
+                '">' +
+                (b.paint === j ? '✓' : '') +
+                '</button>',
+            )
+            .join('')
+          for (const [j, el] of [...$('shapes').children].entries())
+            el.onclick = () => {
+              b.image = ''
+              b.shape = j
+              $('crestError').textContent = ''
+              update()
+              $('shapes').children[j].focus()
+            }
+          for (const [j, el] of [...$('paints').children].entries())
+            el.onclick = () => {
+              b.paint = j
+              update()
+              $('paints').children[j].focus()
+            }
+        }
+        update()
+        input.onchange = async () => {
+          const file = input.files[0]
+          if (!file) return
+          input.value = ''
+          submit.disabled = true
+          input.form.querySelectorAll('.crestGrid button').forEach((el) => (el.disabled = true))
+          category.disabled = true
+          input.disabled = true
+          let bitmap
+          try {
+            if (file.size > 8 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
+              throw Error()
+            bitmap = await createImageBitmap(file)
+            if (!input.isConnected) return
+            const side = Math.min(bitmap.width, bitmap.height),
+              canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 192
+            canvas
+              .getContext('2d')
+              .drawImage(
+                bitmap,
+                (bitmap.width - side) / 2,
+                (bitmap.height - side) / 2,
+                side,
+                side,
+                0,
+                0,
+                192,
+                192,
+              )
+            b.image = canvas.toDataURL('image/webp', 0.9)
+            $('crestError').textContent = ''
+          } catch {
+            if (input.isConnected)
+              $('crestError').textContent = '无法读取，请换一张 8 MB 以内的 PNG、JPG 或 WebP 图片。'
+          } finally {
+            bitmap?.close()
+            if (input.isConnected) {
+              category.disabled = false
+              input.disabled = false
+              submit.disabled = false
+              update()
+            }
+          }
+        }
+      }
+
+      const invites = [
+        {
+          team: 0,
+          game: '魔兽争霸 3',
+          name: '冰封王座 · 2v2 友谊赛',
+          players: [0, 1, 2],
+          limit: 4,
+          room: groups[0].rooms[0],
+          state: 'open',
+        },
+        {
+          team: 1,
+          game: '我的世界',
+          name: '生存建造 · 一起盖家',
+          players: [3, 4],
+          limit: 6,
+          room: groups[1].rooms[0],
+          state: 'open',
+        },
+        { team: 0, game: '泰拉瑞亚', name: '专家模式 · 地下探险', players: [6, 7], limit: 2, state: 'open' },
+      ]
+      let team = 0,
+        voice = null,
+        game = null,
+        muted = true,
+        deaf = false,
+        tab = 0,
+        view = 0,
+        share = false,
+        requests = true,
+        connected = true,
+        micDenied = false
+      const current = () => groups[team]
+      const active = (i) =>
+        !i || i.state !== 'open'
+          ? '已结束'
+          : i === game
+            ? '已加入'
+            : i.players.length >= i.limit
+              ? '已满员'
+              : '加入游戏'
+      let peer = null
+      const chats = new Map()
+      const recent = [3, 1, 2]
+      function chat(i) {
+        if (!chats.has(i)) chats.set(i, { draft: '', unread: 0, items: [], waiting: 0 })
+        return chats.get(i)
+      }
+      chat(3).items = [
+        { text: '今天还来森林营地吗？', time: '12 分钟前' },
+        { mine: true, text: '来！我先跟大家打完这局。', time: '11 分钟前' },
+        { text: '那我先去收集木头，老地方见。', time: '3 分钟前' },
+      ]
+      chat(3).unread = 1
+      chat(1).items = [{ text: '地图我已经准备好了。', time: '15 分钟前' }]
+      chat(2).items = [{ text: '周五晚上一起开黑？', time: '昨天' }]
+      function unread() {
+        return recent.reduce((n, i) => n + chat(i).unread, 0)
+      }
+      function counter(n) {
+        return n ? '<span class="count">' + (n > 99 ? '99+' : n) + '</span>' : ''
+      }
+      function openDM(i, ask = false) {
+        $('toast').hidden = true
+        if (!friends.size) {
+          modal('好友私信', '<p>还没有好友。可以从小队成员名片发起好友申请。</p>')
+          return
+        }
+        i = i ?? recent.find((j) => chat(j).unread) ?? recent[0] ?? [...friends][0]
+        if (!friends.has(i)) return
+        if (peer === null) save()
+        peer = i
+        if (!recent.includes(i)) recent.unshift(i)
+        const c = chat(i)
+        c.unread = 0
+        if (ask && !c.draft) c.draft = '方便一起玩吗？'
+        draw()
+        $('dmInput').focus()
+      }
+      function returnTeam() {
+        peer = null
+        draw()
+      }
+      function refreshRecent() {
+        document.querySelector('.dm-link').innerHTML =
+          icon('MessageCircle') + '<small>私信</small>' + counter(unread())
+        if (!$('recent')) return
+        $('recent').innerHTML = recent
+          .map((i) => {
+            const c = chat(i)
+            const preview = !options.preview
+              ? '私信内容已隐藏'
+              : c.draft
+                ? '[草稿] ' + c.draft
+                : c.items.at(-1)?.text || '开始聊天'
+            return btn(
+              face(i) +
+                '<div class="grow cut"><b>' +
+                users[i] +
+                '</b><small class="cut">' +
+                esc(preview) +
+                '</small></div>' +
+                counter(c.unread),
+              'openDM(' + i + ')',
+              'wide ' + (peer === i ? 'active' : ''),
+              '与' + users[i] + '聊天',
+            )
+          })
+          .join('')
+      }
+      function renderMessages() {
+        const c = chat(peer),
+          feed = $('dmFeed')
+        feed.innerHTML =
+          '<div class="dm-banner">' +
+          face(peer) +
+          '<h3>你和' +
+          users[peer] +
+          '的私信' +
+          '</h3><small>一对一私信 · 仅本次演示有效，回复由原型模拟</small></div>' +
+          (c.items.length
+            ? c.items
+                .map(
+                  (m) =>
+                    '<div class="dm-msg ' +
+                    (m.mine ? 'mine-msg' : '') +
+                    '">' +
+                    face(m.mine ? 8 : peer) +
+                    '<div class="bubble">' +
+                    esc(m.text) +
+                    '<time>' +
+                    (m.mine ? '我' : users[peer]) +
+                    ' · ' +
+                    esc(m.time) +
+                    (m.mine ? ' · 已发送（模拟）' : '') +
+                    '</time></div></div>',
+                )
+                .join('')
+            : '<div class="empty">和' + users[peer] + '打个招呼吧</div>') +
+          (c.waiting ? '<small>正在模拟好友回复…</small>' : '')
+        feed.scrollTop = feed.scrollHeight
+      }
+      function appendDM(i, text, mine) {
+        const c = chat(i)
+        c.items.push({ text, mine, time: new Date().toTimeString().slice(0, 5) })
+        if (c.items.length > 100) c.items.shift()
+        const pos = recent.indexOf(i)
+        if (pos >= 0) recent.splice(pos, 1)
+        recent.unshift(i)
+        if (peer === i) renderMessages()
+        else if (!mine) {
+          c.unread++
+          if (!c.quiet && options.alerts) notify(users[i] + ' 发来一条私信')
+          if (tab === 0) renderPeople()
+        }
+        refreshRecent()
+      }
+      function sendDM() {
+        const i = peer,
+          c = chat(i),
+          text = c.draft.trim()
+        if (!text || !ok()) return
+        if (i === 7) return notify('好友暂时离线，草稿已保留')
+        c.draft = ''
+        $('dmInput').value = ''
+        resizeInput()
+        c.waiting++
+        appendDM(i, text, true)
+        trace('私信模拟发送')
+        $('dmInput').focus()
+        setTimeout(() => {
+          if (chats.get(i) !== c || !friends.has(i)) return
+          c.waiting--
+          if (!connected) {
+            if (i === peer) renderMessages()
+            return
+          }
+          appendDM(
+            i,
+            i === 5
+              ? '可以呀，等我存个档。'
+              : ['好呀，等我两分钟。', '收到，一会儿见！', '我先去看看大家在玩什么。'][c.items.length % 3],
+            false,
+          )
+        }, 900)
+      }
+      function drawDM() {
+        const i = peer,
+          c = chat(i)
+        $('left').querySelector('header').innerHTML =
+          '<h3 class="grow">好友私信</h3>' + ib('X', '返回小队', 'returnTeam()')
+        $('left').querySelector('.scroll').innerHTML =
+          btn(
+            icon('ChevronRight') + '<span class="cut">返回 ' + esc(current().name) + '</span>',
+            'returnTeam()',
+            'wide strong',
+          ) + '<div class="label">最近聊天</div><div class="thread" id="recent"></div>'
+        document.querySelector('main').innerHTML =
+          '<header class="dm-head">' +
+          ib('Menu', '最近聊天', "panel(\'left\')", 'miniLeft') +
+          face(i, i !== 7) +
+          '<span class="cut">' +
+          users[i] +
+          '</span><small class="hideSmall">' +
+          (i === 7 ? '离线' : '在线') +
+          '</small><span class="grow"></span>' +
+          btn('•••', 'friendMenu(event,' + i + ')', 'small', '会话操作') +
+          ib('Users', '查看好友', "panel(\'right\')", 'miniRight') +
+          ib('X', '返回大厅', 'returnTeam()') +
+          '</header>' +
+          mobileState() +
+          (!connected ? btn(icon('WifiOff') + '消息已断开 · 点击恢复', 'restore()', 'pin danger') : '') +
+          '<div class="scroll grow" id="dmFeed" role="log" aria-label="好友聊天"></div><footer class="composer" id="dmFoot"><textarea rows="1" id="dmInput" class="grow" aria-label="私信内容" maxlength="500" placeholder="' +
+          (i === 7 ? '好友离线 · 可以先写草稿' : '私信 ' + users[i] + '…') +
+          '"></textarea>' +
+          btn(icon('Send') + '发送', 'sendDM()', 'primary', '发送私信') +
+          '</footer>'
+        const input = $('dmInput')
+        if (trial) {
+          const count = document.createElement('small')
+          count.id = 'charCount'
+          input.before(count)
+        }
+        input.value = c.draft
+        resizeInput()
+        input.oninput = () => {
+          c.draft = input.value
+          resizeInput()
+          refreshRecent()
+        }
+        input.onkeydown = (e) => {
+          if (options.sendEnter && !e.isComposing && e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            sendDM()
+          }
+        }
+        if (i === 7) input.nextElementSibling.disabled = true
+        refreshRecent()
+        renderMessages()
+      }
+      function save() {
+        if ($('line')) current().draft = $('line').value
+        if ($('feed')) current().offset = $('feed').scrollTop
+      }
+      function switchTeam(n) {
+        save()
+        peer = null
+        team = n
+        view = 0
+        draw()
+      }
+      function changeView() {
+        save()
+        view = 1 - view
+        current().offset = 0
+        draw()
+      }
+      function memberRow(i, desc, action = '', cmd = 'profile(' + i + ')') {
+        return btn(
+          face(i, i !== 7) +
+            '<div class="grow cut"><b>' +
+            users[i] +
+            '</b><small class="cut">' +
+            esc(desc) +
+            '</small></div>' +
+            (action ? '<span class="action">' + action + '</span>' : icon('MessageCircle')),
+          cmd,
+          'wide user',
+        )
+      }
+      function resizeInput() {
+        const el = $('dmInput')
+        if ($('charCount')) $('charCount').textContent = el.value.length + '/500'
+        el.style.height = '38px'
+        el.style.height = Math.min(100, el.scrollHeight) + 'px'
+      }
+      function closeActions() {
+        $('actions').hidden = true
+        $('actions').innerHTML = ''
+      }
+      function friendMenu(e, i) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!friends.has(i)) return
+        const a = $('actions'),
+          r = e.currentTarget.getBoundingClientRect(),
+          idx = i === 0 ? 0 : i === 3 ? 1 : null
+        a.innerHTML =
+          '<div class="row">' +
+          face(i, i !== 7) +
+          '<b>' +
+          users[i] +
+          '</b></div>' +
+          btn(icon('MessageCircle') + '发私信', 'openDM(' + i + ')', 'wide') +
+          (idx != null
+            ? btn(
+                icon('Gamepad2') + (game === invites[idx] ? '查看当前游戏' : '一起玩'),
+                'join(' + idx + ')',
+                'wide',
+              )
+            : '') +
+          (i === 5 ? btn(icon('MessagesSquare') + '问问 TA', 'openDM(5,true)', 'wide') : '') +
+          (i !== 7 ? btn(icon('UserPlus') + '邀请加入小队', 'inviteFriend(' + i + ')', 'wide') : '') +
+          btn(
+            icon('Bell' + (chat(i).quiet ? '' : 'Off')) + (chat(i).quiet ? '恢复消息提醒' : '消息免打扰'),
+            'muteFriend(' + i + ')',
+            'wide',
+          )
+        a.hidden = false
+        const x = e.type === 'contextmenu' ? e.clientX : r.right - a.offsetWidth,
+          y = e.type === 'contextmenu' ? e.clientY : r.bottom
+        a.style.left = Math.max(6, Math.min(x, innerWidth - a.offsetWidth - 8)) + 'px'
+        a.style.top = Math.max(6, Math.min(y, innerHeight - a.offsetHeight - 8)) + 'px'
+        a.querySelector('button').focus({ preventScroll: true })
+      }
+      function inviteFriend(i) {
+        if (!ok()) return
+        const targets = groups
+          .map((g, j) => ({ g, j }))
+          .filter(({ g }) => !g.hidden && !g.members.includes(i))
+        modal(
+          '邀请' + users[i],
+          targets.length
+            ? '<p>选择一个小队，好友接受后才会加入。</p>' +
+                targets.map(({ g, j }) => btn(esc(g.name), 'sendInvite(' + i + ')', 'wide strong')).join('')
+            : '<p>好友已加入你的所有小队。</p>',
+        )
+      }
+      function muteFriend(i) {
+        chat(i).quiet = !chat(i).quiet
+        notify(chat(i).quiet ? '不再弹出此好友的消息提醒，仍保留未读数' : '已恢复好友提醒')
+      }
+      document.addEventListener('click', closeActions)
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeActions()
+      })
+      document.addEventListener(
+        'scroll',
+        (e) => {
+          if (!$('actions').hidden && !$('actions').contains(e.target)) closeActions()
+        },
+        true,
+      )
+      window.addEventListener('resize', closeActions)
+      function peopleRow(n, desc) {
+        return (
+          '<div class="dm-person ' +
+          (peer === n ? 'current' : '') +
+          '" oncontextmenu="friendMenu(event,' +
+          n +
+          ')">' +
+          btn(
+            face(n, n !== 7) +
+              '<div class="grow cut"><b>' +
+              users[n] +
+              '</b><small class="cut">' +
+              desc +
+              '</small></div>' +
+              counter(chats.get(n)?.unread),
+            'openDM(' + n + ')',
+            'wide user',
+            '私信' + users[n],
+          ) +
+          btn('•••', 'friendMenu(event,' + n + ')', 'more', users[n] + '的更多操作') +
+          '</div>'
+        )
+      }
+      function renderPeople() {
+        const s = $('search').value.trim(),
+          match = (n) => users[n].includes(s)
+        let h = ''
+        if (tab === 0 && groups[0].hidden) {
+          h = '<div class="empty">暂无好友。<br>从小队成员名片添加好友。</div>'
+        } else if (tab === 0) {
+          const friend = [3, 0, 5].filter(match)
+          if (friend.length)
+            h +=
+              '<div class="label">正在玩 · ' +
+              friend.length +
+              '</div>' +
+              friend
+                .map((n) => {
+                  const idx = n === 3 ? 1 : 0,
+                    p = invites[idx],
+                    valid = n !== 5 && p.state === 'open'
+                  return peopleRow(n, n === 5 ? '星露谷物语' : valid ? p.game : '在线')
+                })
+                .join('')
+          const rest = [1, 2].filter(match)
+          if (rest.length)
+            h +=
+              '<div class="label">在线好友 · ' +
+              rest.length +
+              '</div>' +
+              rest.map((n) => peopleRow(n, ['', '在线', '离开一会儿', '', '', '', '', '在线'][n])).join('')
+          if (match(7)) h += '<div class="label">离线好友</div>' + peopleRow(7, '离线')
+        } else {
+          const a = [8, ...current().members].filter(match)
+          if (a.length)
+            h =
+              '<div class="label">匹配成员 · ' +
+              a.length +
+              '</div>' +
+              a
+                .map((i) =>
+                  memberRow(
+                    i,
+                    i === 8
+                      ? current().members.length
+                        ? '我'
+                        : '我 · 队长'
+                      : i === current().members[0]
+                        ? '队长'
+                        : '成员',
+                    i === 8 ? '设置' : !friends.has(i) ? '名片' : '',
+                    i === 8 ? 'prefs()' : 'profile(' + i + ')',
+                  ),
+                )
+                .join('')
+        }
+        $('list').innerHTML = h || '<div class="empty">没有找到，试试其他昵称</div>'
+      }
+      function pick(t) {
+        tab = t
+        $('search').value = ''
+        $('search').placeholder = tab ? '搜索成员' : '搜索好友'
+        document.querySelectorAll('.tabs button').forEach((b, i) => b.classList.toggle('active', t === i))
+        renderPeople()
+      }
+      function sessions() {
+        return (
+          (game
+            ? '<div class="row session">' +
+              btn(
+                '<div class="cut"><b class="green">联机就绪 · 进房指引</b><small class="cut">' +
+                  esc(groups[game.team].name + ' · ' + game.game) +
+                  '</small></div>',
+                'guide()',
+                'grow wide',
+              ) +
+              ib('LogOut', '退出联机', 'endGame()', 'danger') +
+              '</div>'
+            : '') +
+          (voice
+            ? '<div class="row session">' +
+              btn(
+                '<div class="cut"><b class="green">' +
+                  talkLabel() +
+                  '</b><small class="cut">' +
+                  esc(groups[voice.id].name + ' · ' + voice.room.name) +
+                  '</small></div>',
+                'roomInfo()',
+                'grow wide',
+              ) +
+              ib('PhoneOff', '挂断语音', 'hang()', 'danger') +
+              '</div>'
+            : '')
+        )
+      }
+      function rooms() {
+        return (
+          current()
+            .rooms.map((r, j) =>
+              btn(
+                '<div class="grow"><div class="row">' +
+                  icon('Volume2') +
+                  '<span class="cut grow">' +
+                  esc(r.name) +
+                  '</span><small>' +
+                  (r.members.length + Number(voice?.room === r)) +
+                  '/' +
+                  r.limit +
+                  '</small></div>' +
+                  faces([...r.members, ...(voice?.room === r ? [8] : [])]) +
+                  '</div>',
+                'enter(' + j + ')',
+                'wide room ' + (voice?.room === r ? 'active' : ''),
+              ),
+            )
+            .join('') || '<small style="padding:8px 12px">还没人开房，随时可以叫朋友来聊。</small>'
+        )
+      }
+      function card(i) {
+        const p = invites[i],
+          state = active(p)
+        return (
+          '<article><div class="hero ' +
+          (p.team === 1 ? 'alt' : '') +
+          '"><div class="row">' +
+          icon('Gamepad2') +
+          esc(p.game) +
+          '</div><h2 class="wrap">' +
+          esc(p.name) +
+          '</h2><span>' +
+          (p.state !== 'open' ? '招募已结束' : p.room ? '可同时加入语音' : '仅游戏联机') +
+          '</span></div><div class="row">' +
+          faces(p.players) +
+          '<b>' +
+          p.players.length +
+          ' / ' +
+          p.limit +
+          ' 人</b>' +
+          (state === '加入游戏'
+            ? '<small class="green">差 ' + (p.limit - p.players.length) + ' 人</small>'
+            : '') +
+          '<div class="end">' +
+          btn(state, 'join(' + i + ')', state === '加入游戏' ? 'primary' : 'strong') +
+          '</div></div></article>'
+        )
+      }
+      function msg(i, time, text, extra = '') {
+        return (
+          '<div class="msg">' +
+          face(i) +
+          '<div class="grow"><b>' +
+          users[i] +
+          '</b>' +
+          (i === 0 && team === 0 ? '<span class="badge">队长</span>' : '') +
+          '<time>' +
+          time +
+          '</time><p>' +
+          esc(text) +
+          '</p>' +
+          extra +
+          '</div></div>'
+        )
+      }
+      function content() {
+        const g = current()
+        if (view) {
+          const rows = invites
+            .map((i, n) =>
+              i.team === team && i.state === 'open'
+                ? msg(i.players[0], '', i.players[0] === 8 ? '我的招募' : '发起了开黑', card(n))
+                : '',
+            )
+            .reverse()
+            .join('')
+          return (
+            '<div class="day">本队招募</div>' +
+            (rows || '<div class="empty">暂时没人招募，发起一局吧。</div>')
+          )
+        }
+        return (
+          '<div class="day">今天</div>' +
+          (team === 0
+            ? msg(2, '19:52', '今晚有人打魔兽吗？我九点前都在。') +
+              msg(0, '19:54', '正好差一个！地图用回上周那张，大家随便玩。', card(0)) +
+              msg(1, '19:56', '我在语音房里等你们，先来先选。') +
+              msg(3, '19:58', '我们在隔壁盖房子，有空过来看看呀。')
+            : team === 1
+              ? msg(3, '19:45', '继续盖昨天的小木屋，谁带点木头来？', card(1))
+              : '<div class="empty"><h2 class="wrap">欢迎来到' +
+                esc(g.name) +
+                '</h2><p>这里是大家一起聊天和约游戏的地方。</p>' +
+                btn(icon('UserPlus') + '邀请好友', 'invite()', 'strong') +
+                '</div>') +
+          g.posts.map((p) => msg(8, p.time, p.text, p.id != null ? card(p.id) : '')).join('')
+        )
+      }
+      function mobileState() {
+        if (!voice && !game) return ''
+        return (
+          '<div class="mobileState">' +
+          (game
+            ? ib('Gamepad2', '当前游戏', 'guide()', 'green') +
+              ib('LogOut', '退出当前游戏', 'endGame()', 'danger')
+            : '') +
+          (voice
+            ? btn('<small class="cut">' + esc(voice.room.name) + '</small>', 'roomInfo()', 'grow') +
+              ib(muted ? 'MicOff' : 'Mic', '通话麦克风', 'mic()') +
+              ib('PhoneOff', '挂断通话', 'hang()', 'danger')
+            : '<small class="cut">' + esc(game.game) + ' · 联机就绪</small>') +
+          '</div>'
+        )
+      }
+      function draw(bottom = false) {
+        closeActions()
+        closePanels()
+        const g = current()
+        $('app').innerHTML =
+          '<nav><img alt="织界" src="../../public/mark.svg">' +
+          btn(
+            icon('MessageCircle') + '<small>私信</small>' + counter(unread()),
+            'openDM()',
+            'dm-link ' + (peer !== null ? 'selected' : ''),
+            '好友私信',
+          ) +
+          '<div class="line"></div>' +
+          groups
+            .map((a, j) =>
+              a.hidden
+                ? ''
+                : btn(
+                    crest(a.badge || badgeFor(j)),
+                    'switchTeam(' + j + ')',
+                    'squad-icon ' + (peer === null && team === j ? 'selected' : ''),
+                    a.name,
+                  ),
+            )
+            .join('') +
+          ib('Plus', '创建或加入小队', 'addTeam()') +
+          ib('FlaskConical', '体验场景', 'lab()', 'last') +
+          ib('Settings', '设置', 'prefs()') +
+          '</nav>' +
+          '<aside id="left"><header><h3 class="cut grow">' +
+          esc(g.name) +
+          '</h3>' +
+          ib('UserPlus', '邀请好友', 'invite()') +
+          ib('ChevronDown', '小队设置', 'manage()') +
+          '</header><div class="scroll">' +
+          btn(
+            icon('MessagesSquare') + '开黑大厅',
+            'if(view)changeView();closePanels()',
+            'wide ' + (!view ? 'active' : ''),
+          ) +
+          btn(
+            icon('Gamepad2') +
+              '组队招募<span class="end badge">' +
+              invites.filter((p) => p.team === team && p.state === 'open').length +
+              '</span>',
+            'if(!view)changeView();closePanels()',
+            'wide ' + (view ? 'active' : ''),
+          ) +
+          '<div class="label">语音房间 <span class="end">' +
+          g.rooms.length +
+          '</span></div>' +
+          rooms() +
+          btn(icon('Plus') + '开语音房', 'createRoom()', 'wide muted') +
+          '</div>' +
+          sessions() +
+          '<div class="row mine">' +
+          face(8, true) +
+          '<div class="grow cut"><b>清泉</b><small>' +
+          (connected ? '在线' : '消息已断开') +
+          '</small></div>' +
+          (voice
+            ? ib(muted ? 'MicOff' : 'Mic', muted ? '开麦' : '静音', 'mic()') +
+              ib(deaf ? 'VolumeX' : 'Headphones', deaf ? '恢复收听' : '关闭耳机', 'ears()')
+            : ib('Bell' + (g.quiet ? 'Off' : ''), g.quiet ? '恢复提醒' : '仅提醒我被提及的消息', 'quiet()')) +
+          ib('SlidersHorizontal', '个人偏好', 'prefs(1)') +
+          '</div></aside>' +
+          '<main><header>' +
+          ib('Menu', '小队菜单', "panel('left')", 'miniLeft') +
+          icon(view ? 'Gamepad2' : 'MessagesSquare') +
+          '<span class="cut">' +
+          (view ? '组队招募' : '开黑大厅') +
+          '</span><span class="divider hideSmall"></span><small class="green hideSmall">● ' +
+          g.online +
+          ' 人在线</small><span class="grow"></span>' +
+          btn(icon('FlaskConical') + '体验场景', 'lab()', 'muted hideSmall') +
+          ib('Users', '查看好友', "panel('right')", 'miniRight') +
+          '</header>' +
+          mobileState() +
+          (!connected
+            ? btn(icon('WifiOff') + '消息已断开 · 保留草稿，点击重试', 'restore()', 'pin danger')
+            : g.notice && !view
+              ? btn(
+                  icon('Megaphone') + '<span class="cut">' + esc(g.notice) + '</span>' + icon('ChevronRight'),
+                  'notice()',
+                  'pin',
+                )
+              : '') +
+          '<div class="scroll" id="feed">' +
+          content() +
+          '</div><footer class="composer">' +
+          btn(icon('Gamepad2') + '发起开黑', 'launch()', 'strong', '发起开黑') +
+          (view
+            ? btn('返回大厅', 'changeView()', 'end')
+            : '<input id="line" class="grow" aria-label="大厅消息" placeholder="发消息到开黑大厅…" maxlength="300">' +
+              ib('Send', '发送消息', 'send()', 'primary')) +
+          '</footer></main>' +
+          '<section id="right"><header><div class="tabs">' +
+          btn('好友', 'pick(0)') +
+          btn('小队成员', 'pick(1)') +
+          '</div>' +
+          ib('X', '收起好友', 'closePanels()', 'miniRight') +
+          '</header><div class="row tools">' +
+          icon('Search') +
+          '<input id="search" aria-label="搜索好友或成员" oninput="renderPeople()"></div><div id="list" class="scroll"></div>' +
+          btn(icon('FlaskConical') + '原型演示 · 数据仅本次有效', 'lab()', 'sample') +
+          '</section>'
+        if ($('line')) {
+          $('line').value = g.draft
+          $('line').oninput = (e) => (g.draft = e.target.value)
+          $('line').onkeydown = (e) => {
+            if (!e.isComposing && e.key === 'Enter') send()
+          }
+        }
+        $('feed').scrollTop = bottom ? $('feed').scrollHeight : g.offset
+        $('feed').onscroll = (e) => (g.offset = e.target.scrollTop)
+        document.querySelector('nav .squad-icon.selected')?.scrollIntoView({ block: 'nearest' })
+        if (peer !== null) drawDM()
+        pick(tab)
+      }
+      function ok() {
+        if (connected) return true
+        modal(
+          '暂时无法同步',
+          '<p>当前通话和游戏保持不变。聊天草稿已保留，恢复后请重新操作。</p>',
+          '恢复消息连接',
+          restore,
+        )
+        return false
+      }
+      function restore() {
+        connected = true
+        trace('消息恢复')
+        draw()
+        notify('消息已恢复，没有自动发送草稿')
+      }
+      function post(text, id) {
+        current().posts.push({ time: new Date().toTimeString().slice(0, 5), text, id })
+        view = 0
+        draw(true)
+      }
+      function send() {
+        const s = current().draft.trim()
+        if (!s || !ok()) return
+        current().draft = ''
+        post(s)
+      }
+      function quiet() {
+        current().quiet = !current().quiet
+        draw()
+        notify(current().quiet ? '本队仅提醒提及和邀请' : '已恢复本队消息提醒')
+      }
+      function notice() {
+        modal('小队公告', '<p>' + esc(current().notice) + '</p>')
+      }
+
+      function leaveVoice() {
+        holding = false
+        if (!voice) return
+        let g = groups[voice.id],
+          r = voice.room
+        if (!r.members.length && !r.permanent) {
+          g.rooms = g.rooms.filter((v) => v !== r)
+          invites.forEach((i) => {
+            if (i.room === r) i.room = null
+          })
+        }
+        voice = null
+        muted = true
+        deaf = false
+      }
+      function listen(id, r) {
+        if (voice?.room === r) return
+        leaveVoice()
+        voice = { id, room: r }
+        trace('加入语音')
+        muted = true
+        deaf = false
+        if (sound && !document.hidden) previewSound()
+      }
+      function hang() {
+        leaveVoice()
+        draw()
+        notify(game ? '语音已挂断，游戏联机继续' : '已挂断语音')
+      }
+      let holding = false
+      function talkLabel() {
+        if (deaf) return '耳机已关闭'
+        if (muted) return '仅收听'
+        if (!soundPrefs.gain) return '输入音量为零'
+        if (!soundPrefs.ptt) return '麦克风已开'
+        return holding ? '正在发言（模拟）' : '按住 ' + soundPrefs.hotkey + ' 发言'
+      }
+      function holdTalk(value) {
+        if (value === holding) return
+        holding = value
+        const status = document.querySelector('button[onclick="roomInfo()"] b')
+        if (status) status.textContent = talkLabel()
+      }
+      function talkKey() {
+        const key = soundPrefs.hotkey
+        return (
+          { 空格: 'Space', '左 Shift': 'ShiftLeft', '左 Ctrl': 'ControlLeft' }[key] ||
+          (key.length === 1 ? 'Key' + key : key)
+        )
+      }
+      document.addEventListener('keydown', (e) => {
+        if (
+          !soundPrefs.ptt ||
+          !voice ||
+          muted ||
+          deaf ||
+          e.repeat ||
+          e.isComposing ||
+          e.code !== talkKey() ||
+          $('popup').open ||
+          e.target.closest('textarea,input,select,[contenteditable]')
+        )
+          return
+        if (e.code === 'Space' && e.target.closest('button')) return
+        if ((e.ctrlKey && e.code !== 'ControlLeft') || e.altKey || e.metaKey) return
+        holdTalk(true)
+      })
+      document.addEventListener('keyup', (e) => {
+        if (e.code === talkKey()) holdTalk(false)
+      })
+      window.addEventListener('blur', () => holdTalk(false))
+      function mic() {
+        holdTalk(false)
+        if (muted && micDenied) {
+          modal(
+            '麦克风未获授权',
+            '<p>仍然可以听队友说话。允许麦克风后，再手动开麦。</p>',
+            '模拟允许麦克风',
+            () => {
+              micDenied = false
+              notify('已允许，点麦克风开麦')
+            },
+          )
+          return
+        }
+        muted = !muted
+        if (!muted) deaf = false
+        draw()
+        notify(muted ? '麦克风已关' : '模拟开麦 · 未使用真实设备')
+      }
+      function ears() {
+        holdTalk(false)
+        deaf = !deaf
+        if (deaf) muted = true
+        draw()
+        notify(deaf ? '已关闭耳机和麦克风' : '已恢复收听，麦克风仍关闭')
+      }
+      const volumes = new Map()
+      function roomInfo() {
+        const r = voice.room
+        modal(
+          r.name,
+          '<p>' +
+            esc(groups[voice.id].name) +
+            ' · ' +
+            talkLabel() +
+            '</p>' +
+            (r.members.length
+              ? '<small>调整队友音量 · 仅影响自己（模拟）</small>' +
+                r.members
+                  .map((j) => {
+                    const volume = volumes.get(j) ?? 100
+                    return (
+                      '<label>' +
+                      users[j] +
+                      ' <output>' +
+                      volume +
+                      '%</output><input type="range" min="0" max="150" value="' +
+                      volume +
+                      '" oninput="this.previousElementSibling.value=this.value+\'%\';volumes.set(' +
+                      j +
+                      ',this.valueAsNumber)"></label>'
+                    )
+                  })
+                  .join('')
+              : '<p>只有你在房间里，其他小队成员可从语音列表加入。</p>') +
+            btn('返回这个小队', 'dismiss();switchTeam(voice.id)', 'wide strong') +
+            btn(icon('PhoneOff') + '挂断语音', 'dismiss();hang()', 'wide danger'),
+        )
+      }
+      function voiceWarning() {
+        return voice
+          ? '<p>将离开「' +
+              esc(voice.room.name) +
+              '」。' +
+              (voice.room.members.length ? '' : '你是最后一人，临时房会关闭。') +
+              '</p>'
+          : ''
+      }
+      function createRoom() {
+        if (!ok()) return
+        modal(
+          '开语音房',
+          field('房间名', 'name', '清泉的房间') +
+            menu('人数上限', 'limit', [6, 4, 8, 2]) +
+            '<p>小队成员可加入。最后一人离开后自动关闭。进入时麦克风关闭，游戏不受影响。</p>' +
+            voiceWarning(),
+          '创建并收听',
+          (d) => {
+            const r = { name: d.name.trim(), members: [], limit: +d.limit }
+            current().rooms.push(r)
+            listen(team, r)
+            draw()
+            notify('已进入语音房 · 麦克风关闭')
+          },
+        )
+      }
+      function enter(j) {
+        const r = current().rooms[j]
+        if (voice?.room === r) return roomInfo()
+        if (!ok()) return
+        if (r.members.length >= r.limit) return modal('语音房已满', '<p>可以另开房间，或稍后再试。</p>')
+        modal(
+          r.name,
+          '<p>' +
+            r.members.map((i) => users[i]).join('、') +
+            ' 正在通话。先收听，稍后可自行开麦。</p>' +
+            voiceWarning() +
+            '<p>游戏联机保持不变。</p>',
+          voice ? '切换并收听' : '加入收听',
+          () => {
+            listen(team, r)
+            draw()
+            notify('已加入语音 · 麦克风关闭')
+          },
+        )
+      }
+      function releaseGame() {
+        if (!game) return
+        if (game.owner) game.state = 'closed'
+        game.players = game.players.filter((i) => i !== 8)
+        game = null
+      }
+      function gameWarning() {
+        return game
+          ? '<p class="danger">将退出「' +
+              esc(game.name) +
+              '」。' +
+              (game.owner ? '你发起的招募也会结束。' : '') +
+              '</p>'
+          : ''
+      }
+      const trust = '<p>联机会让同局玩家访问电脑上允许联网的服务。只和信任的人一起玩。</p>'
+      function attempt(mode) {
+        simulate = mode
+        const target = game === invites[0] ? 1 : 0
+        join(target)
+      }
+      function join(k) {
+        const p = invites[k],
+          failure = simulate
+        simulate = ''
+        if (game === p) return guide()
+        if (!ok()) return
+        if (active(p) !== '加入游戏') {
+          const stale = p.state !== 'open'
+          modal(
+            stale ? '邀请已结束' : '这局人满了',
+            '<p>' +
+              (stale ? '请好友重新邀请，或看看其他招募。' : '可以看看其他招募，或问问好友下一局是否有空。') +
+              '当前通话和游戏都没变。</p>',
+            '看看招募',
+            () => {
+              peer = null
+              team = p.team
+              view = 1
+              draw()
+            },
+          )
+          return
+        }
+        const canVoice = p.room && voice?.room !== p.room && p.room.members.length < p.room.limit
+        modal(
+          '加入游戏',
+          (failure ? '<p class="danger">模拟确认后' + failure + '，请观察原有通话和游戏。</p>' : '') +
+            '<div class="box"><b>' +
+            esc(p.name) +
+            '</b><p>' +
+            esc(p.game) +
+            ' · ' +
+            users[p.players[0]] +
+            ' 邀请 · ' +
+            p.players.length +
+            '/' +
+            p.limit +
+            ' 人</p></div>' +
+            gameWarning() +
+            trust +
+            (canVoice ? tick('同时加入「' + esc(p.room.name) + '」收听', 'talk') : '') +
+            (voice
+              ? '<p>' +
+                (canVoice ? '勾选后会离开当前语音房。默认' : '') +
+                '保留「' +
+                esc(voice.room.name) +
+                '」通话。</p>'
+              : '<p>不会自动开麦。</p>'),
+          '确认加入',
+          (d) => {
+            if (failure) {
+              const reasons = {
+                最后一席被抢走: '最后一个位置刚被占用，等有空位再试。',
+                权限变更: '加入许可已撤销，可以联系发起人重新邀请。',
+                联机准备失败: '未能与新队友建立连接，可以稍后重试。',
+              }
+              modal(
+                failure,
+                '<p>' + reasons[failure] + '</p><p>原有通话和游戏保持不变。</p>',
+                '知道了',
+                () => {},
+              )
+              return
+            }
+            if (active(p) !== '加入游戏') return join(k)
+            releaseGame()
+            game = p
+            trace('加入游戏')
+            p.players.push(8)
+            if (d.talk && p.room) listen(p.team, p.room)
+            draw()
+            guide()
+          },
+        )
+      }
+      function guide() {
+        if (!game) return
+        modal(
+          '联机已就绪',
+          '<div class="box"><b>' +
+            esc(game.game) +
+            '</b><p>' +
+            esc(game.name) +
+            '</p>' +
+            faces(game.players) +
+            '</div><p>' +
+            (game.game.includes('魔兽')
+              ? '打开相同版本的游戏，选择「局域网」，等待开局者创建地图，再选中房间加入。'
+              : '打开游戏，确认版本一致，再按开局者提供的方式进房。') +
+            '</p><p>演示到此为止，没有启动游戏或连接其他电脑。</p>' +
+            btn('找不到房间', 'helpGame()', 'strong') +
+            btn(game.owner ? '结束招募和联机' : '退出联机', 'endGame()', 'danger end'),
+        )
+      }
+      function helpGame() {
+        modal(
+          '找不到房间',
+          '<p>先确认开局者已创建游戏，双方游戏版本和地图一致。仍看不到时，可以重新准备联机，语音保持不变。</p>',
+          '模拟重试',
+          guide,
+        )
+      }
+      function endGame() {
+        modal(
+          game.owner ? '结束招募和联机？' : '退出游戏联机？',
+          '<p>' +
+            (game.owner ? '将关闭这条邀请并结束本次组队联机。' : '你会离开这一局。') +
+            '语音和小队成员身份保留。</p>',
+          '确认退出',
+          () => {
+            releaseGame()
+            draw()
+            notify('已退出联机')
+          },
+        )
+      }
+      function launch() {
+        if (!ok()) return
+        modal(
+          '发起开黑',
+          menu('游戏', 'game', ['魔兽争霸 3', '我的世界', '泰拉瑞亚', '其他游戏']) +
+            field('招募标题', 'name', '休闲局，欢迎新手') +
+            menu('人数上限（含自己）', 'limit', [4, 2, 6, 8]) +
+            tick('同时开临时语音房，默认不开麦', 'talk') +
+            '<p>邀请会发布到「' +
+            esc(current().name) +
+            '」大厅。' +
+            (voice ? '勾选语音会离开当前通话。' : '') +
+            '</p>' +
+            trust +
+            gameWarning(),
+          '发布并准备联机',
+          (d) => {
+            releaseGame()
+            let room = null
+            if (d.talk) {
+              room = { name: d.name.trim(), limit: +d.limit, members: [] }
+              current().rooms.push(room)
+              listen(team, room)
+            }
+            game = {
+              team,
+              name: d.name.trim(),
+              game: d.game,
+              players: [8],
+              limit: +d.limit,
+              room,
+              state: 'open',
+              owner: true,
+            }
+            invites.push(game)
+            post('我发起了一局，来一起玩吗？', invites.length - 1)
+            notify('招募已发布 · 联机就绪')
+          },
+        )
+      }
+      function firstTime() {
+        fresh = true
+        $('app').inert = true
+        $('app').style.visibility = 'hidden'
+        $('popup').onclose = () => {
+          if (!$('popup').open) {
+            fresh = false
+            $('app').inert = false
+            $('app').style.visibility = ''
+            $('popup').onclose = null
+          }
+        }
+
+        modal(
+          '欢迎来到织界',
+          '<p>和谁一起玩？邀请流程会模拟验证邮箱，创建流程默认已登录。</p>' +
+            btn(icon('Mail') + '接受朋友的邀请', 'incoming()', 'wide strong') +
+            btn(icon('Plus') + '创建第一个小队', 'newTeam()', 'wide') +
+            '<p>加入后先看聊天，想说话时再进语音房。</p>',
+        )
+      }
+      function addTeam() {
+        modal(
+          '创建或加入小队',
+          '<p>和常玩的朋友有个固定集合的地方。</p>' +
+            btn(icon('Plus') + '创建小队', 'newTeam()', 'wide strong') +
+            btn(icon('Mail') + '查看示例邀请', 'incoming()', 'wide'),
+        )
+      }
+      function finishIntro() {
+        if (!fresh) return
+        fresh = false
+        peer = null
+        chats.clear()
+        recent.length = 0
+        friends.clear()
+        pending.clear()
+        leaveVoice()
+        releaseGame()
+        groups.forEach((g) => (g.hidden = true))
+        $('app').inert = false
+        $('app').style.visibility = ''
+      }
+      function newTeam() {
+        const b = badgeFor(groups.length)
+        modal('创建小队', field('小队名称', 'name', '清泉的小队', 16) + picker(), '创建', (d) => {
+          if (!ok()) return
+          finishIntro()
+          groups.push({ ...squad(d.name.trim()), owner: true, badge: b })
+          switchTeam(groups.length - 1)
+        })
+        initPicker(b)
+      }
+      function incoming(stale = false) {
+        if (stale)
+          return modal(
+            '邀请已过期',
+            '<p>旧邀请无法使用，你当前的小队和通话都没变。请联系邀请人获取新邀请。</p>',
+            '查看新邀请示例',
+            () => incoming(),
+          )
+        modal(
+          '桃子邀请你加入',
+          '<div class="box"><b>周末探险队</b><p>6 位成员 · 邀请制</p></div><p>先验证邮箱，再由你确认加入。演示不需要输入真实邮箱或验证码。</p>',
+          '模拟邮箱验证',
+          () =>
+            modal(
+              '邮箱已验证',
+              '<p>确认加入「周末探险队」？将打开文字大厅，不自动加入语音或游戏。</p>',
+              '确认入队',
+              () => {
+                if (!ok()) return
+                finishIntro()
+                let n = groups.findIndex((g) => g.incoming)
+                if (n < 0) {
+                  const g = squad('周末探险队', [2, 4, 5, 6, 7, 1], [], 4)
+                  g.incoming = true
+                  groups.push(g)
+                  n = groups.length - 1
+                }
+                groups[n].hidden = false
+                switchTeam(n)
+                notify('已进入文字大厅')
+              },
+            ),
+        )
+      }
+      function invite() {
+        if (!ok()) return
+        const a = [...friends].filter((j) => !current().members.includes(j))
+        modal(
+          '邀请好友',
+          '<p>邀请加入「' +
+            esc(current().name) +
+            '」。好友接受后才成为成员。</p>' +
+            (a.length
+              ? a.map((j) => memberRow(j, '好友', '邀请', 'sendInvite(' + j + ')')).join('')
+              : '<p>暂无可邀请的好友。</p>') +
+            btn(icon('Link') + '生成示例邀请', 'sampleLink()', 'wide strong'),
+        )
+      }
+      function sampleLink() {
+        modal(
+          '小队邀请',
+          '<div class="box">仅用于演示 · 24 小时后失效</div><p>加入小队需邮箱验证。示例邀请不包含可使用的链接。</p>',
+          '撤销示例邀请',
+          () => notify('示例邀请已撤销'),
+        )
+      }
+      const friends = new Set([3, 0, 5, 1, 2, 7]),
+        pending = new Set()
+      function addFriend(i) {
+        pending.add(i)
+        dismiss()
+        notify('好友申请已模拟发送，等待同意')
+      }
+      function sendInvite(j) {
+        dismiss()
+        notify('已模拟邀请' + users[j] + '，等待接受')
+      }
+      function profile(i) {
+        if (!friends.has(i))
+          return modal(
+            users[i],
+            '<div class="box row">' +
+              face(i) +
+              '<b>' +
+              users[i] +
+              '</b></div><p>不是好友。对方接受申请后才能私信或查看好友动态。</p>' +
+              (pending.has(i)
+                ? '<p>申请已发送</p>'
+                : btn(icon('UserPlus') + '添加好友', 'addFriend(' + i + ')', 'strong')),
+          )
+
+        openDM(i)
+      }
+      function manage() {
+        const g = current(),
+          b = { ...(g.badge || badgeFor(team)) }
+        modal(
+          g.name,
+          '<p>本队通知与管理</p>' +
+            tick('只提醒提及和邀请', 'quiet', g.quiet) +
+            (g.owner
+              ? picker() +
+                '<label>小队公告<input name="notice" value="' +
+                esc(g.notice) +
+                '" maxlength="100"></label>'
+              : '<p>当前为普通成员。公告与频道管理由队主或管理员负责。</p>'),
+          '保存',
+          (d) => {
+            if (g.owner) g.badge = b
+            g.quiet = !!d.quiet
+            if (d.notice != null) g.notice = d.notice.trim()
+            draw()
+            notify('小队设置已更新')
+          },
+        )
+        if (g.owner) initPicker(b)
+      }
+      function privacyPreview() {
+        const text = share && game ? '清泉 · ' + game.game : '清泉 · 在线'
+        modal(
+          '好友看到的我',
+          '<div class="box row">' +
+            face(8, true) +
+            '<div><b>' +
+            esc(text) +
+            '</b><small>' +
+            (requests ? '可向我发送游戏邀请' : '不接收游戏邀请') +
+            '</small></div></div><p>游戏动态仅在你选择分享且有活动时显示，不公开私人小队和语音房。</p>' +
+            btn('调整个人偏好', 'prefs()', 'strong'),
+        )
+      }
+      const voiceDefaults = {
+        input: '',
+        output: '',
+        gain: 100,
+        volume: 80,
+        rawVoice: false,
+        noiseMode: '均衡 · 减弱键鼠声',
+        echo: true,
+        agc: true,
+        quality: '极致',
+        ptt: false,
+        hotkey: 'V',
+        fx: 35,
+      }
+      const soundPrefs = { ...voiceDefaults }
+      let tester = null,
+        meterId = 0,
+        stopAfter = 0,
+        warning = '',
+        listRevision = 0
+      function audioUI(sw) {
+        const range = (label, key) =>
+          '<label class="slider">' +
+          label +
+          '<output id="' +
+          key +
+          'Val">' +
+          draftPrefs[key] +
+          '%</output><input aria-label="' +
+          label +
+          '" name="' +
+          key +
+          '" type="range" min="0" max="100" value="' +
+          draftPrefs[key] +
+          '"></label>'
+        return (
+          '<div id="soundPanel"><div class="audioGrid">' +
+          menu('麦克风 · 输入', 'input', ['系统默认设备']) +
+          menu('耳机或扬声器 · 输出', 'output', ['系统默认设备']) +
+          range('麦克风音量', 'gain') +
+          range('扬声器音量', 'volume') +
+          '</div><div class="box"><div class="row btns">' +
+          btn(icon('Mic') + '麦克风测试', 'toggleTest()', 'primary small', '麦克风测试') +
+          btn('测试扬声器', 'previewSound(true)', 'strong small') +
+          btn('刷新设备', 'devices()', 'small') +
+          '</div><meter min="0" max="1" value="0" id="peak" aria-label="处理后的音量"></meter><small id="testInfo" role="status">点击测试才申请麦克风权限。仅在本机处理，60 秒后自动停止。</small><small id="audioWarning" role="alert" class="danger"></small>' +
+          '<label><input id="monitorVoice" type="checkbox">回听自己的声音 · 请先戴耳机</label></div><small id="deviceHint"></small>' +
+          '<div class="audioGrid">' +
+          menu('麦克风降噪', 'noiseMode', ['均衡 · 减弱键鼠声', '强力 · 适合嘈杂环境', '关闭降噪']) +
+          menu('通话音质', 'quality', ['自动', '流畅', '高清', '超清', '极致']) +
+          '</div>' +
+          '<small id="filterHint"></small>' +
+          sw('回声消除', 'echo') +
+          sw('自动调节麦克风音量', 'agc') +
+          sw('原声模式', 'rawVoice') +
+          sw('按键说话', 'ptt') +
+          '<div id="keySetting">' +
+          menu('按住发言的按键', 'hotkey', [
+            '空格',
+            '左 Shift',
+            '左 Ctrl',
+            ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+            ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
+          ]) +
+          '</div><small>通话音质和按键说话用于模拟房间，试麦不受发言键限制。</small>' +
+          '<h4>声音提示</h4>' +
+          sw('进入语音房时播放提示音', 'sound') +
+          range('提示音音量', 'fx') +
+          '<div class="row">' +
+          btn(icon('Volume2') + '试听 · 仅自己可听', 'previewSound()', 'small strong') +
+          btn('恢复语音默认值', 'resetAudio()', 'small end') +
+          '</div></div>'
+        )
+      }
+      function audioNotice(text) {
+        if ($('audioWarning')) $('audioWarning').textContent = text
+      }
+      function audioConfig() {
+        const p = draftPrefs
+        return {
+          input: p.input,
+          output: p.output,
+          gain: p.gain,
+          volume: p.volume,
+          noise: !p.rawVoice && p.noiseMode !== '关闭降噪',
+          strongNoise: p.noiseMode.startsWith('强力'),
+          rawVoice: p.rawVoice,
+          agc: !p.rawVoice && p.agc,
+          echo: p.echo,
+          muted: true,
+          deaf: false,
+          ptt: false,
+          monitorEnabled: !!$('monitorVoice')?.checked,
+        }
+      }
+      function syncAudio() {
+        const form = $('soundPanel')
+        if (!form) return
+        const raw = draftPrefs.rawVoice
+        for (const k of ['noiseMode', 'agc']) {
+          const el = form.querySelector('[name=' + k + ']')
+          el.disabled = raw
+          if (k === 'noiseMode') el.value = raw ? '关闭降噪' : draftPrefs[k]
+          else el.checked = !raw && draftPrefs[k]
+        }
+        $('filterHint').textContent = raw
+          ? '原声暂时关闭降噪和自动音量，回声消除仍可单独调整。'
+          : draftPrefs.noiseMode.startsWith('强力')
+            ? '强力降噪可能压低轻声说话，听不清时可切回均衡。'
+            : '音质越高流量越大。网络不稳时建议选择自动。'
+        $('keySetting').hidden = !draftPrefs.ptt
+      }
+      async function devices() {
+        const panel = $('soundPanel'),
+          id = ++listRevision
+        if (!panel) return
+        const all = (await navigator.mediaDevices?.enumerateDevices?.().catch(() => [])) || []
+        if (id !== listRevision || !panel.isConnected) return
+        const hints = []
+        for (const k of ['input', 'output']) {
+          const el = panel.querySelector('[name=' + k + ']')
+          const choices = all.filter((d) => d.kind === 'audio' + k && d.deviceId && d.deviceId !== 'default')
+          el.replaceChildren(new Option('系统默认设备', ''))
+          choices.forEach((d, i) => el.add(new Option(d.label || '设备 ' + (i + 1), d.deviceId)))
+          if (draftPrefs[k] && !choices.some((d) => d.deviceId === draftPrefs[k])) {
+            el.add(new Option('上次选择的设备暂不可用', draftPrefs[k]))
+            hints.push('请重新选择' + (k === 'input' ? '麦克风' : '扬声器') + '。')
+          }
+          el.value = draftPrefs[k]
+          if (k === 'output' && !window.AudioContext?.prototype.setSinkId) {
+            el.disabled = true
+            hints.push('当前浏览器仅支持系统默认输出。')
+          }
+          if (k === 'input' && !choices.length) hints.push('如未显示设备名称，请先试麦授权。')
+        }
+        $('deviceHint').textContent = hints.join(' ')
+      }
+      function resetAudio() {
+        Object.assign(draftPrefs, voiceDefaults, { sound: false })
+        showSetting(1)
+      }
+      function initAudio() {
+        const panel = $('soundPanel')
+        panel.querySelectorAll('input,select').forEach((el) => {
+          const k = el.name
+          if (el.tagName === 'SELECT' && !['input', 'output'].includes(k)) el.value = draftPrefs[k]
+          el.onchange = null
+          el.oninput = async () => {
+            if (k)
+              draftPrefs[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value
+            if (el.type === 'range') $(k + 'Val').textContent = el.value + '%'
+            syncAudio()
+            const a = tester
+            if (!a || ['sound', 'quality', 'ptt', 'hotkey', 'fx'].includes(k)) return
+            try {
+              await a.configure(audioConfig())
+            } catch {
+              if (a === tester) audioNotice('音频设置未应用，请重新试麦。')
+            }
+          }
+        })
+        syncAudio()
+        devices()
+      }
+      function stopTest(label = '已停止测试，麦克风已释放。') {
+        const a = tester
+        tester = null
+        clearTimeout(stopAfter)
+        cancelAnimationFrame(meterId)
+        if (a) a.close()
+        if (!$('soundPanel')) return
+        const b = $('soundPanel').querySelector('.primary')
+        b.innerHTML = icon('Mic') + '麦克风测试'
+        b.setAttribute('aria-label', '麦克风测试')
+        $('peak').value = 0
+        $('testInfo').textContent = label
+        $('monitorVoice').checked = false
+      }
+      async function toggleTest() {
+        if (tester) return stopTest()
+        audioNotice('')
+        if (!navigator.mediaDevices?.getUserMedia || !window.LocalVoice)
+          return audioNotice('当前窗口不支持本机试麦，请用 Edge 打开完整离线版。')
+        let a
+        try {
+          a = new window.LocalVoice(audioConfig(), (msg) => {
+            if (a === tester) audioNotice(msg)
+          })
+          tester = a
+          const b = $('soundPanel').querySelector('.primary')
+          b.innerHTML = icon('MicOff') + '停止测试'
+          b.setAttribute('aria-label', '停止测试')
+          $('testInfo').textContent = '正在等待麦克风授权…'
+          stopAfter = setTimeout(() => stopTest('测试时间已到，已停止。'), 60000)
+          const success = await a.test(true)
+          if (tester !== a) return
+          if (!success) return stopTest('未开始测试，可调整权限或设备后重试。')
+          devices()
+          const measure = () => {
+            if (a !== tester) return
+            const value = a.level()
+            $('peak').value = value
+            $('testInfo').textContent = !a.available
+              ? '输入设备不可用，请检查连接。'
+              : a.overloaded
+                ? '输入过响，请调低麦克风音量。'
+                : draftPrefs.gain === 0
+                  ? '输入音量为零。'
+                  : '本地试麦中 · ' +
+                    Math.round(value * 100) +
+                    '%' +
+                    ($('monitorVoice').checked ? ' · 已开启回听' : ' · 未回听')
+            meterId = requestAnimationFrame(measure)
+          }
+          measure()
+        } catch {
+          if (tester === a || !a) {
+            stopTest()
+            audioNotice('无法启动试麦，请检查设备权限并用 Edge 重试。')
+          }
+        }
+      }
+      navigator.mediaDevices?.addEventListener('devicechange', () => {
+        if ($('soundPanel')) devices()
+      })
+      $('popup').addEventListener('close', () => {
+        if (!$('popup').open) stopTest()
+      })
+      window.addEventListener('pagehide', () => stopTest())
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && tester) stopTest('页面已隐藏，已停止试麦。')
+      })
+      async function previewSound(speaker = false) {
+        const settings = $('soundPanel') ? draftPrefs : soundPrefs
+
+        const a = new AudioContext(),
+          gain = a.createGain()
+        gain.connect(a.destination)
+        try {
+          if (settings.output) await a.setSinkId(settings.output)
+          await a.resume()
+        } catch {
+          a.close()
+          audioNotice('无法播放，请选择系统默认设备或检查权限。')
+          return
+        }
+        gain.gain.value = ((0.1 * settings.volume) / 100) * (speaker ? 1 : settings.fx / 100)
+        if (!gain.gain.value) audioNotice('当前音量为零，请调高后再试听。')
+
+        ;[523, 784, 988].forEach((note, i) => {
+          const o = a.createOscillator(),
+            vol = a.createGain(),
+            t = a.currentTime + i * 0.095
+          o.frequency.value = note
+          o.connect(vol)
+          vol.connect(gain)
+          vol.gain.setValueAtTime(0, t)
+          vol.gain.linearRampToValueAtTime(1, t + 0.012)
+          vol.gain.exponentialRampToValueAtTime(0.001, t + 0.33)
+          o.start(t)
+          o.stop(t + 0.35)
+        })
+        setTimeout(() => a.close(), 900)
+      }
+      const options = { alerts: true, preview: true, large: false, compact: false, sendEnter: true }
+      let dev = false,
+        presses = 0,
+        lastPress = 0,
+        env = '日常环境',
+        collecting = false,
+        events = [],
+        draftPrefs = {},
+        trial = false
+      const pages = ['外观与显示', '语音与音效', '消息与通知', '账号与隐私', '关于织界', '开发模式']
+      function prefs(page = 0) {
+        holdTalk(false)
+        presses = 0
+        draftPrefs = {
+          ...options,
+          ...soundPrefs,
+          share,
+          requests,
+          sound,
+          dark: document.body.classList.contains('dark'),
+        }
+        showSetting(page)
+      }
+      function showSetting(n) {
+        stopTest()
+        if (n === 5 && !dev) return
+        closePanels()
+        closeActions()
+        const p = $('popup')
+        const box = (text) => '<div class="box">' + text + '</div>'
+        const sw = (label, key) => tick(label, key, draftPrefs[key])
+        let html = ''
+        if (n === 0)
+          html =
+            box(
+              '<div class="row">' +
+                face(8) +
+                '<div class="grow"><b>清泉</b><small>今晚一起玩吗？</small></div><span class="badge">消息预览</span></div>',
+            ) +
+            sw('深色外观', 'dark') +
+            sw('放大聊天文字', 'large') +
+            sw('紧凑消息间距', 'compact') +
+            '<p>保存后应用到大厅和私信。演示偏好刷新后重置。</p>'
+        if (n === 1) html = audioUI(sw)
+        if (n === 2)
+          html =
+            sw('新私信弹出提醒', 'alerts') +
+            sw('最近聊天显示消息预览', 'preview') +
+            sw('按 Enter 发送私信', 'sendEnter') +
+            '<p>开启后按 Shift + Enter 换行。关闭后点击发送按钮。</p>' +
+            box('单个好友可右键设置免打扰，未读数字仍保留。')
+        if (n === 3)
+          html =
+            box(
+              '<div class="row">' +
+                face(8) +
+                '<div><b>清泉</b><small>邮箱已验证 · 模拟账号</small></div></div>',
+            ) +
+            sw('向好友显示我正在玩的游戏', 'share') +
+            sw('接受好友的游戏邀请', 'requests') +
+            '<p>不分享私人房间、队友名单或邀请信息。消息预览可在「消息与通知」关闭。</p>' +
+            btn('预览好友看到的我', 'previewPrivacy()', 'wide strong') +
+            '<p id="myStatus"></p>'
+        if (n === 4)
+          html =
+            '<div class="dm-banner"><img width="60" alt="织界" src="../../public/mark.svg"><h2>织界 Lite</h2>' +
+            btn('版本 1.3.0 Alpha', 'unlock()', 'small', '版本 1.3.0 Alpha') +
+            '<p id="unlockNote" role="status">交互设计 05 · 离线演示</p></div>' +
+            box('仅手动试麦会请求麦克风权限。音频留在本机，不发信或连接服务器。刷新会清空聊天和设置。')
+        if (n === 5)
+          html =
+            '<small>仅模拟 · 此页操作即时生效，不上传数据</small>' +
+            box(
+              '<div class="row"><div class="grow"><b>' +
+                env +
+                '</b><small>切换需清空会话并重新验证邮箱</small></div>' +
+                btn('切换环境', 'environment()', 'strong small') +
+                '</div>',
+            ) +
+            '<div class="row">' +
+            btn('连接详情', 'routes()', 'strong small') +
+            btn('新功能测试', 'experiments()', 'strong small') +
+            '</div>' +
+            '<div class="label">问题排查 · 仅记录演示事件，最多 50 条</div>' +
+            '<div class="row">' +
+            btn(collecting ? '停止记录' : '开始记录', 'recordToggle()', 'strong small') +
+            btn('查看日志', 'logView()', 'small') +
+            btn('清空', 'events=[];showSetting(5)', 'small') +
+            '</div>' +
+            '<p>不记录聊天正文、邮箱、地址、验证码、令牌或邀请。导出前可预览。</p>' +
+            btn('关闭开发模式', 'disableDev()', 'danger small')
+        const list = pages
+          .slice(0, dev ? 6 : 5)
+          .map((v, i) => btn(v, 'showSetting(' + i + ')', 'wide ' + (i === n ? 'active' : '')))
+          .join('')
+        p.innerHTML =
+          '<div class="row optsTitle"><h2 id="heading" class="grow">设置</h2>' +
+          ib('X', '关闭', 'dismiss()') +
+          '</div><div class="settings"><div class="options">' +
+          list +
+          '</div><div class="pane"><h3>' +
+          pages[n] +
+          '</h3>' +
+          html +
+          '</div></div><footer class="optsFoot"><small class="grow">' +
+          (dev ? '开发模式 · ' + env : '仅本次演示有效') +
+          '</small>' +
+          btn('取消', 'dismiss()') +
+          btn('保存', 'savePrefs()', 'primary') +
+          '</footer>'
+        p.querySelectorAll('input[type=checkbox]').forEach(
+          (el) => (el.onchange = () => (draftPrefs[el.name] = el.checked)),
+        )
+        if (!p.open) p.showModal()
+        if (n === 1) initAudio()
+        p.querySelector('.options .active').scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+      function savePrefs() {
+        for (const k in soundPrefs) soundPrefs[k] = draftPrefs[k]
+        for (const k in options) options[k] = draftPrefs[k]
+        share = draftPrefs.share
+        requests = draftPrefs.requests
+        sound = draftPrefs.sound
+        for (const k of ['dark', 'large', 'compact']) document.body.classList.toggle(k, draftPrefs[k])
+        dismiss()
+        draw()
+        notify('已保存本次偏好')
+      }
+      function previewPrivacy() {
+        $('myStatus').textContent =
+          '清泉 · ' +
+          (draftPrefs.share && game ? game.game : '在线') +
+          (draftPrefs.requests ? ' · 可邀请' : ' · 不接收邀请')
+      }
+      function unlock() {
+        if (dev) return showSetting(5)
+        if (Date.now() - lastPress > 2500) presses = 0
+        lastPress = Date.now()
+        presses++
+        if (presses >= 5) {
+          dev = true
+          presses = 0
+          showSetting(5)
+        } else if (presses >= 2) $('unlockNote').textContent = '再点击 ' + (5 - presses) + ' 次进入开发模式'
+      }
+      function disableDev() {
+        if (env !== '日常环境') return environment(true)
+        collecting = false
+        events = []
+        trial = false
+        dev = false
+        draw()
+        showSetting(4)
+      }
+      function environment(exit = false) {
+        const pane = $('popup').querySelector('.pane')
+        pane.innerHTML =
+          '<h3>切换环境</h3><p>选择测试环境后会退出当前账号，结束通话及联机，清空本次私信和日志。不会携带日常账号登录状态。</p>' +
+          (exit
+            ? ''
+            : menu('目标环境', 'target', env === '日常环境' ? ['IP 测试环境', '预发布环境'] : ['日常环境'])) +
+          '<div class="box">IP 测试仅允许测试邮箱验证码。此处只演示环境隔离，不实际访问网络。</div>' +
+          btn('返回', 'showSetting(5)') +
+          btn('确认切换并重新登录', 'changeEnvironment(' + exit + ')', 'primary small')
+      }
+      function changeEnvironment(exit) {
+        const target = exit ? '日常环境' : $('popup').querySelector('select').value
+        const url = new URL(location.href)
+        url.searchParams.set(
+          'demo',
+          target === '日常环境' ? 'daily' : target === 'IP 测试环境' ? 'ip-test' : 'staging',
+        )
+        location.replace(url.href)
+      }
+      function devPage(h, body) {
+        $('popup').querySelector('.pane').innerHTML =
+          '<h3>' + h + '</h3>' + body + btn('返回开发模式', 'showSetting(5)', 'wide strong')
+      }
+      function routes() {
+        devPage(
+          '连接详情 · 模拟快照',
+          '<div class="box">消息服务 · ' +
+            (connected ? '已连接' : '已断开') +
+            '<br>语音 · ' +
+            (voice ? '玩家直连（P2P） · 38 ms' : '未加入') +
+            '<br>游戏 · ' +
+            (game ? '服务器中转（TURN） · 67 ms' : '未联机') +
+            '</div><p>以上为示例值，不代表当前设备的连接质量。正式排查按参与者分别查看直连、队友转发、服务器中转与线路变化。</p>',
+        )
+      }
+      function experiments() {
+        devPage(
+          '新功能测试',
+          env === '日常环境'
+            ? '<p>日常环境只支持排查问题。请先切换测试环境并重新登录。</p>'
+            : tick('试用私信字符计数', 'trial', trial) + '<p>只影响本次测试会话，刷新后自动关闭。</p>',
+        )
+        const check = $('popup').querySelector('[name=trial]')
+        if (check)
+          check.onchange = () => {
+            trial = check.checked
+            draw()
+          }
+      }
+      function trace(kind) {
+        if (!collecting || !dev) return
+        events.push({ time: new Date().toISOString(), kind, voice: !!voice, game: !!game, connected })
+        if (events.length > 50) events.shift()
+      }
+      function recordToggle() {
+        if (collecting) {
+          trace('停止记录')
+          collecting = false
+        } else {
+          collecting = true
+          trace('开始记录')
+        }
+        showSetting(5)
+      }
+      function logView() {
+        devPage(
+          '日志预览',
+          '<pre class="box" id="log">' +
+            esc(
+              events
+                .map(
+                  (e) =>
+                    e.time.slice(11, 19) +
+                    ' UTC · ' +
+                    e.kind +
+                    ' · 语音 ' +
+                    Number(e.voice) +
+                    ' / 游戏 ' +
+                    Number(e.game) +
+                    ' / 消息连接 ' +
+                    Number(e.connected),
+                )
+                .join('\n') || '暂无事件',
+            ) +
+            '</pre>' +
+            btn('导出本地 JSON', 'downloadLog()', 'small'),
+        )
+      }
+      function downloadLog() {
+        const a = document.createElement('a')
+        a.download = 'Weavora-demo-log.json'
+        a.href = URL.createObjectURL(
+          new Blob([JSON.stringify({ demo: true, version: '1.3.0', env, events }, null, 2)], {
+            type: 'application/json',
+          }),
+        )
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+      }
+      function interrupted() {
+        modal(
+          '换局中断演示',
+          '<p>模拟点击确认的瞬间出现变化，原局和通话都应保留。</p>' +
+            ['最后一席被抢走', '权限变更', '联机准备失败']
+              .map((x) => btn(x, "attempt('" + x + "')", 'wide'))
+              .join(''),
+        )
+      }
+      function lab() {
+        const demo = (n, s, cmd) => btn(icon(n) + s, cmd, 'wide')
+        modal(
+          '体验场景',
+          '<p>使用虚构数据。不发信或启动游戏。设置中主动试麦会使用本机设备。</p>' +
+            demo('UserPlus', '首次登录 · 还没有小队', 'firstTime()') +
+            demo('Mail', '首次受邀 · 邮箱验证', 'incoming()') +
+            demo('Clock', '过期的小队邀请', 'incoming(true)') +
+            (groups[0].hidden ? '' : demo('Users', '游戏满员', 'join(2)')) +
+            demo('Ban', '已结束的招募', 'expired()') +
+            (groups[0].hidden ? '' : demo('RotateCcw', '换局中断 · 满员或撤权', 'interrupted()')) +
+            demo('MicOff', '麦克风未授权', 'denyMic()') +
+            demo('WifiOff', connected ? '消息断开 · 保留当前通话' : '恢复消息连接', 'toggleNet()') +
+            demo('Users', '好友看到的我', 'privacyPreview()') +
+            demo('Moon', '切换明暗外观', "document.body.classList.toggle('dark');dismiss()") +
+            demo('RotateCcw', '重置所有演示数据', 'location.reload()'),
+        )
+      }
+      function expired() {
+        invites.push({ state: 'closed', team })
+        join(invites.length - 1)
+      }
+      function denyMic() {
+        dismiss()
+        micDenied = true
+        muted = true
+        if (!voice) {
+          let r = current().rooms[0]
+          if (!r) {
+            r = { name: '试音房', members: [], limit: 4 }
+            current().rooms.push(r)
+          }
+          listen(team, r)
+        }
+        draw()
+        mic()
+      }
+      function toggleNet() {
+        dismiss()
+        if (!connected) return restore()
+        connected = false
+        trace('消息断开')
+        draw()
+        notify('消息暂时断开，通话和联机独立保持')
+      }
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !$('popup').open) closePanels()
+      })
+      window.addEventListener('resize', closePanels)
+      const demoEnv = new URL(location.href).searchParams.get('demo')
+      if (['ip-test', 'staging', 'daily'].includes(demoEnv)) {
+        env = demoEnv === 'daily' ? '日常环境' : demoEnv === 'ip-test' ? 'IP 测试环境' : '预发布环境'
+        dev = demoEnv !== 'daily'
+        document.body.classList.toggle('testing', dev)
+        $('app').inert = true
+        const login = () => {
+          modal(
+            env,
+            '<p>切换环境后需要重新验证邮箱。此处仅作演示，请勿输入真实凭据。</p>' +
+              (dev ? btn('返回日常环境', 'changeEnvironment(true)', 'wide') : '') +
+              btn(dev ? '模拟测试邮箱登录' : '模拟日常邮箱登录', 'testLogin()', 'primary fill'),
+          )
+          $('popup').onclose = () => {
+            if ($('app').inert) login()
+          }
+        }
+        login()
+      } else draw()
+      function testLogin() {
+        $('app').inert = false
+        dismiss()
+        if (!dev) {
+          draw()
+          return
+        }
+        chats.clear()
+        recent.length = 0
+        groups[0].name = '联调测试小队'
+        groups[0].notice = '独立测试环境 · 全部数据为模拟'
+        draw()
+      }
+    </script>
+  </body>
+</html>

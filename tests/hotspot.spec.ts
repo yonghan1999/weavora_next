@@ -244,9 +244,9 @@ for (const homeHosts of [true, false]) {
               await other.clock.fastForward(12_100)
             }
             await expect.poll(() => guest.evaluate((p) => p.room.state.phase)).toBe('closed')
-            expect(await guest.evaluate((p) => p.room.state.issue?.candidates)).toContain('IPv4')
+            expect(await guest.evaluate((p) => p.room.state.issue?.candidates)).toBe('连接没有完成。')
             expect(await guest.evaluate((p) => p.room.state.issue?.advice)).toContain(
-              '这次没有可用的服务器中转',
+              '换个网络再用新邀请重试',
             )
             expect(special!.delivered).toBe(0)
             for (const p of [host, guest]) {
@@ -635,6 +635,7 @@ async function joinByNumber(host: Player, guest: Player, center: string) {
           check = value
         },
         new AbortController().signal,
+        player.ticket,
       )
       return {
         check: () => check,
@@ -728,12 +729,13 @@ for (const scenario of [
     const hostFails = scenario === 'host cannot allocate a relay'
     const relay = supported && !direct
     centerTest.use({ guestTurn: supported })
-    centerTest('anonymous center, ' + scenario, async ({ page, baseURL, launchOptions, club }) => {
+    centerTest('signed-in center, ' + scenario, async ({ page, baseURL, launchOptions, club }) => {
       const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
       centerTest.skip(!port || !process.env.WEAVORA_TEST_TURN_SECRET, 'Run with the isolated coturn fixture')
       centerTest.setTimeout(65000)
       const service = {
         signal: club.signal,
+        ticket: club.ticket,
         publicUrl: empty || scenario === 'untrusted WS invite' ? 'ws://9.9.9.9:18080/ws' : club.center,
         turnUrl: testTurnUrl(port),
       }
@@ -777,7 +779,7 @@ for (const scenario of [
         if (hostFails) {
           // The host rejects the third offer. Its retry can leave an older
           // direct attempt alive briefly. Keep the relay result in diagnostics.
-          expect(await guest.evaluate((p) => p.room.state.issue?.title)).toContain('直连和服务器中转')
+          expect(await guest.evaluate((p) => p.room.state.issue?.title)).toContain('没能和队友连上')
           for (const p of players) {
             await expect.poll(() => p.evaluate((p) => p.openTransports())).toBe(0)
           }
@@ -849,7 +851,7 @@ for (const transport of ['direct', 'TURN']) {
   centerTest.describe(() => {
     centerTest.use({ guestTurn: true })
     centerTest(
-      'anonymous full room, interrupted guest returns over ' + transport,
+      'signed-in full room, interrupted guest returns over ' + transport,
       async ({ page, baseURL, launchOptions, club }) => {
         const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
         centerTest.skip(
@@ -857,7 +859,12 @@ for (const transport of ['direct', 'TURN']) {
           'Run with the isolated coturn fixture',
         )
         centerTest.setTimeout(55000)
-        const service = { signal: club.signal, publicUrl: club.center, turnUrl: testTurnUrl(port) }
+        const service = {
+          signal: club.signal,
+          ticket: club.ticket,
+          publicUrl: club.center,
+          turnUrl: testTurnUrl(port),
+        }
         const second = await chromium.launch(launchOptions)
         const a = await gateway('8.8.8.8', { slots: 12 })
         const b = await gateway('1.1.1.1', { slots: 12 })
@@ -980,11 +987,16 @@ for (const scenario of ['independent TURN then direct', 'direct from the start',
     // Keep TURN available in the helper control so the test detects
     // unnecessary allocations even when a teammate can forward traffic.
     centerTest.use({ guestTurn: true })
-    centerTest('anonymous guest mesh, ' + scenario, async ({ page, baseURL, launchOptions, club }) => {
+    centerTest('signed-in guest mesh, ' + scenario, async ({ page, baseURL, launchOptions, club }) => {
       const port = Number(process.env.WEAVORA_TEST_TURN_PORT)
       centerTest.skip(!port || !process.env.WEAVORA_TEST_TURN_SECRET, 'Run with the isolated coturn fixture')
       centerTest.setTimeout(75000)
-      const service = { signal: club.signal, publicUrl: club.center, turnUrl: testTurnUrl(port) }
+      const service = {
+        signal: club.signal,
+        ticket: club.ticket,
+        publicUrl: club.center,
+        turnUrl: testTurnUrl(port),
+      }
       const browsers = await Promise.all([chromium.launch(launchOptions), chromium.launch(launchOptions)])
       const nets = await Promise.all(
         ['8.8.8.8', '1.1.1.1', '9.9.9.9'].map((ip) => gateway(ip, { slots: 16 })),

@@ -1,3 +1,4 @@
+import { signIntoLobby } from './emailFixture'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
@@ -9,6 +10,7 @@ async function lobby(page: Page, name: string, url = '/') {
     localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
   }, name)
   await page.goto(url)
+  await signIntoLobby(page, name)
 }
 
 async function join(host: Page, guest: Page) {

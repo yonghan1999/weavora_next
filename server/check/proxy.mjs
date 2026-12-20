@@ -1,7 +1,7 @@
 // Linux integration check: Caddy terminates TLS, signald sees each source IP.
 // The temporary CA is trusted only by these test requests.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { listener } from './listener.mjs'
@@ -20,7 +20,16 @@ const probe = createServer().listen(0, loopback)
 await once(probe, 'listening')
 const port = probe.address().port
 await new Promise((done) => probe.close(done))
-const signal = spawn(resolve(binary), ['-listen', loopback + ':0', '-trusted-proxy', loopback])
+const signal = spawn(resolve(binary), [
+  '-listen',
+  loopback + ':0',
+  '-trusted-proxy',
+  loopback,
+  '-registry',
+  join(dir, 'registry'),
+  '-public',
+  'wss://join.weavora.test/ws',
+])
 let caddy
 let ca
 
@@ -72,7 +81,8 @@ try {
       .replace('admin off', 'admin off\n\tskip_install_trust\n\tauto_https disable_redirects')
       .replace('reverse_proxy', 'bind 127.0.0.1\n\treverse_proxy'),
   )
-  caddy = spawn(process.env.CADDY || 'caddy', ['run', '--config', 'Caddyfile'], {
+  const binaryPath = process.env.CADDY || 'caddy'
+  const options = {
     cwd: dir,
     env: {
       ...process.env,
@@ -81,6 +91,14 @@ try {
       XDG_CONFIG_HOME: dir,
       WEAVORA_DOMAIN: 'localhost:' + port,
     },
+  }
+  const adapted = JSON.parse(
+    execFileSync(binaryPath, ['adapt', '--config', 'Caddyfile', '--adapter', 'caddyfile'], options),
+  )
+  adapted.apps.pki = { certificate_authorities: { local: { install_trust: false } } }
+  await writeFile(join(dir, 'proxy.json'), JSON.stringify(adapted))
+  caddy = spawn(binaryPath, ['run', '--config', 'proxy.json'], {
+    ...options,
     stdio: ['ignore', 'ignore', 'inherit'],
   })
   await once(caddy, 'spawn')

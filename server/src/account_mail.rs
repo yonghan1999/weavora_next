@@ -108,7 +108,6 @@ impl Mail {
                 let (what, english) = match purpose.as_str() {
                     "register" => ("注册账号", "create your account"),
                     "reset" => ("设置或重置密码", "reset your password"),
-                    "login" => ("登录或注册", "sign in or register"),
                     "change" => ("更换当前邮箱", "change your email"),
                     "new" => ("绑定新邮箱", "verify your new email"),
                     "delete" => ("永久注销账号", "permanently delete your account"),

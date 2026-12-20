@@ -558,10 +558,6 @@ dialog::backdrop {
 .join-form .invite-origin {
   margin-bottom: 6px;
 }
-.join-source {
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
 .join-form .room-privacy {
   padding-top: 10px;
   margin: 12px 0;
@@ -904,17 +900,6 @@ aside {
   display: block;
   margin-top: 3px;
   font-weight: 400;
-}
-.relay-status {
-  color: var(--tint);
-}
-.relay-status span {
-  display: inline-block;
-  max-width: calc(100% - 5em);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
 }
 .person.speaking .avatar {
   outline: 2px solid #65d9b1;
@@ -1409,13 +1394,6 @@ header .network {
   border-radius: 10px;
   font-size: 13px;
 }
-.invite-origin b {
-  display: block;
-  font-size: 15px;
-  color: var(--tint);
-  user-select: text;
-  overflow-wrap: anywhere;
-}
 .room-number {
   margin: 14px 0;
   padding: 14px;
@@ -1524,19 +1502,11 @@ header .network {
   gap: 16px;
 }
 .invite-note,
-.invite-endpoint,
-.invite-endpoint span,
+.invite-note .diagnostic-error,
 .invite-details small {
   display: block;
   overflow-wrap: anywhere;
   line-height: 1.6;
-}
-.invite-endpoint {
-  margin-top: 8px;
-}
-.invite-endpoint b {
-  user-select: text;
-  color: #c3c6db;
 }
 .invite-trust {
   border-top: 1px solid var(--line);

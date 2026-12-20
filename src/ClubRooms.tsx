@@ -1,10 +1,11 @@
+import { BadgePicker, SquadBadge } from './SquadBadge'
+import { SquadMemberCard, type useFriends } from './Friends'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
-  Check,
-  ChevronRight,
+  Star,
+  Gamepad2,
   Crown,
-  DoorOpen,
   Link2,
   LoaderCircle,
   MoreHorizontal,
@@ -16,19 +17,21 @@ import {
 } from 'lucide-react'
 import {
   AccountClient,
-  type Friend,
+  ServiceError,
   type Membership,
   parseRoomInvite,
   roleName,
   type RoomDetails,
+  type RoomTheme,
   type SavedRoom,
   roomInvite,
   type User,
 } from './account'
 import { locale, t } from './i18n'
-import { needsInviteCode, roomTag } from './inviteCode'
+import { roomTag } from './inviteCode'
+import { playerInvite } from './playerInvite'
 import { Code, Scan } from './invitations'
-import { Avatar, CopyButton, err, Modal, type Notice } from './shared'
+import { Avatar, err, Modal, type Notice } from './shared'
 
 type Props = {
   client: AccountClient
@@ -52,19 +55,23 @@ function useCurrentView() {
 }
 export function NewRoom({ client, close, notice, refresh, enter }: Props & { enter: Enter }) {
   const active = useCurrentView()
-  const [name, setName] = useState(t('{name}的房间', { name: client.user.name }))
-  const [max, setMax] = useState(12)
+  const [name, setName] = useState(t('{name}的小队', { name: client.user.name }))
+  const [badge, choose] = useState('0:0')
+  const [uploading, setUploading] = useState(false)
+  const [max, setMax] = useState(80)
   const [busy, setBusy] = useState(false)
   return (
-    <Modal title={t('创建房间')} close={close}>
+    <Modal title={t('创建小队')} close={close}>
       <form
+        className="create-squad"
         onSubmit={async (e) => {
           e.preventDefault()
-          if (!name.trim() || busy) return
+          if (!name.trim() || busy || uploading) return
           setBusy(true)
           try {
             const { room } = await client.call<{ room: SavedRoom }>('rooms/create', {
               name: name.trim(),
+              badge,
               max,
             })
             refresh()
@@ -79,32 +86,15 @@ export function NewRoom({ client, close, notice, refresh, enter }: Props & { ent
         }}
       >
         <fieldset disabled={busy} className="account-login">
+          <BadgePicker uploading={setUploading} value={badge} change={choose} />
           <RoomFields {...{ name, setName, max, setMax }} />
         </fieldset>
-        <div className="room-about">
-          <Shield size={18} />
-          <div>
-            <b>{t('房间会一直保留')}</b>
-            <p>{t('你和管理员可以邀请、审核新队友。已加入的队友随时能进房，不用等你上线。')}</p>
-          </div>
-        </div>
-        <RoomPrivacy />
-        <button className="btn primary full large" disabled={!name.trim() || busy}>
+        <button className="btn primary full large" disabled={!name.trim() || busy || uploading}>
           {busy ? <LoaderCircle className="spin" /> : <Plus />}
           {t('创建并进入')}
         </button>
       </form>
     </Modal>
-  )
-}
-
-function RoomPrivacy() {
-  return (
-    <p className="club-consent">
-      {t(
-        '进房时麦克风和游戏联机均关闭。仅与信任的朋友组队，队友可以看到你的网络地址，也可能借用少量带宽协助连接。',
-      )}
-    </p>
   )
 }
 
@@ -124,7 +114,7 @@ function RoomFields({
   return (
     <div className="create-fields">
       <label className="field">
-        {t('房间名称')}
+        {t('小队名称')}
         <input
           autoFocus
           onFocus={(e) => e.target.select()}
@@ -137,7 +127,7 @@ function RoomFields({
       <label className="field">
         {t('人数上限')}
         <select value={max} onChange={(e) => setMax(Number(e.target.value))}>
-          {Array.from({ length: 11 }, (_, i) => i + 2).map((n) => (
+          {Array.from({ length: 80 - 1 }, (_, i) => i + 2).map((n) => (
             <option key={n} disabled={n < min} value={n}>
               {t('{n} 人', { n })}
             </option>
@@ -164,180 +154,250 @@ export function JoinClub({
   const active = useCurrentView()
   const [text, set] = useState(initial)
   const [scanning, scan] = useState(false)
-  const [pending, wait] = useState('')
   const [busy, setBusy] = useState(false)
   const link = parseRoomInvite(text)
   const wrong = link && link.center !== client.center
   const invalid = !link && (text.includes('#room=') || text.trim().startsWith(roomTag))
+  const token = link && !wrong && !scanning ? link.invite : undefined
+  const [preview, showPreview] = useState<{
+    token: string
+    squad?: Pick<SavedRoom, 'name' | 'badge'>
+    error?: string
+  }>()
+  const [attempt, retry] = useState(0)
+  const shown = preview?.token === token ? preview : undefined
+  const disabled = !text.trim() || busy || wrong || invalid || (!!link && !shown?.squad)
   useEffect(() => {
-    if (!pending) return
-    let alive = true
-    const timer = setInterval(() => {
-      void client
-        .rooms()
-        .then(({ rooms, pending: requests }) => {
-          if (!alive || requests.some((r) => r.id === pending)) return
-          alive = false
-          refresh()
-          close()
-          // Approval does not itself disclose a new peer's IP or start media.
-          notice(
-            rooms.some((room) => room.id === pending)
-              ? t('申请已通过，从「我的房间」就能进入。')
-              : t('这次申请已结束。如需加入，请联系房主。'),
-          )
-        })
-        .catch(() => {})
-    }, 4000)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
-  }, [pending, client])
+    if (!token) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void client
+      .call<Pick<SavedRoom, 'name' | 'badge'>>('rooms/preview', { invite: token }, signal)
+      .then((squad) => {
+        if (!signal.aborted) showPreview({ token, squad })
+      })
+      .catch((e) => {
+        if (!signal.aborted)
+          showPreview({
+            token,
+            error:
+              e instanceof ServiceError && e.code === 'not_found'
+                ? t('邀请已失效，请让队友重新生成。')
+                : err(e),
+          })
+      })
+    return () => controller.abort()
+  }, [client, token, attempt])
   if (scanning)
     return (
       <Scan
         close={() => scan(false)}
         notice={notice}
         done={(value) => {
+          showPreview(undefined)
           set(value)
           scan(false)
         }}
       />
     )
   return (
-    <Modal title={t('加入房间')} close={close}>
-      {pending ? (
-        <div className="club-confirm">
-          <Check size={32} />
-          <h3>{t('已提交申请')}</h3>
-          <p>{t('房主或管理员同意后，房间会出现在「我的房间」。你可以先去做别的事。')}</p>
-          <button className="btn full primary" onClick={close}>
-            {t('回到大厅')}
+    <Modal title={t('加入小队')} close={close}>
+      <form
+        className="join-form squadJoin"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          if (disabled) return
+          if (!link) return quick(text)
+          setBusy(true)
+          try {
+            const { roomId, status } = await client.call<{ roomId: string; status: string }>('rooms/join', {
+              invite: link.invite,
+            })
+            // A membership is final before the optional detail fetch. Never
+            // report a successful join as a failed invitation if that fetch drops.
+            refresh()
+            if (!active.current) return
+            if (status !== 'member') throw new ServiceError('invalid_response')
+            const details = await client.details(roomId).catch(() => undefined)
+            if (!active.current) return
+            close()
+            if (details) enter(details.room)
+            else notice(t('已加入小队，可从「我的小队」进入。'))
+          } catch (e) {
+            if (active.current) {
+              if (e instanceof ServiceError && e.code === 'not_found')
+                showPreview({ token: link.invite, error: t('邀请已失效，请让队友重新生成。') })
+              else notice(err(e))
+            }
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        <div className="row join-title">
+          <label htmlFor="club-invite">{t('房间号或邀请')}</label>
+          <button type="button" className="link" disabled={busy} onClick={() => scan(true)}>
+            {t('扫描邀请')}
           </button>
         </div>
-      ) : (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (busy || !text.trim() || wrong || invalid) return
-            if (!link) return quick(text)
-            setBusy(true)
-            try {
-              const { roomId, status } = await client.call<{ roomId: string; status: string }>('rooms/join', {
-                invite: link.invite,
-              })
-              refresh()
-              if (!active.current) return
-              if (status === 'member') {
-                const { room } = await client.details(roomId)
-                if (!active.current) return
-                close()
-                enter(room)
-              } else wait(roomId)
-            } catch (e) {
-              if (active.current) notice(err(e))
-            } finally {
-              setBusy(false)
-            }
-          }}
-        >
-          <div className="row join-title">
-            <label htmlFor="club-invite">{t('房间号或邀请')}</label>
-            <button type="button" className="link" disabled={busy} onClick={() => scan(true)}>
-              {t('扫描邀请')}
-            </button>
-          </div>
-          <div className="field">
-            <textarea
-              id="club-invite"
-              disabled={busy}
-              rows={3}
-              autoFocus
-              placeholder={t('粘贴好友发来的邀请，或输入九位房间号')}
-              required
-              value={text}
-              maxLength={64000}
-              onChange={(e) => set(e.target.value)}
-            />
-          </div>
-          {link && (
-            <div className="invite-origin">
-              <small>{t('邀请来自')}</small>
-              <b dir="ltr">{new URL(link.center).host}</b>
+        <div className="field">
+          <textarea
+            id="club-invite"
+            disabled={busy}
+            rows={2}
+            autoFocus
+            placeholder={t('粘贴好友发来的邀请，或输入九位房间号')}
+            required
+            value={playerInvite(text)}
+            maxLength={64000}
+            onChange={(e) => {
+              if (parseRoomInvite(e.target.value)?.invite !== token) showPreview(undefined)
+              set(e.target.value)
+            }}
+          />
+        </div>
+        {token &&
+          (shown?.squad ? (
+            <div className="sqPreview row" role="status">
+              <SquadBadge value={shown.squad.badge} />
+              <div className="grow">
+                <small>{t('受邀加入小队')}</small>
+                <b dir="auto">{shown.squad.name}</b>
+              </div>
             </div>
-          )}
-          {wrong ? (
-            <p role="alert">
-              {t('这份邀请来自其他主站。请核对地址和端口后，退出当前账号并在对应主站登录。')}
-            </p>
-          ) : invalid ? (
-            <p role="alert">{t('链接不完整，请让队友重新复制邀请。')}</p>
-          ) : link ? (
-            <p>{t('房主或管理员需要先同意你的申请。如果你已经是成员，可以直接进入。')}</p>
+          ) : shown?.error ? (
+            <div className="row" role="alert">
+              <p className="grow">{shown.error}</p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  showPreview(undefined)
+                  retry((n) => n + 1)
+                }}
+              >
+                {t('重试')}
+              </button>
+            </div>
           ) : (
-            <p>{t('好友发来的房间邀请和临时组队邀请都可以粘贴到这里。')}</p>
-          )}
-          {link && !wrong && <RoomPrivacy />}
-          <button className="btn primary full" disabled={!text.trim() || busy || wrong || invalid}>
-            {link ? t('申请加入') : t('下一步')}
-            <ArrowRight />
-          </button>
-        </form>
-      )}
+            <p role="status">{t('正在读取小队…')}</p>
+          ))}
+        {wrong ? (
+          <p role="alert">{t('这份邀请来自其他服务器。请和队友使用同一服务器后再试。')}</p>
+        ) : invalid ? (
+          <p role="alert">{t('链接不完整，请让队友重新复制邀请。')}</p>
+        ) : null}
+        <button className="btn primary full" disabled={disabled}>
+          {link ? t('确认加入') : t('下一步')}
+          <ArrowRight />
+        </button>
+      </form>
     </Modal>
   )
 }
 
 export function RoomList({
+  review,
+  stars,
+  toggleStar,
   rooms,
   enter,
   manage,
-  create,
+  quick,
 }: {
   rooms: SavedRoom[]
+  review: boolean
+  stars: Set<string>
+  toggleStar: Enter
   enter: Enter
   manage: Enter
-  create: () => void
+  quick: () => void
 }) {
   if (!rooms.length)
     return (
-      <div className="club-empty">
-        <span>
-          <Users size={28} />
-        </span>
-        <h3>{t('给小队留个位置')}</h3>
-        <p>{t('创建或加入一个房间，下次打开织界就能看到它。')}</p>
-        <button className="btn" onClick={create}>
-          <Plus />
-          {t('新建第一个房间')}
+      <div className="club-empty starter">
+        <div className="starter-symbol">
+          <Gamepad2 size={28} aria-hidden="true" />
+        </div>
+        <div className="grow">
+          <h3>{t('还没有小队')}</h3>
+          <p>{t('只玩一局？用房间号和队友碰面。')}</p>
+        </div>
+        <button className="btn" onClick={quick}>
+          {t('快速进房')}
+          <ArrowRight size={16} aria-hidden="true" />
         </button>
       </div>
     )
   return (
     <div className="club-list">
       {rooms.map((room) => (
-        <div className="club-item row" key={room.id}>
-          <button className="row grow" onClick={() => enter(room)}>
+        <div
+          className={'club-item row' + (room.online ? ' is-live' : '')}
+          key={room.id}
+          data-room-theme={room.theme}
+        >
+          <button
+            className="row grow"
+            title={room.name}
+            onClick={() => (review ? manage(room) : enter(room))}
+          >
             <span className="club-symbol">
-              <DoorOpen size={21} />
+              <SquadBadge value={room.badge} />
               {room.online && <i />}
             </span>
             <span className="grow">
-              <b>{room.name}</b>
+              <span className="row squadCardName">
+                <b dir="auto">{room.name}</b>
+                {room.hallUnread && (
+                  <span className="sqNew" title={t('大厅有新消息')}>
+                    {t('新消息')}
+                  </span>
+                )}
+              </span>
+              {room.notice && (
+                <span className="club-notice" title={room.notice} dir="auto">
+                  {room.notice}
+                </span>
+              )}
               <small>
-                {room.online ? <span className="green">{t('联机中')}</span> : t('随时可进')} ·{' '}
-                {roleName(room.role)} · {room.memberCount}/{room.max}
+                {review ? (
+                  t('查看申请')
+                ) : room.online ? (
+                  <span className="green">{t('正在组队')}</span>
+                ) : (
+                  t('随时可进')
+                )}{' '}
+                · {room.role !== 'member' && roleName(room.role) + ' · '}
+                {t('成员 {n}/{max}', { n: room.memberCount, max: room.max })}
               </small>
             </span>
-            <ChevronRight />
+          </button>
+          <button
+            className="icon club-star"
+            aria-pressed={stars.has(room.id)}
+            title={
+              stars.has(room.id)
+                ? t('取消星标 {name}', { name: room.name })
+                : t('星标 {name}', { name: room.name })
+            }
+            onClick={() => toggleStar(room)}
+          >
+            <Star size={17} fill={stars.has(room.id) ? 'currentColor' : 'none'} />
           </button>
           <button
             className="icon manage"
             title={t('管理 {name}', { name: room.name })}
+            aria-label={room.pendingCount ? t('待审核 {n}', { n: room.pendingCount }) : undefined}
             onClick={() => manage(room)}
           >
-            {room.pendingCount ? <b className="pill">{room.pendingCount}</b> : <Settings2 size={19} />}
+            {room.pendingCount ? (
+              <b className="pill" aria-label={t('{n} 条申请', { n: room.pendingCount })}>
+                {room.pendingCount}
+              </b>
+            ) : (
+              <Settings2 size={19} />
+            )}
           </button>
         </div>
       ))}
@@ -354,13 +414,19 @@ export function RoomManager({
   close,
   refresh,
   notice,
-  friends,
+  social,
+  openChat,
   onUpdate,
+  voiceHost,
+  sendInvite,
   finished,
 }: Props & {
   roomId: string
   tab: Page
-  friends: Friend[]
+  social: ReturnType<typeof useFriends>
+  openChat: (id: string) => void
+  sendInvite: (id: string, text: string) => Promise<void>
+  voiceHost?: string
   onUpdate?: () => void
   finished?: () => void
 }) {
@@ -369,11 +435,12 @@ export function RoomManager({
   const [loading, busy] = useState(false)
   const [error, setError] = useState('')
   const [focus, select] = useState('')
+  const [profile, inspect] = useState('')
+  const viewed = details?.members.find((m) => m.id === profile)
   const [last, key] = useState(0)
   const [page, view] = useState<Page>(tab)
   const [prompt, ask] = useState<Task>()
   const [invite, share] = useState<{ text: string; expiresAt: number }>()
-  const encoded = needsInviteCode(client.center)
   const [sent, mark] = useState<string[]>([])
   useEffect(() => {
     let alive = true
@@ -418,13 +485,13 @@ export function RoomManager({
       if (name === 'invite') {
         const data = await client.call<{ invite: string; expiresAt: number }>('rooms/invite', { roomId })
         if (!active.current) return
-        share({ text: roomInvite(client.center, data.invite), expiresAt: data.expiresAt })
+        share({ text: roomInvite(client.center, data.invite, true), expiresAt: data.expiresAt })
         mark([])
         return
       }
       if (name === 'send') {
         if (!invite || !body.userId) return
-        await client.call('social/send', { userId: body.userId, text: invite.text })
+        await sendInvite(String(body.userId), playerInvite(invite.text))
         if (!active.current) return
         mark((old) => [...old, String(body.userId)])
         notice(t('邀请已发送'))
@@ -458,16 +525,34 @@ export function RoomManager({
     }
   }
   function person(user: User, controls: React.ReactNode, role?: string) {
-    return (
-      <div className="club-person row" key={user.id}>
+    const label = (
+      <>
         <Avatar user={{ name: user.name, avatar: '' }} size={32} />
-        <div className="grow">
-          <b>{user.name}</b>
+        <span className="grow">
+          <b dir="auto">{user.name}</b>
           <small>
             {role ? role + ' · ' : ''}
-            {user.id.slice(0, 8)}
+            ID · {user.playerId}
           </small>
-        </div>
+        </span>
+      </>
+    )
+    return (
+      <div className="club-person row" key={user.id}>
+        {role ? (
+          <button
+            className="row grow sqRosterProfile"
+            title={t('查看 {name} 的资料', { name: user.name })}
+            onClick={() => {
+              select('')
+              inspect(user.id)
+            }}
+          >
+            {label}
+          </button>
+        ) : (
+          label
+        )}
         {controls}
       </div>
     )
@@ -495,7 +580,7 @@ export function RoomManager({
           </>,
           [
             roleName(m.role),
-            m.role !== 'owner' && room?.online && m.id === room.hostId && t('本次联机主持人'),
+            m.role !== 'owner' && m.id === (voiceHost ?? room?.hostId) && t('本次联机主持人'),
             self && t('我'),
           ]
             .filter(Boolean)
@@ -523,13 +608,13 @@ export function RoomManager({
                 </button>
                 <button
                   className="btn danger"
-                  onClick={() => askUser(m, 'remove', t('移出成员'), t('移出后需重新申请才能加入。'))}
+                  onClick={() => askUser(m, 'remove', t('移出成员'), t('移出后，可通过有效邀请重新加入。'))}
                 >
                   {t('移出')}
                 </button>
                 <button
                   className="btn danger"
-                  onClick={() => askUser(m, 'ban', t('封禁成员'), t('封禁后不能再申请加入这个房间。'))}
+                  onClick={() => askUser(m, 'ban', t('封禁成员'), t('封禁后无法再加入。'))}
                 >
                   {t('封禁')}
                 </button>
@@ -552,6 +637,9 @@ export function RoomManager({
   }
   return (
     <Modal title={room?.name ?? t('房间管理')} close={close}>
+      {viewed && (
+        <SquadMemberCard user={viewed} {...{ notice, social, openChat }} close={() => inspect('')} />
+      )}
       {prompt ? (
         <section>
           <h3>{prompt.title}</h3>
@@ -643,38 +731,19 @@ export function RoomManager({
               )}
               {page === 'invite' && manager && (
                 <>
-                  <p>
-                    {encoded
-                      ? t('请队友在织界里粘贴邀请码或扫码。邀请码 24 小时内有效，重新生成后旧码失效。')
-                      : t(
-                          '邀请链接 24 小时内有效。新队友申请后，在成员列表里确认。重新生成后，旧链接会失效。',
-                        )}
-                  </p>
-                  {client.ipTest && (
-                    <p className="gold">{t('请让队友在织界里粘贴完整邀请，使用同一 IP 测试主站登录。')}</p>
-                  )}
+                  <p>{t('拿到邀请就能加入，请只发给队友。')}</p>
                   {invite && (
                     <>
-                      {encoded ? (
-                        <>
-                          <Code label={t('房间邀请码')} text={invite.text} notice={notice} />
-                          <small>{t('邀请码只隐藏地址，接收者可以解码查看。')}</small>
-                        </>
-                      ) : (
-                        <div className="row">
-                          <input
-                            aria-label={t('房间邀请链接')}
-                            readOnly
-                            value={invite.text}
-                            onFocus={(e) => e.target.select()}
-                          />
-                          <CopyButton label={t('复制链接')} text={invite.text} notice={notice} />
-                        </div>
-                      )}
+                      <Code
+                        label={t('房间邀请码')}
+                        text={playerInvite(invite.text)}
+                        share={invite.text}
+                        notice={notice}
+                      />
                       <p>
                         {t('有效期至')} {new Date(invite.expiresAt).toLocaleString(locale())}
                       </p>
-                      {friends
+                      {social.friends
                         .filter((f) => f.online && !details.members.some((m) => m.id === f.id))
                         .map((f) =>
                           person(
@@ -696,13 +765,7 @@ export function RoomManager({
                     onClick={() => void action('invite')}
                   >
                     <Link2 />
-                    {encoded
-                      ? invite
-                        ? t('重新生成邀请码')
-                        : t('生成邀请码')
-                      : invite
-                        ? t('重新生成链接')
-                        : t('生成邀请链接')}
+                    {invite ? t('重新生成邀请码') : t('生成邀请码')}
                   </button>
                   <button
                     className="link"
@@ -721,7 +784,13 @@ export function RoomManager({
               {page === 'settings' && (
                 <>
                   {owner ? (
-                    <ManageFields room={room} loading={loading} save={(body) => action('update', body)} />
+                    <ManageFields
+                      key={room.id}
+                      room={room}
+                      loading={loading}
+                      save={(body) => action('update', body)}
+                      redeem={(code) => action('redeem', { code })}
+                    />
                   ) : (
                     <p>{t('房主可以修改房间名称和人数上限。')}</p>
                   )}
@@ -738,7 +807,7 @@ export function RoomManager({
                             }
                           : {
                               title: t('退出成员列表'),
-                              description: t('此房间将从你的列表移除。想回来时需要重新申请。'),
+                              description: t('离开后，需通过邀请重新加入。'),
                               action: 'leave',
                             },
                       )
@@ -759,25 +828,106 @@ function ManageFields({
   room,
   loading,
   save,
+  redeem,
 }: {
+  redeem?: (code: string) => Promise<void>
   room: SavedRoom
   loading: boolean
-  save: (data: { name: string; max: number }) => Promise<void>
+  save: (data: {
+    name: string
+    max: number
+    notice: string
+    theme: RoomTheme
+    badge: string
+  }) => Promise<void>
 }) {
   const [name, setName] = useState(room.name)
   const [max, setMax] = useState(room.max)
+  const [notice, announce] = useState(room.notice ?? '')
+  const [uploading, setUploading] = useState(false)
+  const [badge, choose] = useState(room.badge ?? '0:0')
+  const [theme, select] = useState<RoomTheme>(room.theme ?? 'classic')
+  const [gift, type] = useState('')
+  const normalized = gift.replace(/[- ]/g, '').toLowerCase()
+  const canApply = !uploading && (theme === 'classic' || !!room.unlocked)
+  const changed =
+    name.trim() !== room.name ||
+    max !== room.max ||
+    notice.trim() !== (room.notice ?? '') ||
+    badge !== (room.badge ?? '0:0') ||
+    theme !== (room.theme ?? 'classic')
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        void save({ name, max })
+        if (!loading && canApply && changed) void save({ name, max, notice, theme, badge })
       }}
     >
+      <BadgePicker uploading={setUploading} value={badge} change={choose} />
       <RoomFields {...{ name, setName, max, setMax }} min={room.memberCount} />
-      <button
-        className="btn full"
-        disabled={loading || !name.trim() || (name === room.name && max === room.max)}
-      >
+      <label className="field">
+        {t('房间公告')}
+        <input
+          placeholder={t('例如，周五晚八点集合，记得更新游戏')}
+          maxLength={100}
+          value={notice}
+          onChange={(e) => announce(e.target.value)}
+        />
+      </label>
+      <small>{t('大厅和房间内都能看到，仅对本房间成员可见。')}</small>
+      {redeem && (
+        <section className="party-themes">
+          <h4>
+            {t('小队主题')} · {room.unlocked ? t('已解锁') : t('选一个预览')}
+          </h4>
+          <div className="party-options">
+            {(['classic', 'aurora', 'sunset'] as const).map((id) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={theme === id}
+                data-room-theme={id}
+                onClick={() => select(id)}
+              >
+                {id === 'classic' ? t('经典') : id === 'aurora' ? t('极光海') : t('落日晚霞')}
+              </button>
+            ))}
+          </div>
+          {!room.unlocked && (
+            <details open={!canApply || undefined}>
+              <summary>{t('兑换小队主题')}</summary>
+              <p>{t('房主兑换后，整个房间都能使用两款主题。解散房间后失效，不能转给其他房间。')}</p>
+              <div className="row">
+                <input
+                  aria-label={t('主题兑换码')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={t('粘贴主题兑换码')}
+                  value={gift}
+                  maxLength={48}
+                  onChange={(e) => type(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault()
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={loading || !/^[a-f0-9]{32}$/.test(normalized)}
+                  onClick={() => {
+                    void redeem(normalized)
+                    type('')
+                  }}
+                >
+                  {t('为本房间兑换')}
+                </button>
+              </div>
+            </details>
+          )}
+          {room.unlocked && <small>{t('保存后，所有队友都能看到新主题。')}</small>}
+        </section>
+      )}
+      <button className="btn full" disabled={loading || !name.trim() || !canApply || !changed}>
         {t('保存修改')}
       </button>
     </form>

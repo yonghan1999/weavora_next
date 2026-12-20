@@ -20,7 +20,10 @@ const dev = await createServer({
   cacheDir: 'node_modules/.vite-signal',
   server: { host: '127.0.0.1', port: 0, hmr: false },
 })
-const child = spawn(resolve(bin), ['-listen', '127.0.0.1:0'], { stdio: ['ignore', 'ignore', 'pipe'] })
+const child = spawn(resolve(bin), ['-listen', '127.0.0.1:0'], {
+  env: { ...process.env, WEAVORA_PROTOCOL_TEST: '1' },
+  stdio: ['ignore', 'ignore', 'pipe'],
+})
 const exit = once(child, 'exit')
 const rooms = []
 async function until(label, check) {

@@ -153,3 +153,69 @@ test('a peer with STUN disabled accepts late addresses only for its own active r
   })
   expect(result).toEqual({ finishedEmpty: true, applied: [40101], replies: 1, bound: true, pending: false })
 })
+
+test('a delayed TURN offer cannot make a peer request its own rate-limited retry', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+  await page.goto('/mark.svg')
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'))
+  const peer = await page.evaluateHandle(async () => {
+    const { Room } = await import('/src/rtc.ts')
+    const { nonce, deviceKey } = await import('/src/rtcIdentity.ts')
+    const [from, to] = [nonce(), nonce()].sort()
+    const key = await deviceKey()
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    const room = new Room(
+      { name: 'Peer', avatar: '' },
+      { server: '', lan: '', stun: [], track },
+      () => {},
+      () => {},
+      () => {},
+    )
+    room.state.phase = 'connected'
+    room.state.me = to
+    room.state.host = from
+    room.state.members = [{ ...room['me'], id: from, ip: '', status: 'connected' }]
+    room['keys'].set(from, key)
+    const carrier = room['link'](from, [{ urls: 'turn:127.0.0.1', username: 'test', credential: 'test' }])
+    carrier.active = true
+    carrier.key = key
+    room['links'].set(from, carrier)
+    const start = Date.now()
+    // The original offer took 1050 ms to arrive. At the usual network
+    // refresh (600 ms later), the sender can probe but we cannot answer yet.
+    const budget = room['probes']
+    budget.take(from, start, 0)
+    const requests: { ms: number; accepted: boolean }[] = []
+    carrier.send = (message) => {
+      if ('type' in message && message.type === 'retryDirect')
+        requests.push({ ms: Date.now() - start, accepted: budget.take(from, Date.now(), 0) })
+      return true
+    }
+    const change = (type: string) => room['networkChanged'](new Event(type))
+    change('online')
+    return {
+      requests,
+      change,
+      close: async () => {
+        room['close']('')
+        track.stop()
+        await audio.close()
+      },
+    }
+  })
+  try {
+    await page.clock.runFor(1499)
+    expect(await peer.evaluate((p) => p.requests)).toEqual([])
+    await page.clock.runFor(1)
+    expect(await peer.evaluate((p) => p.requests)).toEqual([{ ms: 1500, accepted: true }])
+    // A queued request for the old network must expire on the next outage.
+    await peer.evaluate((p) => p.change('online'))
+    await page.clock.runFor(700)
+    await peer.evaluate((p) => p.change('offline'))
+    await page.clock.runFor(1500)
+    expect(await peer.evaluate((p) => p.requests)).toHaveLength(1)
+  } finally {
+    await peer.evaluate((p) => p.close())
+  }
+})

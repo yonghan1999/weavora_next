@@ -1,3 +1,4 @@
+import { selectedTestSite } from './accountSite'
 import { t } from './i18n'
 import { useEffect, useState, useRef } from 'react'
 import {
@@ -12,10 +13,8 @@ import {
   ScanLine,
   ShieldCheck,
 } from 'lucide-react'
-import { ConnectionReport } from './ConnectionReport'
 import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from './contract'
 import { joinLink, signalInvite } from './inviteLink'
-import { needsInviteCode } from './inviteCode'
 import { NumberCard } from './NumberInvite'
 import { type LAN } from './platform'
 import { endpointScope, internetEndpoint } from './stun'
@@ -131,7 +130,17 @@ function QR({ text, notice }: { text: string; notice: Notice }) {
   }, [text])
   return image ? <img className="qr" src={image} alt={t('邀请二维码')} /> : null
 }
-export function Code({ text, label, notice }: { text: string; label: string; notice: Notice }) {
+export function Code({
+  text,
+  label,
+  notice,
+  share,
+}: {
+  text: string
+  label: string
+  notice: Notice
+  share?: string
+}) {
   const [show, set] = useState(false)
   return (
     <>
@@ -148,7 +157,11 @@ export function Code({ text, label, notice }: { text: string; label: string; not
             <ScanLine />
           </button>
         )}
-        <CopyButton text={text} label={t('复制{label}', { label: label.toLowerCase() })} notice={notice} />
+        <CopyButton
+          text={share || text}
+          label={share ? t('复制邀请') : t('复制{label}', { label: label.toLowerCase() })}
+          notice={notice}
+        />
       </div>
       {show && <QR text={text} notice={notice} />}
     </>
@@ -172,16 +185,12 @@ function AnswerTime({ deadline, confirm = false }: { deadline: number; confirm?:
 
 export function ConnectionProblem({
   issue,
-  report,
-  notice,
   host,
   close,
   settings,
   retry,
 }: {
   issue: ConnectionIssue
-  report?: RoomEngine | string
-  notice: Notice
   host: boolean
   close: () => void
   settings: () => void
@@ -193,18 +202,6 @@ export function ConnectionProblem({
         <CircleAlert />
         {issue.advice}
       </p>
-      <details className="invite-details">
-        <summary>{t('连接详情')}</summary>
-        <p>{t('本次连接使用的公网地址类型')}</p>
-        <p>{issue.candidates}</p>
-        <CopyButton
-          label={t('复制诊断信息')}
-          notice={notice}
-          text={[issue.title, issue.candidates, issue.advice].join('\n')}
-        />
-        <small>{t('不会复制 IP 地址、邀请码或密码。')}</small>
-        {report && <ConnectionReport source={report} notice={notice} inline />}
-      </details>
       <div className="row actions">
         <button className="link" onClick={settings}>
           {t('网络设置')}
@@ -414,7 +411,6 @@ export function Invite({
   const address = allowLocal ? (addresses.includes(target) ? target : addresses[0]) : server
   const credential = allowLocal ? s.lanCode : s.code
   const link = !allowLocal && s.link && joinLink(server, s.code)
-  const encoded = !allowLocal && needsInviteCode(server)
   return (
     <Modal title={t('邀请队友')} close={close}>
       {autoAvailable ? (
@@ -515,27 +511,22 @@ export function Invite({
                 </div>
               </div>
             ) : (
-              <details className="invite-details">
-                <summary>{t('连接详情')}</summary>
-                <p>
-                  {t('可用的公网地址类型　{types}', { types: s.inviteFamilies?.join(' / ') || t('已获取') })}
-                </p>
-                {s.inviteFamilies?.length === 2 && (
-                  <p>{t('双方都支持时先试 IPv6，连不上会自动尝试 IPv4。')}</p>
-                )}
-              </details>
+              <p className="invite-details">{t('邀请已准备好，连接时会自动选择可用线路。')}</p>
             ))}
         </>
       ) : autoAvailable && address && credential ? (
         <>
           {publicSignals && <NumberCard number={s.number} error={s.numberError} notice={notice} />}
-          {allowLocal ? (
+          {allowLocal && addresses.length > 1 ? (
             <label className="field">
-              {t('连接地址')}
-              <select value={address} onChange={(e) => setTarget(e.target.value)}>
-                {addresses.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
+              {t('选择网络')}
+              <select
+                value={addresses.indexOf(address)}
+                onChange={(e) => setTarget(addresses[Number(e.target.value)])}
+              >
+                {addresses.map((a, i) => (
+                  <option key={a} value={i}>
+                    {t('本机网络 {n}', { n: i + 1 })}
                   </option>
                 ))}
               </select>
@@ -543,42 +534,24 @@ export function Invite({
           ) : (
             <h4 className="row invite-share">
               <Link2 size={16} />
-              {link
-                ? s.number
-                  ? t('也可以分享链接')
-                  : t('分享链接')
-                : s.number
-                  ? t('也可以发送完整邀请')
-                  : t('发送完整邀请')}
+              {s.number ? t('也可以发送完整邀请') : t('发送完整邀请')}
             </h4>
           )}
           <Code
-            text={allowLocal ? address + '#' + credential : link || signalInvite(address, credential)}
-            label={link ? t('邀请链接') : t('邀请')}
+            text={signalInvite(address, credential)}
+            share={link || undefined}
+            label={t('邀请')}
             notice={notice}
           />
           {allowLocal ? (
             <AddressHint value={address} />
           ) : (
-            <>
-              <small className="invite-note">
-                {link
-                  ? t('网页能读取邀请。只在可信页面打开，也可以粘贴到大厅。')
-                  : t('让队友把整段邀请粘贴到大厅，或扫描二维码。')}
-              </small>
-              <small className="invite-endpoint">
-                {encoded ? (
-                  t('邀请码只隐藏地址，接收者可以解码查看。')
-                ) : (
-                  <>
-                    {t('邀请服务')} <b dir="ltr">{new URL(address).host}</b>
-                  </>
-                )}
-                {address.startsWith('ws:') && (
-                  <span className="diagnostic-error">{t('未加密，连接信息可能被截获或篡改。')}</span>
-                )}
-              </small>
-            </>
+            <small className="invite-note">
+              {t('让队友把整段邀请粘贴到大厅，或扫描二维码。')}
+              {address.startsWith('ws:') && !selectedTestSite(address) && (
+                <span className="diagnostic-error">{t('未加密，连接信息可能被截获或篡改。')}</span>
+              )}
+            </small>
           )}
         </>
       ) : (
@@ -594,7 +567,7 @@ export function Invite({
       <div className="invite-trust row">
         <ShieldCheck size={16} />
         <span>
-          {t('只邀请信任的队友，对方可能看到你的 IP 地址。')} {s.locked && t('密码请单独发送。')}
+          {t('只邀请信任的队友，对方可能看到你的网络地址。')} {s.locked && t('密码请单独发送。')}
         </span>
       </div>
       <button

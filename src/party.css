@@ -1,0 +1,719 @@
+/* The home rail, the squad lobby and an open room share the same edges. */
+.club-home {
+  --highlight: color-mix(in srgb, var(--accent) 13%, var(--layer));
+  --edge: color-mix(in srgb, var(--line) 74%, transparent);
+}
+.club-home :is(.sqRail, .sqNav, .clubSidebar, .sqPeople) {
+  border-color: var(--edge);
+}
+.club-home .sqRail {
+  background: color-mix(in srgb, var(--base) 82%, #080c19);
+  gap: 12px;
+  padding: 16px 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+main.light .club-home .sqRail {
+  background: #eaeef8;
+}
+.club-home .sqRail > button {
+  margin: 0;
+  position: relative;
+}
+.club-home .sqRail > button:not(:focus-visible) {
+  outline: none;
+}
+.sqRail > button[aria-pressed='true'] {
+  color: #fff;
+  background: var(--accent);
+}
+.sqRail > button[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -9px;
+  width: 3px;
+  height: 22px;
+  transform: translateY(-50%);
+  background: var(--tint);
+  border-radius: 4px;
+}
+.sqRail > button:not([aria-pressed='true']):hover {
+  background: var(--highlight);
+}
+.sqRail > button:hover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 48%, transparent);
+  pointer-events: none;
+}
+.sqRail > button:active:not(:disabled) {
+  transform: none;
+}
+.sqRail .sqLine {
+  width: 32px;
+  margin: 2px 0;
+}
+.sqRail > button > .sqBadge {
+  border-radius: inherit;
+}
+.club-nav .club-profile small {
+  font-size: 12px;
+}
+.club-home .club-heading {
+  margin-top: clamp(16px, 3.5vh, 30px);
+}
+.club-home .club-heading h2 {
+  font-weight: 650;
+  font-size: 17px;
+}
+.club-home .hero {
+  border-radius: 18px;
+  isolation: isolate;
+}
+.club-home .hero .btn {
+  margin: 0;
+  justify-content: center;
+}
+.club-home :is(.club-item, .starter) {
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+}
+.club-home .club-empty.starter {
+  min-height: auto;
+  display: flex;
+  flex-direction: row;
+  text-align: start;
+  padding: clamp(15px, 2.1vw, 26px);
+  align-items: center;
+  gap: 16px;
+}
+.starter h3 {
+  font-size: 16px;
+}
+.starter p {
+  font-size: 13px;
+  line-height: 1.4;
+  padding-top: 5px;
+}
+.starter-symbol {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  color: var(--tint);
+  background: var(--highlight);
+  border-radius: 14px;
+}
+.club-home .starter button {
+  font-size: 13px;
+  color: var(--tint);
+  padding-inline: 14px;
+}
+.club-home .club-item:hover,
+.club-home .club-item:focus-within {
+  border-color: var(--tint);
+}
+.club-home .club-item .icon {
+  margin: 0;
+  align-self: center;
+}
+.club-home .club-item > button.grow {
+  padding-block: 17px;
+}
+.sqNav .sqHeading,
+.sqPeople .sqHeading,
+.sqCenter .sqHeading {
+  min-height: 60px;
+  margin: 0;
+  border-radius: 0;
+  border-color: var(--edge);
+}
+.sqNav .sqHeading {
+  color: inherit;
+  padding-inline: 16px;
+}
+.sqNav .sqHeading svg,
+.sqCenter .sqHeading > svg {
+  color: var(--muted);
+}
+.sqCenter .sqHeading > .btn {
+  height: 36px;
+  padding-inline: 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.sqCenter .sqHeading > .btn:not(.primary) {
+  background: transparent;
+  color: var(--muted);
+  border-color: transparent;
+}
+.sqCenter .sqHeading > .btn:not(.primary):hover {
+  background: var(--soft);
+  color: inherit;
+}
+.sqCenter .sqHeading > .btn > svg {
+  width: 17px;
+  height: 17px;
+}
+.sqNav .sqInvite {
+  height: 38px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  justify-content: center;
+  background: var(--highlight);
+  color: var(--tint);
+  font-weight: 600;
+}
+.sqNav .sqInvite:hover {
+  background: color-mix(in srgb, var(--accent) 24%, var(--layer));
+  color: var(--tint);
+}
+.sqChannels .sqGroup:first-child {
+  margin-top: 0;
+}
+.sqGroup .row:first-child {
+  margin-bottom: 4px;
+}
+.sqGroup .row:first-child small {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.sqGroup .icon {
+  margin: 0;
+  justify-content: center;
+}
+.sqChannel {
+  color: inherit;
+  gap: 8px;
+  padding-inline: 9px;
+}
+.sqChannel b {
+  font-weight: 500;
+}
+.sqChannel small {
+  font-variant-numeric: tabular-nums;
+}
+.sqChannel.currentRoom,
+.sqChannel.currentRoom:hover {
+  background: var(--highlight);
+  color: var(--tint);
+}
+.sqChannel:not(.currentRoom) > svg {
+  color: var(--muted);
+}
+.sqNoRoom {
+  display: block;
+  text-align: center;
+  padding: 14px 0;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+.sqPeople .sqHeading {
+  padding-inline: 0;
+  gap: 3px;
+}
+.sqPeople .sqHeading .icon {
+  justify-content: center;
+}
+.sqPeople .sqHeading button:not(.icon) {
+  min-width: 0;
+  flex: 1;
+  padding: 7px 10px;
+}
+.sqNav .sqMe {
+  padding: 10px;
+  gap: 6px;
+}
+.sqMe button {
+  margin: 0;
+}
+.sqMe .icon {
+  justify-content: center;
+}
+.sqPosts:has(.sqWelcome) {
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(
+    ellipse at 50% 40%,
+    color-mix(in srgb, var(--accent) 6%, transparent),
+    transparent 64%
+  );
+}
+.sqWelcome {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 15px 0;
+  width: min(100%, 450px);
+  gap: 14px;
+}
+.squad-emblem {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  position: relative;
+  gap: 22px;
+  min-height: 98px;
+  width: min(100%, 230px);
+  padding: 0;
+  isolation: isolate;
+}
+.squad-emblem::before,
+.squad-emblem::after {
+  position: absolute;
+  content: '';
+  z-index: -1;
+  border: 1px solid color-mix(in srgb, var(--tint) 18%, transparent);
+  inset: 5px 13px;
+  transform: rotate(-10deg);
+  border-radius: 50%;
+}
+.squad-emblem::after {
+  inset: 17px 0;
+  opacity: 0.55;
+  transform: rotate(10deg);
+}
+.squad-emblem .sqBadge {
+  width: 62px;
+  height: 62px;
+  border-radius: 20px;
+  box-shadow: 0 0 0 7px color-mix(in srgb, var(--tint) 10%, transparent);
+}
+.squad-emblem .sqBadge svg {
+  width: 32px;
+  height: 32px;
+}
+.squad-emblem > svg {
+  color: var(--tint);
+  box-sizing: content-box;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--layer);
+  border: 1px solid var(--line);
+}
+.squad-emblem > svg:first-child {
+  transform: translateY(14px) rotate(-12deg);
+}
+.squad-emblem > svg:last-child {
+  transform: translateY(-15px) rotate(10deg);
+}
+.sqWelcome h2 {
+  max-width: 100%;
+  margin: 0;
+  font-weight: 650;
+  font-size: clamp(19px, 2.2vw, 26px);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.sqWelcome .btn {
+  max-width: 100%;
+  margin-top: 6px;
+  font-weight: 550;
+}
+.sqWelcome .btn bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sqWelcome .btn span {
+  color: var(--tint);
+}
+.sqForm {
+  padding: 10px clamp(14px, 2vw, 24px) 13px;
+}
+.sqForm small {
+  font-size: 11px;
+  text-align: center;
+  margin: 7px 0 0;
+}
+.sqForm .row:focus-within {
+  border-color: color-mix(in srgb, var(--tint) 45%, var(--line));
+}
+.sqForm .row textarea:focus {
+  box-shadow: none;
+}
+.room-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.room-link > small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-align: end;
+  font-size: 12px;
+}
+.room-link .row {
+  gap: 4px;
+}
+.room-link .room-link-toggle {
+  flex: 1 1 auto;
+  height: 38px;
+  font-size: 14px;
+  padding: 0 14px;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+}
+.room-link .icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+}
+.room-link-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  margin-block: 5px;
+}
+.room-link-dock .row {
+  width: 100%;
+  gap: 4px;
+}
+.room-link-dock > small {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 6px;
+}
+.sqDock .room-link .btn,
+.sqDock .room-web-help {
+  height: 33px;
+  margin: 0;
+  padding-inline: 6px;
+  font-size: 13px;
+  gap: 5px;
+  justify-content: center;
+}
+.sqDock .room-web-help {
+  width: 100%;
+}
+.sqDock .room-link .icon {
+  width: 26px;
+}
+.sqDock .sqDockTitle {
+  display: flex;
+  justify-content: flex-start;
+  gap: 7px;
+}
+.sqDock .sqDockTitle b {
+  text-align: start;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sqDock .sqControls .btn.off {
+  color: #ff9fa6;
+  background: #f2596a21;
+}
+main.light .sqDock .sqControls .btn.off {
+  color: #ad2545;
+}
+.party-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.party-stage aside {
+  background: var(--layer);
+  padding-inline: 14px;
+}
+.party-stage .roomname {
+  padding-inline: 4px;
+}
+.party-stage .roomname h2 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.36;
+  font-size: 17px;
+}
+.party-stage .back-to-squad {
+  padding: 4px 0;
+  margin: 0 0 9px;
+}
+.party-stage .roomname > small {
+  margin-top: 6px;
+}
+.party-stage .messages .party-welcome {
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.party-welcome .chat-retention {
+  justify-content: center;
+  align-items: center;
+  margin: 8px auto 12px;
+}
+.party-footer .myprofile {
+  width: auto;
+  max-width: 175px;
+  margin: 0;
+  padding: 0;
+  gap: 10px;
+}
+.party-footer .myprofile small {
+  display: block;
+  line-height: 1.3;
+}
+.party-footer .room-link .btn,
+.party-footer .btn.danger {
+  height: 38px;
+}
+.party-footer .room-link {
+  gap: 12px;
+}
+.party-footer .volume {
+  min-width: 42px;
+  max-width: 88px;
+}
+.party-stage .voice-lounge .row {
+  margin-top: 0;
+}
+.party-stage .voice-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+}
+.party-stage .voice-seat:only-child {
+  width: min(100%, 340px);
+  justify-self: center;
+}
+.party-stage .voice-seat {
+  padding-block: 16px;
+}
+.open-party .create-fields {
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 12px;
+}
+.open-party select {
+  text-overflow: ellipsis;
+}
+.open-party .field input,
+.open-party .field select {
+  height: 44px;
+}
+.open-party .actions {
+  margin-top: 20px;
+}
+.open-party .actions .btn.full {
+  margin: 0;
+}
+.room-entry-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.create-squad .account-login {
+  margin-bottom: 4px;
+}
+.create-squad .btn.primary {
+  margin-bottom: 0;
+}
+.create-squad .create-fields :is(input, select),
+.open-party .create-fields select {
+  height: 44px;
+  min-height: 44px;
+  margin: 0;
+}
+.create-squad .create-fields .field {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.game-target {
+  padding: 12px 14px;
+  background: var(--soft);
+  border-radius: 12px;
+  margin-bottom: 9px;
+}
+.game-target b {
+  overflow-wrap: anywhere;
+}
+.game-target .link {
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.game-target .game-probe {
+  margin-top: 10px;
+}
+.party-footer .game-target,
+.party-stage .game-target {
+  width: 100%;
+}
+.squadJoin .btn.full {
+  margin-top: 12px;
+}
+@media (max-width: 1010px) {
+  .sqCenter .sqHeading {
+    gap: 5px;
+  }
+  .sqCenter .sqHeading .btn {
+    padding-inline: 10px;
+  }
+  .party-stage {
+    grid-template-columns: 205px minmax(0, 1fr);
+  }
+  .party-footer.row {
+    padding-inline: 13px;
+    gap: 8px;
+  }
+  .party-footer .myprofile {
+    max-width: 116px;
+  }
+  .party-footer .myprofile .avatar {
+    max-width: 32px;
+    max-height: 32px;
+  }
+  .party-footer .room-link {
+    gap: 6px;
+  }
+  .party-footer .room-link .btn {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 910px) {
+  .party-footer .volume,
+  .party-footer > .dim {
+    display: none;
+  }
+  .sqCenter .sqHeading .room-link,
+  .party-footer .room-link {
+    flex-direction: column-reverse;
+    position: relative;
+    gap: 2px;
+    font-size: 12px;
+  }
+  .sqCenter .sqHeading .room-link:has(small) .btn {
+    height: 30px;
+  }
+  .sqCenter .sqHeading .room-link > small,
+  .party-footer .room-link > small {
+    margin-inline-end: 29px;
+    justify-content: center;
+  }
+  .sqCenter .sqHeading .room-link-toggle:focus-visible {
+    outline-offset: 1px;
+  }
+  .room-link > small {
+    font-size: 11px;
+  }
+  .room-link .row .icon {
+    width: 25px;
+  }
+  .room-link .row .btn {
+    font-size: 13px;
+    height: 35px;
+  }
+  .sqCenter .sqHeading:has(.room-link) .btn:not(.room-link-toggle) {
+    gap: 6px;
+    padding-inline: 6px;
+  }
+  .sqPeople {
+    display: none;
+  }
+}
+@media (max-height: 610px) {
+  /* Keep the three headers aligned when the active room dock appears. */
+  .club-home > :is(.sqNav, .sqCenter, .sqPeople) > .sqHeading {
+    min-height: 52px;
+  }
+  .sqForm {
+    padding-block: 6px 9px;
+  }
+  .sqNav .sqChannels {
+    padding: 9px;
+  }
+  .sqGroup {
+    margin-top: 12px;
+  }
+  .sqWelcome {
+    gap: 8px;
+  }
+  .sqNav .sqMe {
+    padding-block: 5px;
+  }
+  .sqForm small {
+    margin-top: 5px;
+  }
+  .party-stage aside {
+    padding-top: 10px;
+  }
+  .party-stage .roomname {
+    padding-bottom: 10px;
+  }
+  .party-stage .back-to-squad {
+    margin-bottom: 4px;
+  }
+  .party-footer {
+    min-height: 64px;
+  }
+}
+@media (max-width: 740px) {
+  .party-stage {
+    grid-template-columns: 175px minmax(0, 1fr);
+  }
+  .party-stage aside {
+    padding-inline: 8px;
+  }
+  .party-footer .myprofile div,
+  .party-footer .room-link svg:not(.lucide-circle-help) {
+    display: none;
+  }
+  .party-footer .btn {
+    font-size: 12px;
+    padding: 0 8px;
+  }
+  .party-footer .myprofile {
+    width: 34px;
+    flex: none;
+  }
+  .sqCenter .sqHeading {
+    font-size: 13px;
+  }
+  .sqCenter .sqHeading > .btn {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .club-home .club-empty.starter {
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px;
+  }
+  .starter .starter-symbol {
+    display: none;
+  }
+  .sqCenter .sqHeading .room-link .btn svg {
+    display: none;
+  }
+  .sqCenter .sqHeading .room-link .btn {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 660px) {
+  .sqCenter .sqHeading > .grow {
+    font-size: 0;
+  }
+  .sqCenter .sqHeading .room-link {
+    flex-shrink: 0;
+  }
+  .party-footer {
+    gap: 5px;
+    padding-inline: 6px;
+  }
+  .open-party .create-fields {
+    grid-template-columns: minmax(0, 1fr) 90px;
+  }
+}

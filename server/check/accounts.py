@@ -1,6 +1,7 @@
 """Exercise central account HTTP routes with simulated local mail only."""
 import argparse
 import base64
+import hashlib
 import hmac
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
@@ -196,7 +197,101 @@ class Accounts(unittest.TestCase):
             self.call("account/logout", token=token)
             self.call("account/me", token=token, status=401)
 
-    def test_application_persists_and_withdrawal_cannot_race_an_approval(self):
+    def test_chat_files_require_a_live_login_and_disappear_on_restart(self):
+        data = secrets.token_bytes(22 * 1024)
+        meta = dict(name=secrets.token_hex(12) + ".dat", size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with self.server(test=True):
+            owner = self.register("chat-owner@example.test")
+            guest = self.register("chat-guest@example.test")
+            token, peer = owner["token"], guest["token"]
+            target = {"userId": guest["user"]["id"]}
+            sender = {"userId": owner["user"]["id"]}
+            self.call("social/request", target, token)
+            self.call("social/accept", sender, peer)
+            self.call("social/list", token=peer)
+            room = self.call("rooms/create", {"name": "files"}, token)["room"]
+            base = {"roomId": room["id"]}
+            joined = self.call("rooms/join", self.call("rooms/invite", base, token), peer)
+            self.assertEqual(joined, dict(base, ok=True, status="member"))
+            reads = {}
+            for scope, to, source, action in [("rooms/", base, base, "hall"), ("social/", target, sender, "send")]:
+                key = self.call(scope + "prepare", dict(to, **meta), token)["id"]
+                part = dict(to, attachmentId=key, offset=0, data=base64.b64encode(data).decode())
+                self.call(scope + "upload", part, token)
+                read = dict(source, attachmentId=key, offset=0)
+                self.call(scope + "download", read, peer, status=400)
+                self.call(scope + action, dict(to, text="", attachmentId=key, nonce=secrets.token_hex(16)), token)
+                self.call(scope + "download", read, status=401)
+                result = self.call(scope + "download", read, peer)
+                self.assertTrue(base64.b64decode(result["data"]) == data)
+                reads[scope] = read
+            self.call("account/logout", token=peer)
+            for scope, read in reads.items():
+                self.call(scope + "download", read, peer, status=401)
+        db = (self.state / "accounts-test.sqlite3").read_bytes()
+        self.assertFalse(any(mark in db for mark in (data[:64], meta["name"].encode(), meta["sha256"].encode())))
+        with self.server(test=True):
+            peer = self.login("chat-guest@example.test")["token"]
+            self.assertEqual(self.call("rooms/hall", base, peer)["posts"], [])
+            self.assertEqual(self.call("social/inbox", token=peer)["messages"], [])
+            for scope, read in reads.items():
+                self.assertEqual(self.call(scope + "download", read, peer, status=400)["error"], "attachment_gone")
+
+    def test_player_ids_and_direct_invites_survive_upgrading_and_restarting(self):
+        with self.server(test=True):
+            owner = self.register("leader@example.test")
+            guest = self.register("guest@example.test")
+            token, player = owner["token"], guest["token"]
+            room = self.call("rooms/create", {"name": "existing"}, token)["room"]
+            base = {"roomId": room["id"]}
+            old = self.call("rooms/invite", base, token)
+        # Simulate the earlier schema with application-only invite hashes.
+        with closing(sqlite3.connect(self.state / "accounts-test.sqlite3")) as conn, conn:
+            conn.execute("DROP TABLE player_ids")
+            conn.execute("UPDATE room_invites SET token_hash=?", (hashlib.sha256(old["invite"].encode()).digest(),))
+        with self.server(test=True):
+            self.call("rooms/preview", old, player, status=404)
+            self.call("rooms/join", old, player, status=404)
+            mine = self.call("account/me", token=token)["user"]
+            other = self.call("account/me", token=player)["user"]
+            self.assertEqual((mine["id"], other["id"]), (owner["user"]["id"], guest["user"]["id"]))
+            self.assertRegex(mine["playerId"], r"^[1-9][0-9]{7}$")
+            self.assertRegex(other["playerId"], r"^[1-9][0-9]{7}$")
+            self.assertNotEqual(mine["playerId"], other["playerId"])
+            short = {"userId": other["playerId"]}
+            self.call("social/search", short, status=401)
+            found = self.call("social/search", short, token)["user"]
+            self.assertEqual(found, {k: other[k] for k in ("id", "name", "playerId")})
+            self.call("social/request", short, token)
+            request = self.call("social/list", token=player)["incoming"][0]
+            self.assertEqual(request["playerId"], mine["playerId"])
+            self.call("social/accept", {"userId": mine["id"]}, player)
+            invite = self.call("rooms/invite", base, token)
+            self.assertEqual(self.call("rooms/preview", invite, player), {"name": "existing"})
+            self.assertEqual(self.call("rooms/list", {}, player), {"rooms": [], "pending": []})
+        with self.server(test=True):
+            self.assertEqual(self.call("account/me", token=token)["user"], mine)
+            self.assertEqual(self.call("account/me", token=player)["user"], other)
+            self.assertEqual(self.call("social/list", token=token)["friends"][0]["playerId"], other["playerId"])
+            self.call("rooms/join", invite, status=401)
+            for _ in range(2):
+                self.assertEqual(self.call("rooms/join", invite, player), dict(base, ok=True, status="member"))
+            roster = self.call("rooms/get", base, token)
+            self.assertEqual(roster["pending"], [])
+            self.assertEqual({u["playerId"] for u in roster["members"]}, {mine["playerId"], other["playerId"]})
+            post = self.call("rooms/hall", dict(base, text="hi", nonce=secrets.token_hex(16)), player)
+            self.assertEqual(post["posts"][0]["playerId"], other["playerId"])
+        with self.server(test=True):
+            self.assertEqual(self.call("rooms/get", base, token)["members"], roster["members"])
+
+    def test_old_application_persists_and_withdrawal_cannot_race_an_approval(self):
+        def legacy_request(stamp):
+            # New invitations never create a pending request. Retain coverage
+            # for applications already present in an earlier account database.
+            with closing(sqlite3.connect(self.state / "accounts-test.sqlite3")) as conn, conn:
+                conn.execute("INSERT INTO room_members(room_id,user_id,status,joined) VALUES(?,?,'pending',?)",
+                             (room["id"], target, stamp))
+
         with self.server(test=True):
             owner = self.register("owner@example.test")["token"]
             applicant = self.register("player@example.test")
@@ -205,8 +300,7 @@ class Accounts(unittest.TestCase):
             outsider = self.register("outsider@example.test")["token"]
             room = self.call("rooms/create", {"name": "申请测试"}, owner)["room"]
             base = {"roomId": room["id"]}
-            invite = self.call("rooms/invite", base, owner)
-            self.call("rooms/join", invite, player)
+            legacy_request(1)
             listing = self.call("rooms/list", {}, player)
             self.assertEqual(listing["rooms"], [])
             request = listing["pending"][0]
@@ -222,7 +316,7 @@ class Accounts(unittest.TestCase):
             self.call("rooms/withdraw", old, player)
             self.call("rooms/withdraw", old, player)
             self.assertEqual(self.call("rooms/get", base, owner)["pending"], [])
-            self.call("rooms/join", invite, player)
+            legacy_request(2)
             current = self.call("rooms/list", {}, player)["pending"][0]
             self.assertGreater(current["requestedAt"], old["requestedAt"])
             self.call("rooms/withdraw", old, player)
@@ -255,8 +349,7 @@ class Accounts(unittest.TestCase):
             room = self.call("rooms/create", {"name": "会话测试"}, token)["room"]
             body = {"roomId": room["id"]}
             invitation = self.call("rooms/invite", body, token)
-            self.call("rooms/join", invitation, guest["token"])
-            self.call("rooms/approve", dict(body, userId=guest["user"]["id"]), token)
+            self.assertEqual(self.call("rooms/join", invitation, guest["token"])["status"], "member")
             host = self.call("rooms/claim", body, token)
             entry = "wss://api.weavora.test/ws#" + "Y" * 22
             self.call("rooms/publish", dict(body, invite=TEST_CENTER + "#" + "Y" * 22,
@@ -319,6 +412,11 @@ class Accounts(unittest.TestCase):
         with self.server(public="ws://8.8.8.8/ws", alias=TEST_CENTER, config=TEST_CONFIG):
             self.assertEqual(database.stat().st_mode & 0o777, 0o600)
             self.call(path, headers=TEST_PROXY, method="OPTIONS", status=204)
+            expected = {"login": "password", "rememberDays": 30, "mailConfigured": False}
+            for endpoint, headers in (("ip-test/account/status", TEST_PROXY), ("account/status", PROXY)):
+                self.assertEqual(self.call(endpoint, {}, headers=headers), expected)
+                self.call(endpoint, {"email":"test@example.test"}, headers=headers, status=400)
+                self.call(endpoint, {}, token="0"*64, headers=headers, status=400)
             self.call(path, headers=TEST_PROXY, status=401)
             self.call("account/me", headers=TEST_PROXY, status=403)
             self.call(path, headers={**PROXY, "Host": TEST_AUTHORITY}, status=403)
@@ -330,10 +428,10 @@ class Accounts(unittest.TestCase):
                           status=403)
             # The public test path still requires an SMTP provider. It cannot
             # write to the private loopback mailbox, or bypass verification.
-            self.call("ip-test/account/code", {"email": "test@example.test", "purpose": "login"},
+            self.call("ip-test/account/code", {"email": "test@example.test", "purpose": "register"},
                       headers=TEST_PROXY, status=503)
-            body = {"email": "test@example.test", "code": "000000"}
-            self.assertEqual(self.call("ip-test/account/login", body, headers=TEST_PROXY,
+            body = {"email": "test@example.test", "testCredential": "a" * 64, "code": "000000"}
+            self.assertEqual(self.call("ip-test/account/register", body, headers=TEST_PROXY,
                                        status=400)["error"], "invalid_code")
             self.assertEqual(self.call("ip-test/account/login", dict(body, password=self.password),
                                        headers=TEST_PROXY, status=400)["error"], "invalid_request")
@@ -375,6 +473,7 @@ class Accounts(unittest.TestCase):
                 for user in users:
                     uid = user["user"]["id"]
                     conn.execute("INSERT INTO users SELECT * FROM fixture.users WHERE id=?", (uid,))
+                    conn.execute("INSERT INTO player_ids SELECT * FROM fixture.player_ids WHERE user_id=?", (uid,))
                     conn.execute("INSERT INTO sessions SELECT * FROM fixture.sessions WHERE user_id=?", (uid,))
 
         def ip(path, body=None, token=None, status=200):
@@ -389,15 +488,16 @@ class Accounts(unittest.TestCase):
             seed("accounts.sqlite3", secure)
             self.call("account/me", token=token, headers=PROXY, status=401)
             ip("account/me", token=secure["token"], status=401)
-            ip("social/request", target, token)
+            public = {"userId": guest["user"]["playerId"]}
+            self.assertEqual(ip("social/search", public, token)["user"]["id"], target["userId"])
+            ip("social/request", public, token)
             ip("social/accept", {"userId": host["user"]["id"]}, peer)
             self.assertEqual(ip("social/list", {}, token)["friends"][0]["id"], target["userId"])
             self.call("social/search", target, secure["token"], headers=PROXY, status=404)
 
             room = ip("rooms/create", {"name": "IP test"}, token)["room"]
             base = {"roomId": room["id"]}
-            ip("rooms/join", ip("rooms/invite", base, token), peer)
-            ip("rooms/approve", {**base, **target}, token)
+            self.assertEqual(ip("rooms/join", ip("rooms/invite", base, token), peer), dict(base, ok=True, status="member"))
             claim = ip("rooms/claim", base, token)
             auth = dict(base, lease=claim["lease"])
             code = "#" + secrets.token_urlsafe(16)
@@ -420,12 +520,12 @@ class Accounts(unittest.TestCase):
             self.call("rooms/publish", publication, tls, headers=PROXY)
 
         # Disabling the endpoint cannot unlock the regular APIs. Re-enabling
-        # must preserve the saved room but invalidate old test credentials.
+        # preserves both the saved room and unexpired test sessions.
         with self.server(alias=TEST_CENTER):
             ip("account/me", token=token, status=403)
             self.call("account/me", token=secure["token"], headers=PROXY)
         with self.server(alias=TEST_CENTER, config=TEST_CONFIG):
-            ip("account/me", token=token, status=401)
+            ip("account/me", token=token)
             with closing(sqlite3.connect(self.state / "accounts-ip-test.sqlite3")) as conn:
                 self.assertEqual(conn.execute("SELECT id FROM rooms").fetchall(), [(room["id"],)])
 

@@ -32,7 +32,7 @@ test('blocked WAN reports both timeouts without exposing addresses and permits a
     }, invite)
     await host.evaluate((p, answer) => p.accept(answer), answer)
     await expect.poll(() => Math.min(a.blocked, b.blocked)).toBeGreaterThan(0)
-    const candidates = '房主　IPv4　·　队友　IPv4'
+    const candidates = '连接没有完成。'
     await page.clock.fastForward(25_100)
     expect(await host.evaluate((p) => p.room.state)).toMatchObject({
       phase: 'connected',
@@ -485,7 +485,7 @@ for (const scenario of [
         if (scenario === 'blocked') {
           expect(state.issue).toMatchObject({
             title: '没能和队友连上',
-            candidates: '房主　IPv4　·　队友　IPv4',
+            candidates: '连接没有完成。',
           })
           expect(JSON.stringify(state.issue)).not.toMatch(/8\.8\.8\.8|1\.1\.1\.1|应答|确认码/)
         } else expect(state.error).toContain('密码')

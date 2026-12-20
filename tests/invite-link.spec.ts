@@ -1,3 +1,5 @@
+import { expectPrivateUi } from './developerFixture'
+import { signIntoLobby } from './emailFixture'
 import { expect, test, type Page } from '@playwright/test'
 
 const code = 'abcdefghijklmnopqrstuv'
@@ -13,7 +15,13 @@ async function desktop(page: Page, firstInvite?: string, name = '') {
     ({ name }) => {
       localStorage.setItem(
         'weavora',
-        JSON.stringify({ name, signalMode: 'custom', server: 'wss://own.example.org/ws', stun: '' }),
+        JSON.stringify({
+          name,
+          center: 'wss://signal.example.org:8675/ws',
+          signalMode: 'custom',
+          server: 'wss://own.example.org/ws',
+          stun: '',
+        }),
       )
     },
     { name },
@@ -32,6 +40,7 @@ async function desktop(page: Page, firstInvite?: string, name = '') {
   })
   await page.goto('/#native=' + key)
   await expect.poll(() => reads).toBe(1)
+  if (name) await signIntoLobby(page, name, !firstInvite)
   return async (invite: string) => {
     next = invite
     const before = reads
@@ -148,14 +157,23 @@ test('online codes hide IPs and custom ports while preserving the chosen endpoin
           typeof parseSignalInvite(invite, true) === 'string'
         )
       }),
-      unchanged: unchanged.every((url) => signalInvite(url, code) === url + '#' + code),
+      hidden: unchanged.every((url) => {
+        const invitation = signalInvite(url, code)
+        const parsed = parseSignalInvite(invitation, url.startsWith('ws://192.'))
+        return (
+          /^WVI\.[\w-]+$/.test(invitation) &&
+          typeof parsed !== 'string' &&
+          parsed.url === url &&
+          parsed.code === code
+        )
+      }),
       invalid: invalid.filter((host) => typeof parseSignalInvite(host + '#' + code) !== 'string'),
     }
   }, code)
-  expect(result).toEqual({ valid: true, unchanged: true, invalid: [] })
+  expect(result).toEqual({ valid: true, hidden: true, invalid: [] })
 })
 
-test('a pasted WS invitation warns before connecting and never opens an HTTP page', async ({ page }) => {
+test('a pasted WS invitation cannot move a signed-in player to a different service', async ({ page }) => {
   const server = 'ws://101.42.1.164/ws'
   const attempts: string[] = []
   const frames: string[] = []
@@ -171,25 +189,23 @@ test('a pasted WS invitation warns before connecting and never opens an HTTP pag
     localStorage.setItem('weavora', JSON.stringify({ name: '访客', stun: '' }))
   })
   await page.goto('/')
+  await signIntoLobby(page, '队友')
   await button(page, '加入房间').click()
   const field = page.getByPlaceholder('房主发来的邀请')
   const confirm = button(page, '确认加入')
   await field.fill('http://101.42.1.164/#' + code)
   await expect(confirm).toBeDisabled()
   await field.fill(server + '#' + code)
-  await expect(confirm).toBeEnabled()
+  await expect(confirm).toBeDisabled()
   await field.fill(new URL(server).host + '#' + code)
-  await expect(confirm).toBeEnabled()
+  await expect(confirm).toBeDisabled()
   await field.fill('WVI.' + Buffer.from(server + '#' + code).toString('base64url'))
-  await expect(confirm).toBeEnabled()
-  await expect(page.locator('.invite-origin b')).toHaveText(new URL(server).host)
-  await expect(page.locator('.invite-origin')).toContainText('未加密')
+  await expect(confirm).toBeDisabled()
+  await expectPrivateUi(page, new URL(server).host)
+  await expect(page.locator('.invite-origin')).not.toContainText('未加密')
+  await expect(page.locator('.invite-origin')).toContainText('其他服务器')
   expect(attempts).toEqual([])
-  await confirm.click()
-  await expect.poll(() => frames.length).toBe(1)
-  expect(attempts).toEqual([server])
-  expect(JSON.parse(frames[0]).type).toBe('join')
-  expect(frames[0]).not.toContain(code)
+  expect(frames).toEqual([])
 })
 
 test('desktop cold activation waits for onboarding, coalesces duplicates and connects only after confirmation', async ({
@@ -197,15 +213,19 @@ test('desktop cold activation waits for onboarding, coalesces duplicates and con
 }) => {
   const requests: string[] = []
   await page.routeWebSocket(url, (ws) => {
-    ws.onMessage((text) => requests.push(String(text)))
+    ws.onMessage((text) => {
+      if (!/^[a-f0-9]{64}$/.test(String(text))) requests.push(String(text))
+    })
   })
   const activate = await desktop(page, invitation)
   await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
   await expect(page.locator('dialog')).toHaveCount(0)
-  await button(page, '匿名登录').click()
-  await page.getByPlaceholder('输入你的昵称').fill('邀请体验')
-  await button(page, '进入大厅').click()
-  await expect(page.locator('.invite-origin b')).toHaveText('signal.example.org:8675')
+  await signIntoLobby(page, '邀请体验', false)
+  await expect(button(page, '确认加入')).toBeEnabled()
+  await expectPrivateUi(page, 'signal.example.org:8675')
+  await expect(page.locator('#join-info')).toHaveValue(
+    'WVI.' + Buffer.from(url + '#' + code).toString('base64url'),
+  )
   expect(requests).toEqual([])
   const pwd = page.getByPlaceholder('有密码时填写')
   await pwd.fill('very-private')
@@ -222,11 +242,29 @@ test('desktop cold activation waits for onboarding, coalesces duplicates and con
   await button(page, '取消加入').click()
   expect(requests.length).toBe(1)
   await activate(invitation)
-  await expect(page.locator('.invite-origin b')).toHaveText('signal.example.org:8675')
+  await expect(button(page, '确认加入')).toBeEnabled()
+  await expectPrivateUi(page, 'signal.example.org:8675')
+  await expect(page.locator('#join-info')).toHaveValue(
+    'WVI.' + Buffer.from(url + '#' + code).toString('base64url'),
+  )
   await expect(pwd).toHaveValue('')
   const stored = await page.evaluate(() => localStorage.getItem('weavora')!)
   expect(JSON.parse(stored).server).toBe('wss://own.example.org/ws')
   expect(stored).not.toContain(code)
+})
+
+test('canceling a quick invite keeps the email draft and does not reopen it after sign-in', async ({
+  page,
+}) => {
+  await desktop(page, invitation)
+  await expect(page.getByRole('status')).toContainText('登录后继续加入房间')
+  const email = page.getByLabel('邮箱', { exact: true })
+  await email.fill('draft@example.test')
+  await button(page, '取消').click()
+  await expect(email).toHaveValue('draft@example.test')
+  await signIntoLobby(page, '玩家', false)
+  await expect(page.locator('.club-profile')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
 test('a native saved-room invite cannot replace or submit an unfinished sign-in', async ({ page }) => {
@@ -254,15 +292,17 @@ test('a native saved-room invite cannot replace or submit an unfinished sign-in'
   await email.clear()
   await expect(button(page, '登录')).toBeVisible()
   await activate(saved)
-  await expect(page.getByRole('dialog', { name: '确认邀请来源' })).toContainText('other.example.org')
+  await expect(page.getByRole('dialog', { name: '确认邀请来源' })).toContainText('其他服务器')
+  await expectPrivateUi(page, 'other.example.org')
   await button(page, '取消').click()
   await expect(password).toHaveValue('')
   expect(requests).toEqual([])
 })
 
 test('a running host stays in the current room and can revoke a single shared link', async ({ page }) => {
-  await page.routeWebSocket('wss://own.example.org/ws', (socket) => {
+  await page.routeWebSocket(url, (socket) => {
     socket.onMessage((raw) => {
+      if (/^[a-f0-9]{64}$/.test(String(raw))) return
       const { type, room } = JSON.parse(String(raw))
       if (type === 'create') socket.send(JSON.stringify({ type: 'created', room, owner: 'x', link: true }))
     })
@@ -274,12 +314,12 @@ test('a running host stays in the current room and can revoke a single shared li
   await expect(page.getByRole('status')).toContainText('切换房间前')
   await expect(page.locator('dialog')).toHaveCount(0)
   await button(page, '邀请队友').click()
-  const field = page.getByLabel('邀请链接', { exact: true })
+  const field = page.getByLabel('邀请', { exact: true })
   const first = await field.inputValue()
-  expect(first).toMatch(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
+  expect(first).toMatch(/^WVI\.[\w-]+$/)
   await expect(page.getByLabel('短码', { exact: true })).toHaveCount(0)
   await button(page, '撤销全部邀请').click()
-  await expect(field).toHaveValue(/^https:\/\/own\.example\.org\/#[\w-]{22}$/)
+  await expect(field).toHaveValue(/^WVI\.[\w-]+$/)
   await expect(field).not.toHaveValue(first)
   await button(page, '关闭弹窗').click()
   await expect(button(page, '离开房间')).toBeVisible()
@@ -289,9 +329,7 @@ test('incomplete invitations and invalid HTTPS links cannot initiate a connectio
   const hosts: string[] = []
   page.on('websocket', (ws) => hosts.push(ws.url()))
   await page.goto('/')
-  await button(page, '匿名登录').click()
-  await page.getByPlaceholder('输入你的昵称').fill('测试')
-  await button(page, '进入大厅').click()
+  await signIntoLobby(page, '测试')
   await button(page, '加入房间').click()
   const field = page.getByPlaceholder('房主发来的邀请')
   for (const input of [
@@ -315,6 +353,8 @@ test('incomplete invitations and invalid HTTPS links cannot initiate a connectio
   await password.fill('for-the-first-room-only')
   await field.fill(invitation.replace('signal.example.org', 'other.example.org'))
   await expect(password).toHaveValue('')
+  await expect(button(page, '确认加入')).toBeDisabled()
+  await field.fill('https://api.weavora.nullptr.work/#' + code)
   await expect(button(page, '确认加入')).toBeEnabled()
   await button(page, '关闭弹窗').click()
   expect(hosts.filter((url) => url.startsWith('wss:'))).toEqual([])
@@ -343,7 +383,10 @@ test('an unavailable signaling service offers manual entry and stops retrying af
 test('service capacity and an expired invitation produce distinct, sanitized errors', async ({ page }) => {
   const replies = ['房间已满，请稍后再试', 'untrusted ' + invitation]
   await page.routeWebSocket(url, (socket) => {
-    socket.onMessage(() => socket.send(JSON.stringify({ type: 'error', message: replies.shift() })))
+    socket.onMessage((raw) => {
+      if (!/^[a-f0-9]{64}$/.test(String(raw)))
+        socket.send(JSON.stringify({ type: 'error', message: replies.shift() }))
+    })
   })
   const activate = await desktop(page, undefined, '队友')
   for (const text of ['邀请服务正忙', '邀请可能已失效']) {
@@ -363,7 +406,7 @@ for (const trigger of [
   'pagehide',
 ]) {
   test('room handoff and desktop shutdown via ' + trigger, async ({ page }) => {
-    await page.routeWebSocket('wss://own.example.org/ws', () => {})
+    await page.routeWebSocket(url, () => {})
     await desktop(page, undefined, '风间')
     const titleBar = trigger === 'title bar with tray disabled'
     if (titleBar) {

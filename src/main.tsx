@@ -1,3 +1,6 @@
+import { CallFileWarning, fileRisk } from './FilePanel'
+import type { ActivitySpec } from './account'
+import { signalTicket } from './signalTicket'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
@@ -5,7 +8,6 @@ import {
   ArrowRight,
   ArrowLeft,
   LoaderCircle,
-  Mail,
   UsersRound,
   Cable,
   ChevronRight,
@@ -29,16 +31,18 @@ import {
 import { Voice } from './audio'
 import { PlayerGuide } from './PlayerGuide'
 import { GameHelp } from './GameHelp'
+import { GameAddresses } from './RoomLink'
 import { cleanFileCache } from './fileStorage'
 import { Room, deviceId } from './rtc'
 import { Preferences } from './Preferences'
-import { parseJoinLink, parseSignalInvite } from './inviteLink'
+import { parseSignalInvite } from './inviteLink'
+import { isPartyInvite, playerInvite } from './playerInvite'
 import { NumberApproval, NumberJoin, numberDigits, roomNumber } from './NumberInvite'
 import { InternetPanel } from './InternetPanel'
-import { defaultStun, servers, diagnose } from './stun'
+import { defaultStun, servers } from './stun'
 import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invitations'
-import { ConnectionReport, readConnectionReport } from './ConnectionReport'
+import { readConnectionReport } from './ConnectionReport'
 import { RoomView } from './RoomView'
 import { emptyLAN, GameLink, type LAN, localIPv6, native, post } from './platform'
 import { Avatar, err, Modal, readSettings, type Settings, Title, Toggle } from './shared'
@@ -50,18 +54,22 @@ import {
   type SavedRoom,
 } from './account'
 import { Login } from './Login'
+import { loginHome, selectedTestSite, selectLoginSite } from './accountSite'
+import { VersionTools } from './DeveloperTools'
 import { Language, ManageAccount } from './AccountPanel'
-import { ClubLobby } from './ClubLobby'
+import { clearRoomStars, ClubLobby } from './ClubLobby'
 import { JoinClub, NewRoom, RoomManager } from './ClubRooms'
 import { FriendsPanel, useFriends } from './Friends'
 import { clearAccountHistory } from './chatHistory'
 import { RoomLease } from './roomLease'
+import { useSoundThemes } from './soundThemes'
 import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
 import './style.css'
 import './account.css'
 import './light.css'
 import './login.css'
 
+import './party.css'
 void cleanFileCache()
 
 type Panel =
@@ -93,6 +101,13 @@ function App() {
   const [accountMuted, setAccountMuted] = useState(true)
   const [avatar, setAvatar] = useState('')
   const [history, setHistory] = useState(false)
+  const [squad, selectSquad] = useState<SavedRoom>()
+  const [focusVoice, focusRoom] = useState(false)
+  function browse(room?: SavedRoom) {
+    selectSquad(room)
+    setQuick(false)
+    focusRoom(false)
+  }
   const [quick, setQuick] = useState(false)
   const [restoring, restore] = useState(true)
   const restoringLogin = useRef<AbortController | undefined>(undefined)
@@ -108,19 +123,22 @@ function App() {
   }
   const activeAccount = useRef<AccountClient | undefined>(undefined)
   const opening = useRef<AbortController | undefined>(undefined)
+  const localPlay = quick && local.lanMode
   const p = client
     ? {
         ...local,
         ...client.profile.network,
+        ...(localPlay ? { stun: '' } : {}),
         avatar,
         history,
         muted: accountMuted,
         name: client.user.name,
         center: client.center,
-        lanMode: false,
+        lanMode: localPlay,
       }
     : local
-  const [first, setFirst] = useState(!p.name)
+  const first = !client
+  const [loginTarget, targetLogin] = useState(() => loginHome(local.center))
   const [editingLogin, setEditingLogin] = useState(false)
   const [panel, open] = useState<Panel>(''),
     [page, tab] = useState(0)
@@ -151,9 +169,10 @@ function App() {
     panel === 'join' && joinText.trim() && !manual && !number && !parseRoomInvite(joinText)
       ? parseSignalInvite(joinText, p.lanMode)
       : undefined
-  const invalidInvite = typeof target === 'string' || (!!number && (p.lanMode || !p.center))
-  const publicSignals = !p.lanMode && (p.signalMode === 'auto' || p.signalMode === 'node')
-  const server = p.lanMode || p.signalMode === 'off' ? '' : p.signalMode === 'auto' ? p.center : p.server
+  const otherCenter = !p.lanMode && !!target && typeof target !== 'string' && target.url !== p.center
+  const invalidInvite = otherCenter || typeof target === 'string' || (!!number && (p.lanMode || !p.center))
+  const publicSignals = !p.lanMode
+  const server = publicSignals ? p.center : ''
   const [name, setName] = useState(''),
     [max, setMax] = useState(4),
     [broadcast, publish] = useState(false)
@@ -169,6 +188,7 @@ function App() {
   const hosting = s && s.host === s.me
   const inviting = panel === 'invite' || panel === 'manualInvite' || panel === 'numberInvite'
   const inside = session && s?.phase === 'connected'
+  useSoundThemes(client, inside ? session.room : undefined, effective)
   const setting = (i: number) => {
     tab(i)
     open('settings')
@@ -191,49 +211,49 @@ function App() {
     }
   }
   function patch(v: Partial<Settings>) {
-    if (activeAccount.current !== client) return
+    if (!client || activeAccount.current !== client) return
     if (v.muted === false && (me?.silenced || session?.lease?.mine?.muted)) return notice(t('你已被禁言'))
 
     if (v.muted !== undefined) {
       setJoinMuted(false)
-      if (client) setAccountMuted(v.muted)
+      setAccountMuted(v.muted)
     }
     const next = { ...p, ...v }
     if (v.voiceQuality !== undefined) session?.room.setVoiceQuality(v.voiceQuality)
     if (v.stun !== undefined) session?.room.setStun(servers(v.stun))
     if ('name' in v || 'avatar' in v) session?.room.profile(next)
-    if (client && ('avatar' in v || 'history' in v || 'stun' in v || 'signalMode' in v || 'server' in v)) {
+    if ('avatar' in v || 'history' in v || 'stun' in v || 'signalMode' in v || 'server' in v) {
       setAvatar(next.avatar)
       setHistory(next.history)
       void client
         .setLocalProfile({
           avatar: next.avatar,
           history: next.history,
-          network: { signalMode: next.signalMode, server: next.server, stun: next.stun },
+          network: next.lanMode
+            ? client.profile.network
+            : { signalMode: next.signalMode, server: next.server, stun: next.stun },
         })
         .catch(() => notice(t('偏好保存失败，请检查本地存储权限')))
     }
-    // Login must not turn guest LAN discovery or Internet services on or off.
-    persist(
-      client
-        ? {
-            ...next,
-            name: local.name,
-            avatar: local.avatar,
-            history: false,
-            muted: local.muted,
-            center: local.center,
-            lanMode: local.lanMode,
-            signalMode: local.signalMode,
-            server: local.server,
-            stun: local.stun,
-          }
-        : next,
-    )
+    // Keep account-specific preferences and room identity out of shared device settings.
+    const lanMode = quick ? next.lanMode : local.lanMode
+    persist({
+      ...next,
+      name: '',
+      avatar: '',
+      history: false,
+      muted: true,
+      center: local.center,
+      lanMode,
+      signalMode: local.signalMode,
+      server: local.server,
+      stun: lanMode ? '' : local.lanMode ? defaultStun : local.stun,
+    })
     if ('deaf' in v) session?.room.flags({ deaf: next.deaf })
     void session?.voice.configure(v)
   }
   function leave(immediate = false) {
+    focusRoom(false)
     opening.current?.abort()
     opening.current = undefined
     const old = current.current
@@ -256,6 +276,7 @@ function App() {
           }
         } finally {
           await old.room.leave(immediate)
+          if (!immediate && old.lease && activeAccount.current === client) refreshRooms()
         }
       }
       leaving.current = end().catch((e) => notice(err(e)))
@@ -291,20 +312,22 @@ function App() {
     }
     activeAccount.current?.dispose()
     activeAccount.current = next
+    selectSquad(undefined)
     setClient(next)
     setAccountMuted(true)
     setToast('')
     setQuick(false)
     setAvatar(next.profile.avatar)
     setHistory(next.profile.history)
-    setFirst(false)
     setProblem(undefined)
     setJoin('')
     if (next.ipTest) {
       next.profile.network = {
+        // Keep the chosen IP pinned while restoring this account's own
+        // assistance preference. An empty string explicitly disables it.
         server: next.center,
         signalMode: 'node',
-        stun: local.lanMode ? defaultStun : local.stun,
+        stun: next.profile.network?.stun ?? (local.lanMode ? defaultStun : local.stun),
       }
     } else if (!next.profile.network && (local.center !== next.center || local.lanMode)) {
       next.profile.network = {
@@ -322,11 +345,18 @@ function App() {
     activeAccount.current = undefined
     previous.expired = undefined
     void leave()
-    setFirst(!local.name)
     setQuick(false)
+    selectSquad(undefined)
     setClient(undefined)
     focusContact(undefined)
-    if (!local.muted) persist({ ...local, muted: true })
+    if (!local.muted || local.name || local.avatar || local.history)
+      persist({ ...local, name: '', avatar: '', muted: true, history: false })
+    setIncoming('')
+    setFailedReport('')
+    setName('')
+    setGuestFirst(false)
+    setEditingLogin(false)
+    manageRoom({ roomId: '', invite: false })
     setAvatar('')
     setHistory(false)
     setJoin('')
@@ -337,6 +367,7 @@ function App() {
       previous.dispose()
       void previous.forget().catch(() => notice(t('本机登录信息清理失败，请检查存储权限。')))
       if (deleted) {
+        clearRoomStars(previous.center, previous.user.id)
         void clearAccountHistory(previous.center, previous.user.id).catch(() =>
           notice(t('无法清理本机聊天记录，请检查存储权限。')),
         )
@@ -353,10 +384,21 @@ function App() {
       })
     }
   }
+  function switchLoginSite(server: string) {
+    if (current.current || opening.current) return
+    if (client) logOut()
+    restoringLogin.current?.abort()
+    setPendingClub('')
+    setIncoming('')
+    setJoin('')
+    close()
+    if (!selectLoginSite(server)) notice(t('偏好保存失败，请检查本地存储权限'))
+    targetLogin(server)
+  }
   useEffect(() => {
     const controller = new AbortController()
     restoringLogin.current = controller
-    void restoreLogin(local.center, controller.signal)
+    void restoreLogin(loginTarget, controller.signal)
       .then((next) => {
         if (next && !controller.signal.aborted) accept(next)
       })
@@ -368,10 +410,15 @@ function App() {
   }, [])
   useEffect(() => {
     if (!client) return
+    void deviceId().catch((e) => {
+      if (activeAccount.current === client) notice(err(e))
+    })
     client.expired = () => {
       if (activeAccount.current === client) logOut(false, true)
     }
+    const stopExpiry = client.watchExpiry()
     return () => {
+      stopExpiry()
       client.expired = undefined
     }
   }, [client])
@@ -379,9 +426,9 @@ function App() {
     manageRoom({ roomId, invite })
     open('manageClub')
   }
-  async function enter(saved: SavedRoom) {
+  async function enter(saved: SavedRoom, spec: ActivitySpec, id?: string, prepared?: RoomLease) {
     if (!client || activeAccount.current !== client || quitting.current || current.current || opening.current)
-      return
+      return prepared?.close()
     const controller = new AbortController()
     opening.current = controller
     setProblem(undefined)
@@ -390,8 +437,19 @@ function App() {
     open('openingClub')
     try {
       await leaving.current
-      if (controller.signal.aborted) return
-      const lease = await RoomLease.acquire(client, saved.id, controller.signal)
+      if (controller.signal.aborted) return prepared?.close()
+      const lease =
+        prepared ??
+        (id
+          ? await RoomLease.acquire(client, id, controller.signal)
+          : await RoomLease.open(client, saved.id, spec, controller.signal))
+      if (
+        lease.details.room.kind !== 'voice' ||
+        lease.details.room.parentId !== (saved.parentId ?? saved.id)
+      ) {
+        await lease.close()
+        throw Error(t('邀请链接无效，请让房主重新发送'))
+      }
       if (
         controller.signal.aborted ||
         activeAccount.current !== client ||
@@ -414,7 +472,7 @@ function App() {
     }
   }
   function begin(host: boolean, approved?: string, lease?: RoomLease) {
-    if (current.current || quitting.current) return
+    if (!client || activeAccount.current !== client || current.current || quitting.current) return
     if (!lease && !host && parseRoomInvite(joinText)) return join(joinText)
     if (!lease && !host && number && !approved) {
       if (!invalidInvite) open('number')
@@ -426,7 +484,6 @@ function App() {
       if (!lease && !host && invalidInvite) return
       if (approved && p.lanMode) return
       const mute = !!lease || (!host && muteOnJoin)
-      const savedNode = !lease?.ipTest && p.signalMode === 'node' && server.startsWith('wss:')
       voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
         const active = current.current
         if (active?.voice === voice) active?.room.flags({ muted })
@@ -435,21 +492,15 @@ function App() {
       const room: Room = new Room(
         p,
         {
-          stun: p.lanMode ? [] : servers(p.stun),
-          localIPv6: native && p.discoverIPv6 && !p.lanMode ? localIPv6 : undefined,
-          server: lease && !savedNode ? lease.center : server,
-          center: lease?.center || p.center,
-          directory: lease
-            ? lease.ipTest
-              ? undefined
-              : savedNode
-                ? 'node'
-                : 'auto'
-            : publicSignals
-              ? p.signalMode === 'node'
-                ? 'node'
-                : 'auto'
-              : undefined,
+          stun: p.lanMode
+            ? lease
+              ? servers(client.profile.network?.stun ?? defaultStun)
+              : []
+            : servers(p.stun),
+          localIPv6: native && p.discoverIPv6 && (lease || !p.lanMode) ? localIPv6 : undefined,
+          server: lease || !p.lanMode ? client.center : '',
+          center: client.center,
+          signalTicket: lease || !p.lanMode ? (url) => signalTicket(client, url) : undefined,
           lan: !lease && discovery ? lan.local : '',
           allowLocal: !lease && p.lanMode,
           ...lease?.network(),
@@ -476,7 +527,7 @@ function App() {
           if (current.current?.room !== room) return
           void leave()
           notice(t('队友的连接发生变化，正在重新进入房间。'))
-          void enter(lease.details.room)
+          void enter(lease.details.room, { ...lease.details.room, kind: 'voice' }, lease.roomId)
         },
         removed: (message) => {
           if (current.current?.room !== room) return
@@ -529,11 +580,13 @@ function App() {
     }
   }, [])
   useEffect(() => {
-    if (!incoming || restoring || (first && !parseRoomInvite(incoming))) return
+    if (!incoming || restoring) return
+    const party = isPartyInvite(incoming)
+    if (first && party) return
     setIncoming('')
-    if (!parseJoinLink(incoming) && !parseRoomInvite(incoming))
-      return notice(t('邀请链接无效，请让房主重新发送'))
-    if (current.current) return notice(t('你已在房间或正在加入。切换房间前请先退出当前会话。'))
+    if (!party && !parseRoomInvite(incoming)) return notice(t('邀请链接无效，请让房主重新发送'))
+    if (current.current && !(parseRoomInvite(incoming) && current.current.lease))
+      return notice(t('你已在房间或正在加入。切换房间前请先退出当前会话。'))
     if (panel === 'join' && joinText === incoming) return
     if ((first && editingLogin) || (panel && !(panel === 'join' && !joinText)))
       return notice(t('请先完成当前操作，再打开邀请链接'))
@@ -574,20 +627,12 @@ function App() {
       if (!event.persisted) activeAccount.current?.endTemporarySession()
     }
     window.addEventListener('pagehide', unload)
-    void deviceId().catch((e) => notice(err(e)))
     return () => {
       window.removeEventListener('offline', update)
       window.removeEventListener('online', update)
       window.removeEventListener('pagehide', unload)
     }
   }, [])
-  useEffect(() => {
-    // Give players a chance to select LAN-only mode before contacting a node.
-    if (p.lanMode || !p.stun || !online || !inside) return
-    const probe = new AbortController()
-    void diagnose(servers(p.stun), probe.signal)
-    return () => probe.abort()
-  }, [p.lanMode, p.stun, online, inside])
   const discovery = native && p.lanMode && !first
   function refresh() {
     return post<LAN>('lan/state')
@@ -667,7 +712,7 @@ function App() {
     }
   }, [inside, p, joinMuted, silenced])
   function toggleGame() {
-    if (!native || !session || current.current !== session || !me) return
+    if (!native || !session || current.current !== session || !me || !inside) return
     if (game.current) {
       const previous = game.current
       game.current = null
@@ -699,7 +744,9 @@ function App() {
   }
   function join(text: string) {
     if (text.length > 64000) return notice(t('邀请过长'))
-    if (current.current || opening.current) return notice(t('切换房间前请先离开当前房间。'))
+    if (activeAccount.current !== client || (!client && !parseRoomInvite(text))) return
+    if (opening.current || (current.current && !(current.current.lease && parseRoomInvite(text))))
+      return notice(t('切换房间前请先离开当前房间。'))
     if (parseRoomInvite(text)) {
       setPendingClub(text.trim())
       pwd('')
@@ -711,44 +758,58 @@ function App() {
     open('join')
   }
   function create() {
+    if (!client || activeAccount.current !== client) return
     setName(t('{name}的房间', { name: p.name }))
     setMax(4)
     publish(false)
     open('create')
   }
+  const roomView =
+    inside && (!session.lease?.details.room.parentId || focusVoice) ? (
+      <RoomView
+        room={session.room}
+        voice={session.voice}
+        p={effective}
+        patch={patch}
+        notice={notice}
+        lease={session.lease}
+        social={session.lease ? social : undefined}
+        openChat={showFriends}
+        manage={
+          session.lease
+            ? () => manageClub(session.lease!.details.room.parentId ?? session.lease!.roomId)
+            : undefined
+        }
+        invite={(mode) =>
+          session.lease
+            ? manageClub(session.lease.details.room.parentId ?? session.lease.roomId, true)
+            : open(mode === 'number' ? 'numberInvite' : 'invite')
+        }
+        settings={setting}
+        leave={() => open('leave')}
+        game={toggleGame}
+        back={session.lease?.details.room.parentId ? () => focusRoom(false) : undefined}
+        gameDetails={() => open('game')}
+        loading={loading}
+      />
+    ) : undefined
   return (
     <main className={p.theme + (first ? ' first' : '')}>
       <Title notice={notice} closeToTray={p.closeToTray}>
-        {client?.ipTest && (
-          <span className="ip-test-badge gold row" title={new URL(client.center).host}>
-            <ShieldAlert size={14} />
-            {t('IP 测试模式')}
-          </span>
-        )}
-        {failedReport && !problem && !session && (
-          <ConnectionReport key={failedReport.length} source={failedReport} notice={notice} />
-        )}
         <Language compact />
         <button title={t('组队指南')} aria-haspopup="dialog" onClick={() => open('guide')}>
           <CircleHelp size={17} />
         </button>
-        {!restoring && !first && !inside && !client && !session && (
-          <button
-            className="header-action row"
-            onClick={() => {
-              setPendingClub('')
-              open('login')
-            }}
-          >
-            <Mail size={16} />
-            {t('邮箱登录')}
-          </button>
-        )}
-        {client && (inside || quick) && (
+        {client && (quick || (inside && (focusVoice || !squad || !session.lease?.details.room.parentId))) && (
           <button className="header-action row" aria-label={t('好友')} onClick={() => showFriends()}>
             <UsersRound size={16} />
             {t('好友')}
             {!!social.unread && <b className="pill">{social.unread}</b>}
+          </button>
+        )}
+        {!restoring && first && (
+          <button title={t('设置')} onClick={() => setting(3)}>
+            <Gear />
           </button>
         )}
         {!restoring && !first && (
@@ -764,7 +825,7 @@ function App() {
                   {online ? t('已联网') : t('已离线')}
                 </button>
                 <i className="divider" />
-                {(!client || quick) && (
+                {quick && (
                   <button className="user" onClick={() => setting(0)}>
                     <Avatar user={p} size={28} />
                     <b>{p.name}</b>
@@ -779,6 +840,19 @@ function App() {
         )}
       </Title>
       {panel === 'guide' && <PlayerGuide playing={!!inside} close={close} />}
+      {!client && panel === 'settings' && (
+        <Modal title={t('设置')} close={close}>
+          <div className="login-settings">
+            <Language />
+            <VersionTools
+              center={loginTarget}
+              signedIn={false}
+              notice={notice}
+              switchSite={switchLoginSite}
+            />
+          </div>
+        </Modal>
+      )}
       {restoring ? (
         <div className="club-loading">
           <LoaderCircle className="spin" />
@@ -807,45 +881,96 @@ function App() {
           </div>
           <div className="auth-pane">
             {panel !== 'login' && (
-              <Login
-                center={p.center}
-                accept={accept}
-                close={close}
-                notice={notice}
-                onEditing={setEditingLogin}
-                enterGuest={(profile) => {
-                  patch(profile)
-                  setFirst(false)
-                }}
-              />
+              <div className="auth-content">
+                {incoming && (
+                  <div className="auth-invite-note row">
+                    <span className="grow" role="status">
+                      {t('登录后继续加入房间')}
+                    </span>
+                    <button type="button" className="link" onClick={() => setIncoming('')}>
+                      {t('取消')}
+                    </button>
+                  </div>
+                )}
+                <Login
+                  embedded
+                  key={loginTarget}
+                  center={loginTarget}
+                  accept={accept}
+                  close={close}
+                  notice={notice}
+                  onEditing={setEditingLogin}
+                />
+                {!editingLogin && !incoming && (
+                  <details className="auth-paste">
+                    <summary>{t('粘贴房间邀请')}</summary>
+                    <form
+                      className="paste row"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        if (parseRoomInvite(joinText)) return join(joinText)
+                        if (isPartyInvite(joinText)) {
+                          setIncoming(joinText.trim())
+                          setJoin('')
+                        } else notice(t('邀请链接无效，请让房主重新发送'))
+                      }}
+                    >
+                      <input
+                        aria-label={t('房间号或邀请')}
+                        placeholder={t('粘贴完整邀请')}
+                        autoComplete="off"
+                        value={playerInvite(joinText, p.lanMode)}
+                        onChange={(e) => setJoin(e.target.value)}
+                        maxLength={64000}
+                      />
+                      <button className="link" disabled={!joinText.trim()}>
+                        {t('加入')} <ArrowRight />
+                      </button>
+                    </form>
+                  </details>
+                )}
+              </div>
             )}
           </div>
         </div>
-      ) : inside ? (
-        <RoomView
-          room={session.room}
-          voice={session.voice}
-          p={effective}
-          patch={patch}
-          notice={notice}
-          lease={session.lease}
-          social={session.lease ? social : undefined}
-          openChat={showFriends}
-          manage={session.lease ? () => manageClub(session.lease!.roomId) : undefined}
-          invite={(mode) =>
-            session.lease
-              ? manageClub(session.lease.roomId, true)
-              : open(mode === 'number' ? 'numberInvite' : 'invite')
-          }
-          settings={setting}
-          leave={() => open('leave')}
-          game={toggleGame}
-          gameDetails={() => open('game')}
-          loading={loading}
-        />
+      ) : inside && !session.lease?.details.room.parentId ? (
+        roomView
       ) : client && !quick ? (
         <ClubLobby
-          {...{ client, avatar, revision, enter }}
+          {...{ client, avatar, revision, squad, browse, social, notice }}
+          roomView={roomView}
+          enter={browse}
+          start={(parent, spec, id, replacement) => {
+            if (activeAccount.current !== client || quitting.current || opening.current) {
+              void replacement?.lease.close()
+              return
+            }
+            if (replacement) {
+              if (current.current?.lease?.roomId !== replacement.from) return void replacement.lease.close()
+              void leave()
+            }
+            void enter(parent, spec, id, replacement?.lease)
+          }}
+          chat={showFriends}
+          voice={
+            session?.lease?.details.room.kind === 'voice'
+              ? {
+                  stopShare:
+                    s?.screen?.local || s?.screen?.picking ? () => session.room.screens.stop() : undefined,
+                  room: session.lease.details.room,
+                  engine: session.room,
+                  muted: effective.muted,
+                  silenced,
+                  toggle: () => patch({ muted: !effective.muted }),
+                  focus: () => focusRoom(true),
+                  leave: () => open('leave'),
+                  game: toggleGame,
+                  gameDetails: () => open('game'),
+                  loading,
+                  warning: session.lease.warning || s?.signalError || '',
+                }
+              : undefined
+          }
           unread={social.unread}
           friendsOnline={social.friends.filter((f) => f.online).length}
           create={() => open('newClub')}
@@ -853,11 +978,13 @@ function App() {
             setPendingClub('')
             open('joinClub')
           }}
+          invite={(r) => manageClub(r.id, true)}
           manage={(r) => manageClub(r.id)}
           friends={() => showFriends()}
           account={() => open('account')}
           audio={() => setting(1)}
           quick={() => {
+            if (current.current) return notice(t('切换房间前请先离开当前房间。'))
             setQuick(true)
             setJoin('')
           }}
@@ -902,7 +1029,7 @@ function App() {
             <Ticket size={20} />
             <input
               aria-label={p.lanMode ? t('完整邀请') : t('房间号或邀请')}
-              value={joinText}
+              value={playerInvite(joinText, p.lanMode)}
               onChange={(e) => setJoin(e.target.value)}
               placeholder={p.lanMode ? t('粘贴完整邀请') : t('输入九位房间号或粘贴完整邀请')}
               maxLength={64000}
@@ -991,10 +1118,9 @@ function App() {
       )}
       {panel === 'login' && !client && (
         <Login
-          key={pendingClub}
-          center={p.center}
+          key={pendingClub || loginTarget}
+          center={loginTarget}
           invitedCenter={parseRoomInvite(pendingClub)?.center}
-          nickname={p.name}
           close={() => {
             setPendingClub('')
             close()
@@ -1014,14 +1140,29 @@ function App() {
         />
       )}
       {client && panel === 'friends' && (
-        <FriendsPanel {...{ client, social, notice, close, join }} initialId={contact} />
+        <FriendsPanel
+          {...{ client, social, notice, close, join }}
+          initialId={contact}
+          call={
+            inside && session.lease?.details.room.kind === 'voice'
+              ? {
+                  room: session.room,
+                  show: () => {
+                    close()
+                    focusRoom(true)
+                  },
+                }
+              : undefined
+          }
+        />
       )}
       {client && panel === 'newClub' && (
-        <NewRoom {...{ client, notice, close, enter }} refresh={refreshRooms} />
+        <NewRoom {...{ client, notice, close }} enter={browse} refresh={refreshRooms} />
       )}
       {client && panel === 'joinClub' && (
         <JoinClub
-          {...{ client, notice, enter }}
+          {...{ client, notice }}
+          enter={browse}
           close={() => {
             setPendingClub('')
             close()
@@ -1037,17 +1178,25 @@ function App() {
       {client && panel === 'manageClub' && (
         <RoomManager
           {...{ client, notice, close }}
+          sendInvite={(id, text) => social.feed.send(id, text)}
+          voiceHost={
+            session?.lease?.details.room.parentId === manage.roomId ? session.lease.claim.hostId : undefined
+          }
           roomId={manage.roomId}
           tab={manage.invite ? 'invite' : 'members'}
           refresh={refreshRooms}
-          friends={social.friends}
-          onUpdate={() => void session?.lease?.refresh()}
+          social={social}
+          openChat={showFriends}
+          onUpdate={() => {
+            void session?.lease?.refresh()
+          }}
           finished={() => {
-            if (session?.lease) void leave()
+            if (session?.lease?.details.room.parentId === manage.roomId) void leave()
+            if (squad?.id === manage.roomId) browse()
           }}
         />
       )}
-      {panel === 'openingClub' && (
+      {client && panel === 'openingClub' && (
         <Modal title={t('正在进入房间')} close={() => void leave()}>
           <p className="row">
             <LoaderCircle className="spin" />
@@ -1058,20 +1207,23 @@ function App() {
           </button>
         </Modal>
       )}
-      {(panel === 'settings' || panel === 'inviteNetwork') && (
+      {client && (panel === 'settings' || panel === 'inviteNetwork') && (
         <Preferences
           client={client}
           settings={effective}
+          allowLan={quick}
           patch={patch}
           notice={notice}
           close={panel === 'inviteNetwork' ? () => open('manualInvite') : close}
           initial={panel === 'inviteNetwork' ? 2 : page}
+          diagnostics={[...(session ? [session.room] : []), ...(failedReport ? [failedReport] : [])]}
+          switchSite={session || opening.current ? undefined : switchLoginSite}
           voice={session?.voice}
           ip={me?.game ? me.ip : ''}
         />
       )}
-      {panel === 'scan' && <Scan close={close} done={join} notice={notice} />}
-      {(panel === 'create' || panel === 'join') && (
+      {client && panel === 'scan' && <Scan close={close} done={join} notice={notice} />}
+      {client && (panel === 'create' || panel === 'join') && (
         <Modal title={panel === 'create' ? t('创建房间') : t('加入房间')} close={close}>
           <form
             className={panel === 'join' ? 'join-form' : 'create-form'}
@@ -1109,7 +1261,7 @@ function App() {
                   <Toggle label={t('让同一网络的玩家看到房间')} value={broadcast} onChange={publish} />
                 )}
                 {broadcast && (
-                  <small>{t('同一网络里的人都能看到房间名和邀请，可能包括 VPN 用户。建议设置密码。')}</small>
+                  <small>{t('连上这个网络的人都能看到房间名和邀请。只想让朋友进来？请设置房间密码。')}</small>
                 )}
               </>
             ) : (
@@ -1128,12 +1280,15 @@ function App() {
                   required
                   placeholder={p.lanMode ? t('粘贴房主发来的邀请') : t('九位房间号或房主发来的邀请')}
                   maxLength={64000}
-                  value={joinText}
-                  onChange={(e) => editInvite(e.target.value)}
+                  value={playerInvite(joinText, p.lanMode)}
+                  onChange={(e) => {
+                    const text = e.target.value
+                    // A squad invite has its own preview and one explicit confirmation.
+                    if (parseRoomInvite(text)) join(text)
+                    else editInvite(text)
+                  }}
                 />
-                {parseRoomInvite(joinText) ? (
-                  <p>{t('这是保存的房间，使用邮箱登录后可申请加入。')}</p>
-                ) : number ? (
+                {number ? (
                   <div className="invite-origin">
                     {p.lanMode ? (
                       <small className="diagnostic-error">
@@ -1141,19 +1296,15 @@ function App() {
                       </small>
                     ) : p.center ? (
                       <>
-                        <div className="row join-source">
-                          {t('邀请服务')}
-                          <b dir="ltr">{new URL(p.center).host}</b>
-                        </div>
                         <small>{t('申请后，请和房主核对六位校验码。')}</small>
-                        {p.center.startsWith('ws:') && (
+                        {p.center.startsWith('ws:') && !selectedTestSite(p.center) && (
                           <small className="diagnostic-error">
                             {t('连接未加密，邀请信息可能被窃取或篡改。')}
                           </small>
                         )}
                       </>
                     ) : (
-                      <small className="diagnostic-error">{t('请先在网络设置中检查中心服务器地址。')}</small>
+                      <small className="diagnostic-error">{t('暂时无法连接，请检查网络后重试。')}</small>
                     )}
                   </div>
                 ) : partialNumber ? (
@@ -1165,18 +1316,23 @@ function App() {
                 ) : (
                   target && (
                     <>
-                      <div className="invite-origin">
-                        <div className="row join-source">
-                          {t('本次邀请来自')}
-                          <b dir="ltr">{target.host}</b>
-                        </div>
-                        {!p.lanMode && target.url.startsWith('ws:') && (
+                      {otherCenter ? (
+                        <div className="invite-origin">
                           <small className="diagnostic-error">
-                            {t('连接未加密，邀请信息可能被窃取或篡改。')}
+                            {t('这份邀请来自其他服务器。请和队友使用同一服务器后再试。')}
                           </small>
-                        )}
-                        {!p.lanMode && <small>{t('请核对地址，确认后仅本次使用该服务。')}</small>}
-                      </div>
+                        </div>
+                      ) : (
+                        !p.lanMode &&
+                        target.url.startsWith('ws:') &&
+                        !selectedTestSite(target.url) && (
+                          <div className="invite-origin">
+                            <small className="diagnostic-error">
+                              {t('连接未加密，邀请信息可能被窃取或篡改。')}
+                            </small>
+                          </div>
+                        )
+                      )}
                       <AddressHint value={target.url} />
                     </>
                   )
@@ -1201,16 +1357,12 @@ function App() {
                 maxLength={128}
               />
             </label>
-            {panel === 'create' && !p.lanMode && !server && (
-              <small>{t('你已选择手动邀请。建房后需要和队友互发邀请码。')}</small>
+            {panel === 'create' && server.startsWith('ws:') && !selectedTestSite(server) && (
+              <p className="diagnostic-error">
+                {t('邀请服务连接未加密，邀请信息可能被窃取或篡改。')}
+                {publicSignals && t('请核对校验码。')}
+              </p>
             )}
-            {panel === 'create' &&
-              (server.startsWith('ws:') || (publicSignals && p.center.startsWith('ws:'))) && (
-                <p className="diagnostic-error">
-                  {t('邀请服务连接未加密，邀请信息可能被窃取或篡改。')}
-                  {publicSignals && t('请核对校验码。')}
-                </p>
-              )}
             {p.lanMode ? (
               <small>{t('仅限同一网络。要邀请异地队友，请在大厅切回在线联机。')}</small>
             ) : (
@@ -1238,26 +1390,16 @@ function App() {
                 ))}
               <div className="row hint">
                 <ShieldAlert size={16} />
-                {t('只和信任的人组队，队友可能看到你的 IP 地址。')}
+                {t('只和信任的人组队，队友可能看到你的网络地址。')}
               </div>
               <div className="row hint">
                 <Waypoints size={16} />
-                {t('队友间直连失败时，可能会用你的带宽自动中转。')}
+                {t('队友互相连不上时，你的电脑可能会用一部分网速帮忙连接。')}
               </div>
               {!p.lanMode && (p.stun || (panel === 'create' && server) || (panel === 'join' && !manual)) && (
                 <details>
                   <summary>{t('连接与隐私')}</summary>
-                  {panel === 'create' && publicSignals && (
-                    <p>
-                      {t(
-                        '织界会向中心服务器申请房间号，并通过邀请服务帮队友加入。可在网络设置中改为手动邀请。',
-                      )}
-                    </p>
-                  )}
-                  {panel === 'create' && !publicSignals && server && (
-                    <p>{t('本次使用自定义邀请服务　{host}', { host: new URL(server).host })}</p>
-                  )}
-                  {panel === 'join' && !manual && (
+                  {(panel === 'create' || !manual) && (
                     <p>{t('使用房间号或链接时，织界会联系对应的邀请服务，帮助你找到房主。')}</p>
                   )}
                   {p.stun && (
@@ -1265,7 +1407,7 @@ function App() {
                       {p.stun === defaultStun
                         ? t('默认使用小米、芒果 TV 和哔哩哔哩提供的联机辅助')
                         : t('已启用自选的联机辅助服务')}
-                      {t('。服务方能看到你的 IP 地址，可在网络设置中关闭此功能。')}
+                      {t('。服务方能看到你的网络地址，可在网络设置中关闭此功能。')}
                     </p>
                   )}
                 </details>
@@ -1281,9 +1423,10 @@ function App() {
           </form>
         </Modal>
       )}
-      {panel === 'number' && number && (
+      {client && panel === 'number' && number && (
         <NumberJoin
-          center={p.center}
+          signalTicket={(url) => signalTicket(client, url)}
+          center={client.center}
           number={number}
           close={close}
           retry={() => {
@@ -1309,8 +1452,6 @@ function App() {
       {problem && !panel && (
         <ConnectionProblem
           issue={problem}
-          report={session?.room || failedReport}
-          notice={notice}
           host={!!inside}
           close={() => setProblem(undefined)}
           settings={() => {
@@ -1350,7 +1491,7 @@ function App() {
       {panel === 'leave' && s && (
         <Modal title={t('离开房间？')} close={close}>
           {session?.lease ? (
-            <p>{t('离开会断开语音和游戏联机。房间和成员都会保留，你随时可以回来。')}</p>
+            <p>{me?.game || loading ? t('语音和游戏联机将同时断开。') : t('离开后仍在小队里。')}</p>
           ) : (
             hosting && (
               <p>
@@ -1363,27 +1504,23 @@ function App() {
             )
           )}
           {!session?.lease && <p>{t('你的语音和游戏联机会断开，本机的聊天记录会清除。')}</p>}
+          {session && <CallFileWarning room={session.room} notice={notice} />}
           <div className="row actions">
             <button className="btn" onClick={close}>
               {t('取消')}
             </button>
             <button className="btn danger" onClick={() => void leave()}>
-              {t('确认离开')}
+              {fileRisk(session?.room).atRisk ? t('放弃文件并离开') : t('确认离开')}
             </button>
           </div>
         </Modal>
       )}
-      {panel === 'game' && (
+      {client && panel === 'game' && (
         <Modal title={t('联机详情')} close={close}>
-          {me?.game && (
-            <div className="invite-origin">
-              <span>{t('我的游戏地址')}</span>
-              <b>{me.ip}</b>
-            </div>
-          )}
+          {session && <GameAddresses room={session.room} notice={notice} />}
           <p>
             {native
-              ? t('双方点「开始连接」后，直接在游戏里建房或加入。只聊天或开麦无需连接。')
+              ? t('双方开启联机后，一人在游戏里建房，其他人从局域网列表加入。')
               : t('请在 Windows 电脑版中开启游戏联机。')}
           </p>
           <GameHelp />
@@ -1396,15 +1533,15 @@ function App() {
               </p>
               <p>{t('需要 Windows 管理员授权，离开房间后自动关闭联机。')}</p>
               <details className="game-details">
-                <summary>{t('查看技术细节')}</summary>
+                <summary>{t('联机时会用到哪些信息？')}</summary>
                 <p>
                   {t(
-                    '织界使用 Wintun 为本房间创建临时虚拟网卡。游戏地址是你的虚拟 IP，部分游戏还需要填写端口。联机测试只在虚拟 IP 的 UDP 45320 端口响应队友。',
+                    '织界为你分配临时游戏地址。游戏里找不到房间时，可以尝试填写房主的游戏地址。只有同房队友能发起联机测试。',
                   )}
                 </p>
                 <p>
                   {t(
-                    '自动搜房仅在联机期间检查本机的游戏搜房请求和 UDP 6112 端口所属的程序。程序名称、路径和进程号不会发给队友。',
+                    '只有在联机时，织界才会检查这台电脑上哪些游戏正在搜房。不会把程序名称、位置或编号发给队友。',
                   )}
                 </p>
               </details>

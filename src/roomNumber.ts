@@ -83,6 +83,7 @@ function connect(
   hello: (key: string) => Packet,
   receive: (msg: Packet, own: Identity) => void,
   failed: (message: string) => void,
+  signalTicket?: (url: string) => Promise<string>,
 ) {
   let socket: WebSocket | undefined
   let stopped = false
@@ -111,9 +112,15 @@ function connect(
     const pair = await crypto.subtle.generateKey(curve, false, ['deriveBits'])
     const key = encode(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)))
     if (stopped) return
+    const ticket = await signalTicket?.(center)
+    if (stopped) return
     const first = hello(key)
     const ws = (socket = new WebSocket(center))
-    ws.onopen = () => send(first)
+    ws.onopen = () => {
+      if (stopped) return
+      if (ticket) ws.send(ticket)
+      send(first)
+    }
     ws.onclose = ws.onerror = () => fail(unavailable)
     ws.onmessage = ({ data }) => {
       if (stopped) return
@@ -153,6 +160,7 @@ export function publishNumber(
   url: string,
   code: string,
   update: (number: string, requests: NumberRequest[], error?: string) => void,
+  signalTicket?: (url: string) => Promise<string>,
 ) {
   let number = ''
   type Entry = { timer: number; expires: number; approval?: Approval; sending?: boolean }
@@ -222,8 +230,9 @@ export function publishNumber(
     receive,
     (error) => {
       clear()
-      update('', [], t(error))
+      update('', [], error)
     },
+    signalTicket,
   )
   return {
     stop() {
@@ -256,6 +265,7 @@ export function requestNumber(
   number: string,
   progress: (check: string, url: string) => void,
   signal: AbortSignal,
+  signalTicket?: (url: string) => Promise<string>,
 ): Promise<{ url: string; code: string }> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
@@ -281,6 +291,7 @@ export function requestNumber(
       if (!requestId(msg.id)) throw Error()
       if (!approval) {
         if (msg.type !== 'waiting' || typeof msg.key !== 'string' || !publicNode(msg.url)) throw Error()
+        if (signalTicket && msg.url !== new URL('/ws', center).href) return fail(invalid)
         if (!permittedNode(center, msg.url)) return fail('房主的邀请服务未加密，请房主换用加密服务重新建房。')
         id = msg.id
         url = msg.url
@@ -309,7 +320,7 @@ export function requestNumber(
           () => fail(invalid),
         )
     }
-    const channel = connect(center, (key) => ({ type: 'request', number, key }), receive, fail)
+    const channel = connect(center, (key) => ({ type: 'request', number, key }), receive, fail, signalTicket)
     signal.addEventListener('abort', abort, { once: true })
   })
 }

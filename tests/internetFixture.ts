@@ -22,8 +22,9 @@ export async function simulateInternet(
         }
         window.WebSocket = class extends WebSocket {
           constructor(url: string | URL) {
-            if (String(url) !== node) throw Error('Unexpected signaling endpoint')
-            super(signal)
+            const numbers = String(url) === new URL('/numbers', node).href
+            if (String(url) !== node && !numbers) throw Error('Unexpected signaling endpoint')
+            super(numbers ? new URL('/numbers', signal) : signal)
           }
         }
         window.RTCPeerConnection = class extends RTCPeerConnection {

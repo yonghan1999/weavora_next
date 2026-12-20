@@ -139,10 +139,10 @@ http {{
                     self.assertEqual(res.getheader("Access-Control-Allow-Origin"), headers["Origin"])
                 return res.read(65536)
 
-    def check_shared_paths(self):
+    def check_shared_paths(self, center=True):
         for port in (self.http, self.https):
             self.request(port, "/healthz", 204)
-            self.request(port, "/ws", 101, upgrade=True)
+            self.request(port, "/ws", 101 if center and port == self.https else 403, upgrade=True)
             self.assertEqual(self.request(port, "/original", 200), b"Original site")
         self.assertEqual(self.request(self.http, "/", 200), b"Original site")
         self.assertIn(b"weavora://join", self.request(self.https, "/", 200))
@@ -153,7 +153,7 @@ class NginxTest(ProxyCase):
         self.launch(center=True)
         self.check_shared_paths()
         for port in (self.http, self.https):
-            self.request(port, "/numbers", 101, upgrade=True)
+            self.request(port, "/numbers", 101 if port == self.https else 403, upgrade=True)
             self.assertEqual(self.request(port, "/v1/ip-test/account/me", 200, post="{}"), b"Original site")
             nodes = json.loads(self.request(port, "/v1/nodes", 200))["nodes"]
             self.assertEqual([n["url"] for n in nodes if n["official"]], [PUBLIC, ALIAS])
@@ -171,7 +171,7 @@ class NginxTest(ProxyCase):
 
     def test_node_preserves_existing_site_on_center_paths(self):
         self.launch(center=False)
-        self.check_shared_paths()
+        self.check_shared_paths(center=False)
         for port in (self.http, self.https):
             for path in ("/numbers", "/v1/nodes", "/v1/register", "/v1/heartbeat",
                          "/v1/account/login", "/v1/account/register", "/v1/account/reset",
@@ -200,6 +200,9 @@ class IpTestNginxTest(ProxyCase):
     def test_ip_site_only_exposes_isolated_post_and_preflight(self):
         self.launch(center=True)
         self.check_shared_paths()
+        for path in ("/ws", "/numbers"):
+            self.request(self.http, path, 101, host=self.authority, upgrade=True)
+            self.request(self.http, path, 403, host=HOST + ":80", upgrade=True)
         for resource in ("account/me", "rooms/list", "social/list"):
             path = "/v1/ip-test/" + resource
             self.request(self.http, path, 204, host=self.authority, method="OPTIONS")

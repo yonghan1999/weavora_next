@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -11,23 +12,30 @@ import {
   X,
 } from 'lucide-react'
 import type { RoomEngine } from './contract'
+import { callNames } from './playerNames'
 import { eligibleSize } from './fileAssist'
 import { canChooseFile } from './fileStorage'
+import { chatFileLimit } from './fileName'
 import type { FileTransfer } from './fileTransfers'
 import { err, Modal, type Notice } from './shared'
-import { t } from './i18n'
+import { locale, t } from './i18n'
 import './filePanel.css'
 
 type Props = { room: RoomEngine; notice: Notice }
 
 const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
 function size(bytes: number) {
+  const total = bytes
   let unit = 0
   while (bytes >= 1024 && unit < units.length - 1) {
     bytes /= 1024
     unit++
   }
-  return Number(bytes.toFixed(2)) + ' ' + units[unit]
+  const rounded = Number(bytes.toFixed(2))
+  // Do not tell a player their over-limit file is the size of the limit.
+  if (unit === 2 && rounded === chatFileLimit / 1024 ** 2 && total > chatFileLimit)
+    return total.toLocaleString(locale()) + ' B'
+  return rounded + ' ' + units[unit]
 }
 
 function remaining(seconds: number) {
@@ -38,6 +46,45 @@ function remaining(seconds: number) {
 
 function active(f: FileTransfer) {
   return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(f.status)
+}
+
+export function fileRisk(room?: RoomEngine) {
+  const files = room?.state.transfers ?? []
+  const unsaved = files.filter((f) => f.blob && f.downloadRequestedAt === undefined)
+  const ongoing = files.filter(active)
+  const requested = files.filter((f) => f.blob && f.downloadRequestedAt !== undefined)
+  const signature = JSON.stringify([unsaved.map((f) => f.id), ongoing.map((f) => f.id)])
+  return { unsaved, ongoing, requested, signature, atRisk: !!(ongoing.length || unsaved.length) }
+}
+
+// Call transfers are ephemeral. The browser can report a download request,
+// but only the player can verify that a file was actually saved.
+export function CallFileWarning({ room, notice }: Props) {
+  const [open, view] = useState(false)
+  const { ongoing, unsaved, requested } = fileRisk(room)
+  const first = unsaved[0] ?? ongoing[0] ?? requested[0]
+  if (!first && !open) return null
+  return (
+    <div className="exitFiles">
+      <div role="alert">
+        {!!unsaved.length && <p>{t('还有 {n} 个文件待保存，离开后会丢失。', { n: unsaved.length })}</p>}
+        {!!ongoing.length && (
+          <p>{t('还有 {n} 个文件在传输或等待确认，离开会中断。', { n: ongoing.length })}</p>
+        )}
+        {!!requested.length && <p>{t('已请求下载，请确认文件已保存再离开。')}</p>}
+      </div>
+      <button type="button" className="btn" onClick={() => view(true)}>
+        {unsaved.length ? t('查看并保存') : t('查看文件传输')}
+      </button>
+      {open &&
+        createPortal(
+          <Modal title={t('文件传输')} close={() => view(false)}>
+            <Transfers room={room} notice={notice} first={first?.id} />
+          </Modal>,
+          document.querySelector('main') ?? document.body,
+        )}
+    </div>
+  )
 }
 
 function status(f: FileTransfer) {
@@ -96,6 +143,7 @@ function NewFile({
 }: Props & { close: () => void; files: File[]; pick: (files: File[]) => void }) {
   const s = room.state
   const peers = s.members.filter((m) => m.id !== s.me)
+  const { label } = callNames(s)
   const connected = peers.filter((m) => m.status === 'connected')
   // Never silently redirect a selected file if the intended recipient leaves.
   const [target, select] = useState(connected.length === 1 ? connected[0].id : '')
@@ -167,13 +215,13 @@ function NewFile({
           </option>
           {peers.map((m) => (
             <option key={m.id} value={m.id} disabled={!connected.includes(m)}>
-              {m.name} · {m.ip}
+              {label(m)} · {m.ip}
               {m.status !== 'connected'
                 ? t('（连接中）')
                 : m.path === 'relay'
                   ? t('（发送时连接服务器）')
                   : m.path === 'turn'
-                    ? t('（服务器中转）')
+                    ? t('已自动限速')
                     : ''}
             </option>
           ))}
@@ -195,7 +243,7 @@ function NewFile({
                 }
               />
               <bdi>
-                {m.name} · {m.ip}
+                {label(m)} · {m.ip}
               </bdi>
             </label>
           ))}
@@ -253,7 +301,7 @@ function NewFile({
       )}
       <p>{t('对方逐个同意后依次传输，语音和游戏优先。')}</p>
       {(peer?.path === 'turn' || peer?.path === 'relay') && (
-        <p>{t('通过服务器中转时速度较慢。文件已加密，服务器不保存。')}</p>
+        <p>{t('连接不稳定时，文件传输可能变慢。文件已加密，服务器不保存。')}</p>
       )}
       {error && <p role="alert">{error}</p>}
       <button className="btn primary full" disabled={preparing || !peer || !files.length} onClick={send}>
@@ -264,11 +312,19 @@ function NewFile({
   )
 }
 
-function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
+function TransferRow({
+  room,
+  notice,
+  f,
+  label,
+}: Props & { f: FileTransfer; label: ReturnType<typeof callNames>['label'] }) {
   const incoming = f.direction === 'receive'
+  const [discarding, confirmDiscard] = useState(false)
   const [assist, setAssist] = useState(false)
   const other = f.assist && room.state.members.find((m) => m.id === f.assist?.other)
-  const peer = room.state.members.find((m) => m.id === f.peer)
+  const peer = room.state.members.find(
+    (m) => m.id === f.peer && (!f.participant || m.accountId === f.participant.accountId),
+  )
   const progress = ['transferring', 'paused', 'reconnecting'].includes(f.status)
   async function run(action: 'accept' | 'reject' | 'cancel' | 'dismiss' | 'save' | 'pause' | 'resume') {
     try {
@@ -287,14 +343,44 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
         {incoming ? <ArrowDownToLine /> : <ArrowUpFromLine />}
         <bdi className="grow">{f.name}</bdi>
         {!active(f) && (
-          <button className="icon" title={t('清除记录')} onClick={() => run('dismiss')}>
+          <button
+            className="icon"
+            title={t('清除记录')}
+            onClick={() =>
+              f.blob && f.downloadRequestedAt === undefined ? confirmDiscard(true) : void run('dismiss')
+            }
+          >
             <X size={16} />
           </button>
         )}
       </div>
+      {discarding && f.blob && f.downloadRequestedAt === undefined && (
+        <div className="exitFiles">
+          <p role="alert">{t('文件还未保存。清除记录后无法再保存。')}</p>
+          <button className="btn" onClick={() => confirmDiscard(false)}>
+            {t('取消')}
+          </button>
+          <button className="btn danger" onClick={() => void run('dismiss')}>
+            {t('确认放弃')}
+          </button>
+        </div>
+      )}
       <small>
-        {incoming ? t('来自') : t('发给')} <bdi>{peer?.name || t('已离房的队友')}</bdi>
-        {peer && ' · ' + peer.ip} · {progress && size(f.bytes) + ' / '}
+        {incoming ? t('来自') : t('发给')}{' '}
+        <bdi>
+          {peer
+            ? label(peer)
+            : f.participant
+              ? label(f.participant) + ' · ' + t('已离房的队友')
+              : t('已离房的队友')}
+        </bdi>
+        {peer && (
+          <>
+            {' '}
+            · <bdi className="file-address">{peer.ip}</bdi>
+          </>
+        )}{' '}
+        · {progress && size(f.bytes) + ' / '}
         {size(f.size)}
       </small>
       {incoming && f.status === 'pending' && (
@@ -310,9 +396,9 @@ function TransferRow({ room, notice, f }: Props & { f: FileTransfer }) {
           <span>
             {f.assist.seed
               ? t('同意在 2 分钟内将已核验的文件块直传给另一接收者，文件请手动保存：')
-              : t('同意从另一接收者直连接收文件块：')}{' '}
+              : t('允许另一位队友帮忙发送部分文件内容')}{' '}
             <bdi>
-              {other.name} · {other.ip}
+              {label(other)} · {other.ip}
             </bdi>
           </span>
         </label>
@@ -385,16 +471,130 @@ function Transfers({ room, notice, first }: Props & { first?: string }) {
   // Keep the item the user opened at the top, even as new offers arrive.
   const selected = files.find((f) => f.id === first)
   const rows = selected ? [selected, ...files.filter((f) => f !== selected)] : files
+  const { label } = callNames(room.state)
   return (
     <div className="file-history">
       <h4>{t('本次传输 · {count}', { count: files.length })}</h4>
       {files.some((f) => f.direction === 'receive') && <p>{t('只接收可信文件，谨慎运行程序。')}</p>}
       <ul>
         {rows.map((f) => (
-          <TransferRow key={f.id} room={room} notice={notice} f={f} />
+          <TransferRow key={f.id} room={room} notice={notice} f={f} label={label} />
         ))}
       </ul>
     </div>
+  )
+}
+
+// The account binding is verified by the room. Never match a nickname or
+// silently switch to another device while a direct offer is being confirmed.
+export function callRecipient(room: RoomEngine, account: string) {
+  const state = room.state
+  if (state.phase !== 'connected') return
+  const peers = state.members.filter(
+    (m) => m.id !== state.me && m.accountId === account && m.status === 'connected',
+  )
+  if (peers.length === 1) return peers[0].id
+}
+
+export function CallFileConfirmation({
+  room,
+  peerId,
+  recipient,
+  file,
+  close,
+  sent,
+}: {
+  room: RoomEngine
+  peerId: string
+  recipient: { id: string; playerId: string; name: string }
+  file: File
+  close: () => void
+  sent: () => void
+}) {
+  const [preparing, wait] = useState(false)
+  const [error, warn] = useState('')
+  const live = useRef(false)
+  useLayoutEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+  const connected = callRecipient(room, recipient.id) === peerId
+  async function send() {
+    if (preparing || callRecipient(room, recipient.id) !== peerId) return
+    wait(true)
+    warn('')
+    try {
+      if (!room.canShare(peerId)) await room.ensureSharing(peerId)
+      if (!live.current || callRecipient(room, recipient.id) !== peerId) return
+      if (!room.canShare(peerId)) throw Error(t('文件连接尚未就绪，请稍后重试'))
+      room.files.sendMany(peerId, [file])
+      sent()
+    } catch (e) {
+      if (live.current) warn(err(e))
+    } finally {
+      if (live.current) wait(false)
+    }
+  }
+  return (
+    <Modal title={t('在通话中发送文件')} close={close}>
+      <div className="sqFileConfirm">
+        <b>
+          {t('接收队友')} · <bdi>{recipient.name}</bdi>
+        </b>
+        <small dir="ltr">ID · {recipient.playerId}</small>
+        <p>
+          <bdi>{room.state.name}</bdi>
+        </p>
+        <bdi>{file.name}</bdi> · {size(file.size)}
+      </div>
+      <p>{t('只把此文件发给上述队友。对方同意后才开始传输，私信草稿会保留。')}</p>
+      {!connected ? (
+        <p role="alert">{t('对方已离开或连接发生变化，请重新确认。')}</p>
+      ) : (
+        error && <p role="alert">{error}</p>
+      )}
+      <div className="row actions">
+        <button type="button" className="btn" onClick={close}>
+          {t('取消')}
+        </button>
+        <button type="button" className="btn primary" disabled={!connected || preparing} onClick={send}>
+          {preparing ? t('正在连接队友…') : t('确认发送')}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+// Keep an actionable transfer visible when the player is browsing a squad.
+// The same transfer UI is used here and in the call, including consent.
+export function CallTransfers({ room, notice }: Props) {
+  const [first, view] = useState<string>()
+  const files = room.state.transfers ?? []
+  const pending = files.filter((f) => f.direction === 'receive' && f.status === 'pending')
+  const saves = files.filter((f) => f.blob && f.downloadRequestedAt === undefined)
+  const current = pending[0] ?? saves[0] ?? files.find(active)
+  return (
+    <>
+      {current && (
+        <button className="row sqTransfers" onClick={() => view(current.id)}>
+          {current.direction === 'receive' ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}
+          <span aria-live="polite">
+            {pending.length
+              ? t('{n} 个文件待接收', { n: pending.length })
+              : saves.length
+                ? t('{n} 个文件待保存', { n: saves.length })
+                : t('查看文件传输')}
+          </span>
+        </button>
+      )}
+      {first && files.some((f) => f.id === first) && (
+        <Modal title={t('文件传输')} close={() => view(undefined)}>
+          <Transfers room={room} notice={notice} first={first} />
+        </Modal>
+      )}
+    </>
   )
 }
 
@@ -485,7 +685,7 @@ function Activity({ room, notice, files }: Props & { files: FileTransfer[] }) {
     visible.find(active) ??
     visible.find((f) => f.blob && f.downloadRequestedAt === undefined) ??
     visible.at(-1)
-  const peer = room.state.members.find((m) => m.id === current?.peer)
+  const peer = current?.participant ?? room.state.members.find((m) => m.id === current?.peer)
   return (
     <>
       {current && (
@@ -497,7 +697,8 @@ function Activity({ room, notice, files }: Props & { files: FileTransfer[] }) {
         >
           {current.direction === 'receive' ? <ArrowDownToLine /> : <ArrowUpFromLine />}
           <span className="grow" id={description} aria-live="polite">
-            <bdi>{peer?.name || t('已离房的队友')}</bdi> · <bdi>{current.name}</bdi>
+            <bdi>{peer ? callNames(room.state).label(peer) : t('已离房的队友')}</bdi> ·{' '}
+            <bdi>{current.name}</bdi>
           </span>
           <small>{size(current.size)}</small>
           <b id={state}>{status(current)}</b>

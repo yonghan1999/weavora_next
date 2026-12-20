@@ -23,7 +23,7 @@ func TestBrowserGathering(t *testing.T) {
 	if url == "" {
 		t.Skip("IPv6 loopback unavailable")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", filepath.Join("scripts", "test-selfstun.mjs"))
 	cmd.Dir = filepath.Join("..", "..")

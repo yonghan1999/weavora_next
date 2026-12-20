@@ -23,14 +23,14 @@ async fn encrypted_loopback_mail() {
     let ca = std::fs::read(lines.next().unwrap().unwrap()).unwrap();
     let host = "127.0.0.1";
     for (mode, purpose, trusted) in [
-        ("tls", "login", true),
+        ("tls", "reset", true),
         ("starttls", "change", true),
         ("tls", "new", true),
         ("starttls", "delete", true),
         ("tls", "register", true),
         ("starttls", "reset", true),
-        ("plaintext", "login", false),
-        ("untrusted", "login", false),
+        ("plaintext", "reset", false),
+        ("untrusted", "reset", false),
     ] {
         let implicit = matches!(mode, "tls" | "untrusted");
         let mut builder = if implicit {
@@ -63,7 +63,7 @@ async fn encrypted_loopback_mail() {
                     purpose: purpose.to_owned(),
                     code: "025781".to_owned(),
                 },
-                mode == "tls" && purpose == "login",
+                mode == "tls" && purpose == "reset",
             )
             .await;
         if trusted {

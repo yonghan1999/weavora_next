@@ -1,9 +1,21 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { faces } from './chatFaces'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   AtSign,
   ChevronDown,
   Copy,
   Crown,
+  Hash,
+  Headphones,
   ImagePlus,
   MessageSquare,
   Send,
@@ -31,10 +43,9 @@ type ChatProps = {
   lease?: RoomLease
   history: boolean
   alerts: boolean
+  announcement?: string
+  lounge?: ReactNode
 }
-
-const faces =
-  '😀 😅 😂 🥳 😍 😎 🤔 🫠 🙃 😭 😡 🤯 😴 💀 👀 👏 👍 👎 🙏 🤝 💪 ❤️ ✨ 🎉 🎮 🎯 🔥 🚀 🍗 🏆'.split(' ')
 
 // The same component can survive a room switch. Scope all drafts, unread
 // badges and local records to the active player and session.
@@ -224,6 +235,8 @@ function Conversation({
   lease,
   history,
   alerts,
+  lounge,
+  announcement,
   scope,
 }: ChatProps & { scope?: ChatScope }) {
   const s = room.state
@@ -237,6 +250,7 @@ function Conversation({
   const previous = useRef(s.messages.at(-1)?.id)
   const lastSound = useRef(-Infinity)
   const [unread, count] = useState(0)
+  const [voiceView, setVoiceView] = useState(false)
   const [mention, marked] = useState(false)
   const [confirm, ask] = useState(false)
   const [image, show] = useState('')
@@ -250,13 +264,13 @@ function Conversation({
   )
   const { loaded, clearUnread, bottom, recall, notify } = useMemo(() => {
     function clearUnread() {
-      if (pinned.current && !document.hidden && document.hasFocus()) {
+      if (!voiceView && pinned.current && !document.hidden && document.hasFocus()) {
         count(0)
         marked(false)
       }
     }
     function loaded() {
-      if (panel.current && pinned.current) panel.current.scrollTop = panel.current.scrollHeight
+      if (!voiceView && panel.current && pinned.current) panel.current.scrollTop = panel.current.scrollHeight
     }
     function bottom() {
       pinned.current = true
@@ -264,7 +278,12 @@ function Conversation({
       clearUnread()
     }
     return { loaded, clearUnread, bottom, recall: (id: string) => room.recall(id), notify: notice }
-  }, [room])
+  }, [room, voiceView])
+
+  useLayoutEffect(() => {
+    loaded()
+    clearUnread()
+  }, [loaded, clearUnread])
 
   useEffect(() => {
     document.addEventListener('visibilitychange', clearUnread)
@@ -289,7 +308,7 @@ function Conversation({
     if (incoming.length) {
       const background = document.hidden || !document.hasFocus()
       const match = incoming.find((m) => addressed(m.text, me?.name))
-      if (!pinned.current || background) {
+      if (!pinned.current || background || voiceView) {
         count((n) => n + incoming.length)
         if (match) marked(true)
       }
@@ -300,7 +319,7 @@ function Conversation({
     }
     if (last?.from === s.me) bottom()
     else loaded()
-  }, [live, alerts, s.me, me?.name, me?.deaf, bottom, loaded])
+  }, [live, alerts, s.me, me?.name, me?.deaf, bottom, loaded, voiceView])
 
   useEffect(() => {
     const title = t('织界 Lite')
@@ -311,8 +330,39 @@ function Conversation({
   }, [unread, mention, lang])
 
   return (
-    <section className="chat">
-      <ChatHeader room={room} notice={notice} />
+    <section className={'chat' + (voiceView ? ' voice-view' : '')}>
+      <ChatHeader room={room} notice={notice}>
+        {lounge && (
+          <nav className="room-channels" aria-label={t('房间频道')}>
+            <button aria-pressed={!voiceView} title={t('房间聊天')} onClick={() => setVoiceView(false)}>
+              <Hash size={17} />
+              <span>{t('房间聊天')}</span>
+              {voiceView && !!unread && (
+                <b className="pill">
+                  {mention && '@'}
+                  {unread}
+                </b>
+              )}
+            </button>
+            <button
+              aria-pressed={voiceView}
+              aria-label={t('语音大厅')}
+              title={t('语音大厅')}
+              onClick={() => setVoiceView(true)}
+            >
+              <Headphones size={17} />
+              <span>{t('语音大厅')}</span>
+            </button>
+          </nav>
+        )}
+      </ChatHeader>
+      {announcement && (
+        <div className="party-announcement" role="status">
+          <strong>{t('房间公告')}</strong>
+          <span dir="auto">{announcement}</span>
+        </div>
+      )}
+      {voiceView && lounge}
       <div
         className="messages"
         role="log"
@@ -324,20 +374,22 @@ function Conversation({
           clearUnread()
         }}
       >
-        <div className="welcome">
-          <MessageSquare />
-          <h2>{t('欢迎来到 {room}', { room: lease?.details.room.name ?? s.name })}</h2>
-          <p>
-            {s.members.length > 1
-              ? t('点队友头像可以调音量。双方连接后，在游戏里建房或加入。')
-              : lease
-                ? t('队友随时可以回来，你可以先试试麦克风。')
-                : !s.host
-                  ? t('房间里只剩你一人，可以继续查看聊天记录。')
-                  : number
-                    ? t('把房间号发给队友，收到申请后一起核对六位数字。')
-                    : t('可以先开麦聊天，游戏联机按需开启。')}
-          </p>
+        <div className={lease ? 'welcome party-welcome' : 'welcome'}>
+          {!lease && (
+            <>
+              <MessageSquare />
+              <h2>{t('欢迎来到 {room}', { room: s.name })}</h2>
+              <p>
+                {s.members.length > 1
+                  ? t('点队友头像可以调音量。双方连接后，在游戏里建房或加入。')
+                  : !s.host
+                    ? t('房间里只剩你一人，可以继续查看聊天记录。')
+                    : number
+                      ? t('把房间号发给队友，收到申请后一起核对六位数字。')
+                      : t('可以先开麦聊天，游戏联机按需开启。')}
+              </p>
+            </>
+          )}
           <div className="chat-retention">
             <small>
               {!lease
@@ -354,7 +406,7 @@ function Conversation({
               </button>
             )}
           </div>
-          {canInvite && s.members.length === 1 && (
+          {!lease && canInvite && s.members.length === 1 && (
             <button className="link" onClick={() => invite(number ? 'number' : undefined)}>
               {number ? (
                 <>
@@ -364,7 +416,7 @@ function Conversation({
               ) : (
                 <>
                   <UserPlus />
-                  {s.messages.length || lease ? t('邀请新队友') : t('邀请第一位队友')}
+                  {s.messages.length ? t('邀请新队友') : t('邀请第一位队友')}
                 </>
               )}
             </button>

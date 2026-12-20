@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter, on, once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { listener } from './listener.mjs'
@@ -11,19 +11,23 @@ if (process.argv.length !== 3) throw Error('Usage: node numbers.mjs /path/to/wea
 const url = 'ws://101.42.1.164/ws'
 const alias = 'wss://join.weavora.test/ws'
 const directory = await mkdtemp(join(tmpdir(), 'weavora-numbers-'))
-const child = spawn(resolve(process.argv[2]), [
-  '-listen',
-  '127.0.0.1:0',
-  '-registry',
-  directory,
-  '-public',
-  url,
-  '-alias',
-  alias,
-])
+const child = spawn(
+  resolve(process.argv[2]),
+  ['-listen', '127.0.0.1:0', '-registry', directory, '-public', url, '-alias', alias],
+  { env: { ...process.env, WEAVORA_ACCOUNT_TEST: '1' } },
+)
 const exit = once(child, 'exit')
 const sockets = new Set()
-let endpoint
+let endpoint, token
+async function post(action, body) {
+  const res = await fetch(endpoint.replace('ws:', 'http:').replace('/numbers', '/v1/account/' + action), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+    body: JSON.stringify(body),
+  })
+  assert.equal(res.status, 200)
+  return res.json()
+}
 let count = 0
 
 async function publicKey() {
@@ -44,6 +48,7 @@ async function connect(first) {
   }
   const send = (frame) => ws.send(JSON.stringify(frame))
   await once(ws, 'open', { signal: AbortSignal.timeout(4000) })
+  ws.send((await post('ticket', { service: 'numbers' })).ticket)
   send(first)
   return {
     send,
@@ -194,6 +199,10 @@ async function quick(addr) {
 try {
   const addr = await listener(child)
   endpoint = 'ws://' + addr + '/numbers'
+  const email = 'numbers@example.test'
+  await post('code', { email, purpose: 'register' })
+  const { code } = JSON.parse((await readFile(join(directory, 'test-mail.jsonl'), 'utf8')).trim())
+  token = (await post('register', { email, code, password: crypto.randomUUID(), name: 'Numbers' })).token
   if (process.env.WEAVORA_NUMBER_TIMERS === '1') await timers(addr)
   else await quick(addr)
 } finally {

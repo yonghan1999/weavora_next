@@ -1,47 +1,53 @@
+import { connectVoice } from './squadFixture'
 import { expect, type Page } from '@playwright/test'
 import { test } from './clubServer'
+import { audit } from './uiAudit'
 
 function button(page: Page, name: string) {
   return page.getByRole('button', { name, exact: true })
 }
 async function create(page: Page, name: string) {
-  await button(page, '创建房间').click()
-  await page.getByLabel('房间名称').fill(name)
-  await expect(page.getByLabel('人数上限')).toHaveValue('12')
+  await button(page, '创建小队').click()
+  await page.getByLabel('小队名称').fill(name)
+  await expect(page.getByLabel('人数上限')).toHaveValue('80')
   await button(page, '创建并进入').click()
+  await connectVoice(page, name)
   await expect(page.locator('.roomname h2')).toHaveText(name)
   await expect(page.getByTitle('打开麦克风')).toBeVisible()
 }
 async function invite(page: Page) {
   await button(page, '邀请队友').click()
-  await button(page, '生成邀请链接').click()
-  const link = page.getByLabel('房间邀请链接')
-  await expect(link).toHaveValue(/^https:\/\/join\.example\.org\/#room=[0-9a-f]{32}$/)
+  await button(page, '生成邀请码').click()
+  const link = page.getByLabel('房间邀请码')
+  await expect(link).toHaveValue(/^WVR\.[\w-]+$/)
   const text = await link.inputValue()
+  expect(Buffer.from(text.slice(4), 'base64url').toString()).toMatch(
+    /^https:\/\/join\.example\.org\/#room=[0-9a-f]{32}$/,
+  )
   await page.keyboard.press('Escape')
   return text
 }
 async function leave(page: Page) {
   await button(page, '离开房间').click()
-  await expect(page.getByRole('dialog')).toContainText('房间和成员都会保留')
+  await expect(page.getByRole('dialog')).toContainText('离开后仍在小队里')
   await button(page, '确认离开').click()
-  await expect(button(page, '创建房间')).toBeVisible()
+  await page.getByTitle('小队首页').click()
+  await expect(button(page, '创建小队')).toBeVisible()
 }
-async function enter(page: Page, name: string) {
+async function enter(page: Page, name: string, join = true) {
   await page.locator('.club-item>.grow').filter({ hasText: name }).click()
+  await connectVoice(page, name, join)
   await expect(page.locator('.roomname h2')).toHaveText(name, { timeout: 18000 })
 }
-async function request(page: Page, link: string) {
-  await button(page, '加入房间').click()
+async function acceptInvite(page: Page, link: string) {
+  await button(page, '加入小队').click()
   await page.getByLabel('房间号或邀请').fill(link)
-  await button(page, '申请加入').click()
-  await expect(page.getByText('已提交申请')).toBeVisible()
-}
-async function approve(page: Page) {
-  await page.locator('.club-manage').click()
-  await button(page, '同意').click()
-  await expect(button(page, '同意')).toHaveCount(0)
-  await page.keyboard.press('Escape')
+  await expect(page.locator('.sqPreview b')).toBeVisible()
+  const joined = page.waitForResponse('**/v1/rooms/join')
+  await button(page, '确认加入').click()
+  expect(await (await joined).json()).toMatchObject({ ok: true, status: 'member' })
+  await expect(page.getByLabel('大厅消息')).toBeVisible()
+  await expect(page.locator('.sqDock, .club-request, .roomname')).toHaveCount(0)
 }
 
 test('saved rooms persist after logout, reload and explicit exit. Dissolve requires two actions', async ({
@@ -53,7 +59,7 @@ test('saved rooms persist after logout, reload and explicit exit. Dissolve requi
   await leave(page)
   await page.reload()
   await expect(page.locator('.club-item')).toContainText('夜行小队')
-  await enter(page, '夜行小队')
+  await enter(page, '夜行小队', false)
   await leave(page)
   await page.getByTitle('管理 夜行小队').click()
   await button(page, '房间设置').click()
@@ -69,7 +75,7 @@ test('saved rooms persist after logout, reload and explicit exit. Dissolve requi
   await expect(button(page, '登录')).toBeVisible()
 })
 
-test('the host can approve, mute, promote and leave while peers retain their role and can return', async ({
+test('an invite grants membership immediately, with mute, promotion and host handoff still enforced', async ({
   page,
   club,
   browser,
@@ -81,9 +87,8 @@ test('the host can approve, mute, promote and leave while peers retain their rol
     club.register(other, 'bob@example.test', '如风'),
   ])
   await create(page, '双排')
-  await request(other, await invite(page))
-  await approve(page)
-  await enter(other, '双排')
+  await acceptInvite(other, await invite(page))
+  await connectVoice(other, '双排', true)
   await expect(page.locator('.person')).toHaveCount(2)
   await expect(button(other, '邀请队友')).toHaveCount(0)
   await other.locator('.composer textarea').fill('能听到吗')
@@ -109,12 +114,46 @@ test('the host can approve, mute, promote and leave while peers retain their rol
   await expect(button(other, '退出成员列表')).toBeVisible()
   await other.keyboard.press('Escape')
   await leave(other)
-  await enter(other, '双排')
+  await enter(other, '双排', false)
   await expect(button(other, '邀请队友')).toBeVisible()
   await enter(page, '双排')
   await expect(other.locator('.person')).toHaveCount(2)
   await expect(other.getByLabel('房主')).toHaveCount(1)
   await other.close()
+})
+
+test('pasting a squad invite in quick join goes straight to one quiet confirmation', async ({
+  club,
+  page,
+  browser,
+}) => {
+  const other = await browser.newPage({ locale: 'zh-CN', viewport: { width: 760, height: 520 } })
+  try {
+    await Promise.all([
+      club.register(page, 'leader@example.test', '领航员'),
+      club.register(other, 'pilot@example.test', '飞行员'),
+    ])
+    await create(page, '周末小队')
+    const code = await invite(page)
+    await button(other, '临时组队').click()
+    await button(other, '加入房间').click()
+    const dialog = other.getByRole('dialog')
+    await dialog.getByLabel('房间密码（可选）').fill('temporary')
+    let joins = 0
+    other.on('request', (request) => {
+      if (request.url().endsWith('/v1/rooms/join')) joins++
+    })
+    await dialog.getByLabel('房间号或邀请').fill(code)
+    await expect(dialog.locator('.sqPreview b')).toHaveText('周末小队')
+    await expect(dialog.locator('input[type=password]')).toHaveCount(0)
+    expect(joins).toBe(0)
+    await button(other, '确认加入').click()
+    await expect(other.getByLabel('大厅消息')).toBeVisible()
+    expect(joins).toBe(1)
+    await expect(other.locator('.sqVoiceDock, .roomname, .club-request')).toHaveCount(0)
+  } finally {
+    await other.close()
+  }
 })
 
 test('a submitted invitation stays fixed until completion and dismissal cancels automatic entry', async ({
@@ -125,7 +164,7 @@ test('a submitted invitation stays fixed until completion and dismissal cancels 
   await create(page, '晚班')
   const text = await invite(page)
   await leave(page)
-  await button(page, '加入房间').click()
+  await button(page, '加入小队').click()
   const input = page.getByLabel('房间号或邀请')
   await input.fill(text)
   let release = () => {}
@@ -142,10 +181,10 @@ test('a submitted invitation stays fixed until completion and dismissal cancels 
   page.on('request', (req) => {
     if (req.url().endsWith('/v1/rooms/claim')) claims++
   })
-  await button(page, '申请加入').click()
+  await button(page, '确认加入').click()
   await sent
   await expect(input).toBeDisabled()
-  await expect(button(page, '申请加入')).toBeDisabled()
+  await expect(button(page, '确认加入')).toBeDisabled()
   await page.keyboard.press('Escape')
   await page.locator('.club-profile').click()
   release()
@@ -154,7 +193,7 @@ test('a submitted invitation stays fixed until completion and dismissal cancels 
   expect(claims).toBe(0)
 })
 
-test('a sent request survives reload and withdrawal never removes a newly approved membership', async ({
+test('accepted membership survives reload and an existing member can reuse the same invite without entering voice', async ({
   page,
   club,
   browser,
@@ -168,53 +207,28 @@ test('a sent request survives reload and withdrawal never removes a newly approv
   const name = '青空小队'.repeat(10)
   await create(page, name)
   const link = await invite(page)
-  await request(guest, link)
-  await button(guest, '回到大厅').click()
-  const pending = guest.locator('.club-request')
-  await expect(pending).toContainText(name)
+  const mutations: string[] = []
+  guest.on('request', (r) => {
+    if (/rooms\/(withdraw|approve|claim|open)$/.test(r.url())) mutations.push(r.url())
+  })
+  await acceptInvite(guest, link)
   await guest.reload()
-  await expect(pending).toBeVisible()
-  await button(guest, '撤回申请').click()
-  await expect(button(guest, '确认撤回')).toBeInViewport()
-  expect(await pending.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true)
-  await button(guest, '取消').click()
-  await expect(pending).toBeVisible()
-  await button(guest, '撤回申请').click()
-  await button(guest, '确认撤回').click()
-  await expect(pending).toHaveCount(0)
-  await expect(guest.locator('.club-empty')).toBeVisible()
+  await expect(guest.locator('.club-request')).toHaveCount(0)
+  await expect(guest.locator('.club-item')).toContainText(name)
+  await acceptInvite(guest, link)
+  await guest.getByTitle('小队首页').click()
+  await expect(guest.locator('.club-item')).toHaveCount(1)
   await page.locator('.club-manage').click()
-  await expect(page.locator('.club-person')).toHaveCount(1)
+  await expect(page.locator('.club-person')).toHaveCount(2)
   await expect(button(page, '同意')).toHaveCount(0)
   await page.keyboard.press('Escape')
-  await request(guest, link)
-  await button(guest, '回到大厅').click()
-  await button(guest, '撤回申请').click()
-  let resume!: () => void
-  const paused = new Promise<void>((done) => {
-    resume = done
-  })
-  await guest.route('**/v1/rooms/withdraw', async (route) => {
-    await paused
-    await route.fallback()
-  })
-  const submitted = guest.waitForRequest('**/v1/rooms/withdraw')
-  await button(guest, '确认撤回').click()
-  await submitted
-  try {
-    await approve(page)
-  } finally {
-    resume()
-  }
-  await expect(pending).toHaveCount(0)
-  await expect(guest.locator('.club-item')).toContainText(name)
-  await expect(guest.locator('.roomname')).toHaveCount(0)
+  expect(mutations).toEqual([])
   await enter(guest, name)
   await expect(page.locator('.person')).toHaveCount(2)
   await guest.close()
 })
 
-test('a declined application ends the waiting dialog without starting peer connections', async ({
+test('a revoked invite cannot add a member even after the guest has previewed it', async ({
   page,
   club,
   browser,
@@ -225,11 +239,51 @@ test('a declined application ends the waiting dialog without starting peer conne
     club.register(other, 'dusk@example.test', '暮'),
   ])
   await create(page, '周末')
-  await request(other, await invite(page))
-  await page.locator('.club-manage').click()
-  await button(page, '拒绝').click()
-  await expect(other.getByRole('dialog')).toHaveCount(0, { timeout: 12000 })
+  const share = await invite(page)
+  await button(other, '加入小队').click()
+  await other.getByLabel('房间号或邀请').fill(share)
+  await expect(other.locator('.sqPreview b')).toHaveText('周末')
+  await button(page, '邀请队友').click()
+  await button(page, '撤销全部邀请').click()
+  await button(page, '确认 · 撤销全部邀请').click()
+  await expect(page.getByText('已更新', { exact: true })).toBeVisible()
+  await button(other, '确认加入').click()
+  await expect(other.getByRole('alert')).toContainText('邀请已失效')
+  await expect(button(other, '确认加入')).toBeDisabled()
+  await other.keyboard.press('Escape')
   await expect(other.locator('.club-empty')).toBeVisible()
-  await expect(other.locator('.club-item, .roomname, .club-request')).toHaveCount(0)
+  await expect(other.locator('.club-item,.roomname,.club-request')).toHaveCount(0)
   await other.close()
+})
+
+test('only the owner can edit the announcement and locked themes never override a room', async ({
+  page,
+  club,
+}) => {
+  await page.setViewportSize({ width: 760, height: 520 })
+  await club.register(page, 'leader@example.test', '夜雨', true)
+  await create(page, '云上小队')
+  await button(page, '管理房间').click()
+  await button(page, '房间设置').click()
+  await page.getByLabel('房间公告').fill('周六晚八点集合')
+  await button(page, '落日晚霞').click()
+  await expect(button(page, '保存修改')).toBeDisabled()
+  await audit(page, 'room-theme-preview')
+  await page.getByLabel('主题兑换码').fill('a'.repeat(32))
+  await button(page, '为本房间兑换').click()
+  await expect(page.getByText(/兑换码无效/)).toBeVisible()
+  await expect(page.getByLabel('主题兑换码')).toHaveValue('')
+  await button(page, '经典').click()
+  await button(page, '保存修改').click()
+  await expect(page.locator('.party-announcement')).toContainText('周六晚八点集合')
+  await page.keyboard.press('Escape')
+  await button(page, '语音大厅').click()
+  await audit(page, 'room-live-announcement')
+  await leave(page)
+  await page.reload()
+  await page.getByPlaceholder('搜索小队').fill('周六')
+  await expect(page.locator('.club-notice')).toHaveText('周六晚八点集合')
+  await audit(page, 'room-announcement')
+  await enter(page, '云上小队', false)
+  await expect(page.locator('.party-announcement')).toContainText('周六晚八点集合')
 })

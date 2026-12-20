@@ -77,16 +77,30 @@ impl<'a> Attempt<'a> {
         action: &str,
         body: &'a Value,
         now: i64,
+        ip_test: bool,
     ) -> Api<Self> {
         if action == "login" && body.get("code").is_some() {
             return Err(BAD);
         }
         let address = email(&body["email"])?;
-        let options = SessionOptions::parse(body, true)?;
-        let password = body["password"]
-            .as_str()
-            .filter(|p| (8..=128).contains(&p.chars().count()) && !p.trim().is_empty())
-            .ok_or("invalid_password")?;
+        let options = SessionOptions::parse(body)?;
+        // The isolated HTTP entry only accepts a site-specific client
+        // derivation. It is itself replayable, never a production credential.
+        let password = if ip_test {
+            body["testCredential"]
+                .as_str()
+                .filter(|p| {
+                    p.len() == 64
+                        && p.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+                .ok_or(BAD)?
+        } else {
+            body["password"]
+                .as_str()
+                .filter(|p| (8..=128).contains(&p.chars().count()) && !p.trim().is_empty())
+                .ok_or("invalid_password")?
+        };
         let operation = if action == "login" {
             Operation::Login(login_hash(tx, codes, &address, now)?)
         } else {

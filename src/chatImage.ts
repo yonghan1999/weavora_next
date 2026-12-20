@@ -1,21 +1,28 @@
 import { t } from './i18n'
 
-// Fit a single authenticated relay control frame (40 KiB including headers).
-// The file channel carries originals and has no such image-size limit.
-const maxUrl = 34_000
-const longestSide = 640
+// Only call images have to fit a single authenticated relay control frame.
+// The hall and DMs carry a tiny thumbnail and fetch the large JPEG on demand.
+const profiles = {
+  call: { maxUrl: 34_000, sides: [640, 480, 360, 256, 160] },
+  preview: { maxUrl: 2423, sides: [128, 96, 64, 48, 32] },
+  post: { maxUrl: 690_000, sides: [1600, 1280, 960, 640] },
+}
+type ImageUse = keyof typeof profiles
 const header = 'data:image/jpeg;base64,'
 
-export async function chatImage(file: File, budget = maxUrl) {
+export async function chatImage(file: File, budget: number | 'preview' | 'post' = profiles.call.maxUrl) {
+  const mode = typeof budget === 'number' ? 'call' : budget
+  const { maxUrl, sides } = profiles[mode]
+  const limit = typeof budget === 'number' ? Math.min(maxUrl, budget) : maxUrl
   if (!/^image\/(?:png|jpeg|webp)$/.test(file.type) || !file.size || file.size > 16 * 1024 ** 2)
-    throw Error(t('聊天图片支持 16 MB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。'))
+    throw Error(t('聊天图片支持 16 MiB 以内的 PNG、JPEG 和 WebP，原图可通过文件发送。'))
   let bitmap: ImageBitmap | undefined
   try {
     bitmap = await createImageBitmap(file)
     if (bitmap.width * bitmap.height > 32_000_000) throw Error()
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d', { alpha: false })!
-    for (const side of [longestSide, 480, 360, 256, 160]) {
+    for (const side of sides) {
       const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height))
       canvas.width = Math.max(1, Math.round(bitmap.width * scale))
       canvas.height = Math.max(1, Math.round(bitmap.height * scale))
@@ -24,7 +31,7 @@ export async function chatImage(file: File, budget = maxUrl) {
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
       for (const quality of [0.83, 0.62, 0.46]) {
         const encoded = canvas.toDataURL('image/jpeg', quality)
-        if (encoded.length > maxUrl + 2048 || !encoded.startsWith(header)) continue
+        if (encoded.length > limit + 2048 || !encoded.startsWith(header)) continue
         // Canvas may embed a default ICC profile even after a fresh draw.
         // Send just the JFIF header, coding tables and pixels.
         let raw = atob(encoded.slice(header.length))
@@ -34,7 +41,7 @@ export async function chatImage(file: File, budget = maxUrl) {
           raw = raw.slice(0, start) + raw.slice(start + 2 + length)
         }
         const image = header + btoa(raw)
-        if (image.length <= Math.min(maxUrl, budget) && validImage(image)) return image
+        if (image.length <= limit && validImage(image, mode)) return image
       }
     }
   } catch {
@@ -47,7 +54,8 @@ export async function chatImage(file: File, budget = maxUrl) {
 
 // Inspect baseline JPEG dimensions *before* exposing any received image
 // to the renderer. Deny arbitrary URLs, SVG, metadata and oversized frames.
-export function validImage(value: unknown): value is string {
+export function validImage(value: unknown, mode: ImageUse = 'call'): value is string {
+  const { maxUrl, sides } = profiles[mode]
   if (typeof value !== 'string' || value.length > maxUrl || !value.startsWith(header)) return false
   try {
     const raw = atob(value.slice(header.length))
@@ -62,7 +70,7 @@ export function validImage(value: unknown): value is string {
         if (frame || length !== 17 || raw.charCodeAt(i + 4) !== 8) return false
         const h = word(i + 5),
           w = word(i + 7)
-        if (!w || !h || Math.max(h, w) > longestSide) return false
+        if (!w || !h || Math.max(h, w) > sides[0]) return false
         frame = true
       } else if (marker === 0xffda) {
         return frame && length === 12 && !/\xff[^\x00\xd0-\xd7]/.test(raw.slice(i + 2 + length, -2))

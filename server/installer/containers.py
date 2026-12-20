@@ -100,7 +100,7 @@ def snippet(center, insecure, *, accounts=True):
             paths += ["/v1/register", "/v1/heartbeat"]
     private = ["/v1/account/", "/v1/rooms/", "/v1/social/"] if accounts and center and not insecure else []
     protocol = "HTTP" if insecure else "HTTPS"
-    return _nginx_locations(f"include inside the {protocol} server block.", paths + private, private)
+    return _nginx_locations(f"include inside the {protocol} server block.", paths + private, private, insecure=insecure)
 
 
 def ip_test_snippet():
@@ -110,11 +110,18 @@ def ip_test_snippet():
                             ip_test=True)
 
 
-def _nginx_locations(note, paths, private, *, ip_test=False):
+def _nginx_locations(note, paths, private, *, ip_test=False, insecure=False):
     lines = [f"# Weavora: {note}"]
     for path in paths:
         match = "^~" if path in private else "="
         lines.extend(["", f"location {match} {path} {{"])
+        socket = path in ("/ws", "/numbers")
+        if socket and insecure:
+            lines.extend([
+                '    set $weavora_authority "$host:$server_port";',
+                "    if ($server_port = 80) { set $weavora_authority $host; }",
+                "    if ($http_host != $weavora_authority) { return 403; }",
+            ])
         if ip_test:
             # Host includes the external port. Don't let a forged Host make a
             # different listener look like the configured test endpoint.
@@ -132,7 +139,7 @@ def _nginx_locations(note, paths, private, *, ip_test=False):
         lines.extend([
             f"    proxy_pass http://127.0.0.1:8765{path if ip_test else ''};",
             "    proxy_http_version 1.1;",
-            "    proxy_set_header Host " + ("$http_host;" if ip_test else "$host;"),
+            "    proxy_set_header Host " + ("$http_host;" if ip_test or socket else "$host;"),
             "    proxy_set_header X-Forwarded-For $remote_addr;",
             "    proxy_set_header X-Forwarded-Proto $scheme;",
             '    proxy_set_header Forwarded "";',
@@ -146,7 +153,7 @@ def _nginx_locations(note, paths, private, *, ip_test=False):
                           "    client_max_body_size 32k;"])
         elif path != "/v1/heartbeat":
             lines.append('    proxy_set_header Authorization "";')
-        if path in ("/ws", "/numbers"):
+        if socket:
             lines.extend([
                 "    proxy_set_header Upgrade $http_upgrade;",
                 '    proxy_set_header Connection "upgrade";',

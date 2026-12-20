@@ -3,6 +3,7 @@ import { Camera, Check, Copy, Dices, Minus, Square, X } from 'lucide-react'
 import type { Profile } from './contract'
 import { native, post } from './platform'
 import { audioDefaults } from './audio'
+import { soundDefaults, soundThemes } from './soundThemes'
 import { voiceQuality } from './voiceQuality'
 import { defaultStun, internetEndpoint, parseServers } from './stun'
 import { OFFICIAL, permittedNode, publicNode, type SignalMode } from './directory'
@@ -11,6 +12,7 @@ import { t } from './i18n'
 
 export const defaults = {
   ...audioDefaults,
+  ...soundDefaults,
   voiceQuality: voiceQuality(),
   muted: true,
   name: '',
@@ -71,10 +73,11 @@ export function readSettings(): Settings {
   } catch {
     return settings
   }
-  for (const key of ['gain', 'volume'] as const) {
+  for (const key of ['gain', 'volume', 'soundVolume'] as const) {
     if (settings[key] < 0 || settings[key] > 100) settings[key] = defaults[key]
   }
   settings.voiceQuality = voiceQuality(settings.voiceQuality)
+  if (!Object.hasOwn(soundThemes, settings.soundTheme)) settings.soundTheme = defaults.soundTheme
   if (!hotkeys.includes(settings.hotkey)) settings.hotkey = defaults.hotkey
   if (!['blue', 'light'].includes(settings.theme)) settings.theme = defaults.theme
   if (!['auto', 'node', 'custom', 'off'].includes(settings.signalMode))
@@ -223,6 +226,9 @@ export function Modal({
       className={wide ? 'wide' : ''}
       onCancel={(e) => {
         e.preventDefault()
+        // React propagates a nested dialog's cancel to its parent. Escape
+        // should dismiss only the topmost dialog (e.g. a photo over a DM).
+        e.stopPropagation()
         close()
       }}
       aria-label={title}
