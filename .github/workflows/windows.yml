@@ -60,8 +60,12 @@ jobs:
           bash "$RUNNER_TEMP/signal/install.sh" install-node --docker --host node.example.org --dry-run
           bash release/server/install.sh install-center --nginx --insecure --alias wss://join.weavora.test/ws --dry-run
           bash "$RUNNER_TEMP/signal/install.sh" install-node --host node.example.org --nginx --dry-run
-          WEAVORA_DOMAIN=join.weavora.test docker compose -f server/compose.yaml config -q
-          WEAVORA_DOMAIN=join.weavora.test docker compose -f "$RUNNER_TEMP/signal/compose.yaml" config -q
+          compose_private=$(mktemp -d "$RUNNER_TEMP/compose.XXXXXXXX")
+          mkdir -m 700 "$compose_private/state"
+          install -m 600 /dev/null "$compose_private/accounts.env"
+          for spec in server/compose.yaml "$RUNNER_TEMP/signal/compose.yaml"; do
+            WEAVORA_DOMAIN=join.weavora.test WEAVORA_PRIVATE_DIR="$compose_private" docker compose -f "$spec" config -q
+          done
           go build -o "$RUNNER_TEMP/go-signald" ./cmd/signald
           node server/check/check.mjs "$RUNNER_TEMP/go-signald"
           node server/check/check.mjs "$RUNNER_TEMP/signal/weavora-signald"
