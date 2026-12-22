@@ -132,6 +132,15 @@ func TestProbePacketLoss(t *testing.T) {
 	}
 }
 
+func TestProbeNoReply(t *testing.T) {
+	a, _ := loopPair(t)
+	p := newProbe(me, a)
+	got, err := p.measure(t.Context(), host, 5*time.Millisecond, 100*time.Millisecond)
+	if err != nil || got.Sent != probeSamples || got.Received != 0 || got.AverageMS != 0 {
+		t.Fatal("no replies should be a completed measurement", got, err)
+	}
+}
+
 func TestProbeCancellation(t *testing.T) {
 	a, b := loopPair(t)
 	p := newProbe(me, a)

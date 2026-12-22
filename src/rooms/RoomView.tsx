@@ -28,7 +28,9 @@ import { type RoomLease } from './roomLease'
 import { type Role, roleName } from '../account/account'
 import { t } from '../i18n'
 import { GameProbe, gameProbeKey } from '../game/GameProbe'
-import { native } from '../platform'
+import { native, type DiscoveryState } from '../platform'
+import { gameLinkStatus, teammateLink, type GameState } from '../game/linkStatus'
+import { GameTroubleshooting } from '../game/GameHelp'
 import { RoomLink } from '../invites/RoomLink'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from '../shared'
 import './rooms.css'
@@ -66,12 +68,22 @@ function voiceStatus(m: Member, speaking: boolean) {
   return m.muted ? t('已静音') : t('已开麦')
 }
 
+function LinkLabel({ status }: { status: ReturnType<typeof teammateLink> }) {
+  return (
+    <small className={'member-link ' + status.tone}>
+      <Gamepad2 size={14} aria-label={t('游戏联机')} />
+      {status.label}
+    </small>
+  )
+}
+
 function Person({
   m,
   tag,
   self,
   role,
   speaking,
+  link,
   show,
 }: {
   m: Member
@@ -79,6 +91,7 @@ function Person({
   self: boolean
   role?: Role | 'host'
   speaking: boolean
+  link: ReturnType<typeof teammateLink>
   show: () => void
 }) {
   return (
@@ -96,18 +109,26 @@ function Person({
           {role === 'admin' && <small className="green">{roleName(role)}</small>}
         </div>
         {tag && <span className="friendTag">{tag}</span>}
-        {m.status !== 'connected' ? (
-          <small>{m.status === 'connecting' ? t('连接中…') : t('重新连接…')}</small>
-        ) : (
-          <>
-            {m.game && <small>{t('联机中')}</small>}
-            {m.silenced && <small>{t('已禁言')}</small>}
-            {!m.game && !m.silenced && <small>{voiceStatus(m, speaking)}</small>}
-          </>
-        )}
+        <LinkLabel status={link} />
+        {m.status === 'connected' && m.silenced && <small>{t('已禁言')}</small>}
       </div>
-      {m.deaf && <HeadphoneOff size={15} />}
-      {m.muted ? <MicOff size={16} /> : speaking ? <AudioLines className="green" /> : <Mic size={16} />}
+      {m.status === 'connected' && (
+        <span
+          className="member-audio"
+          aria-label={voiceStatus(m, speaking)}
+          role="img"
+          title={voiceStatus(m, speaking)}
+        >
+          {m.deaf && <HeadphoneOff size={15} />}
+          {m.muted || m.silenced ? (
+            <MicOff size={16} />
+          ) : speaking ? (
+            <AudioLines className="green" />
+          ) : (
+            <Mic size={16} />
+          )}
+        </span>
+      )}
     </button>
   )
 }
@@ -123,6 +144,8 @@ interface Props {
   back?: () => void
   gameDetails: () => void
   loading: boolean
+  gameState?: GameState
+  discovery?: (id: string) => DiscoveryState
   lease?: RoomLease
   social?: ReturnType<typeof useFriends>
   openChat?: (id: string) => void
@@ -141,6 +164,8 @@ export function RoomView({
   gameDetails,
   back,
   loading,
+  gameState,
+  discovery,
   leave,
   lease,
   manage,
@@ -159,6 +184,11 @@ export function RoomView({
     voice.setVolume(id, value)
   }
   const m = s.members.find((m) => m.id === selected)
+  // A departed member loses the open card. Reusing the seat must not
+  // silently reopen it or attach its controls to a future occupant.
+  useEffect(() => {
+    if (selected && !m) show('')
+  }, [selected, m])
   const names = callNames(s)
   const contact =
     m && m.id !== s.me && m.accountId && m.accountId !== lease?.userId
@@ -174,7 +204,9 @@ export function RoomView({
   }, [lease, missingAccount])
   const silenced = !!(me?.silenced || lease?.mine?.muted)
   const connected = s.members.filter((m) => m.id !== s.me && m.status === 'connected').length
-  const gamePeer = me?.game && s.members.some((m) => m.id !== s.me && m.game && m.status === 'connected')
+  const localLink = gameLinkStatus(s, loading, gameState)
+  const link = (member: Member) => (member.id === s.me ? localLink : teammateLink(member))
+  const selectedLink = m && link(m)
   return (
     <>
       <div className={'room' + (back ? ' party-stage' : '')} data-room-theme={lease?.details.room.theme}>
@@ -239,10 +271,17 @@ export function RoomView({
                 role={lease ? role(m) : m.id === s.host ? 'host' : undefined}
                 self={m.id === s.me}
                 speaking={speakers.has(m.id)}
+                link={link(m)}
                 show={() => show(m.id)}
               />
             ))}
           </div>
+          {native && me?.game && (
+            <button className="link game-assist" type="button" onClick={gameDetails}>
+              <CircleHelp size={15} aria-hidden="true" />
+              {t('搜房与联机帮助')}
+            </button>
+          )}
           {(s.error || lease?.warning || s.progress) && (
             <small className="warning">{s.error || lease?.warning || s.progress}</small>
           )}
@@ -284,8 +323,8 @@ export function RoomView({
                             <Mic size={15} />
                           )}
                           {voiceStatus(peer, speaking)}
-                          {peer.game && <Gamepad2 size={15} aria-label={t('游戏联机')} />}
                         </small>
+                        {peer.status === 'connected' && <LinkLabel status={link(peer)} />}
                       </button>
                       {self ? (
                         <button className="btn" onClick={() => settings(1)}>
@@ -364,13 +403,13 @@ export function RoomView({
         </button>
         <div className="grow" />
         {back ? (
-          <RoomLink room={room} loading={loading} toggle={game} details={gameDetails} />
+          <RoomLink room={room} loading={loading} toggle={game} details={gameDetails} gameState={gameState} />
         ) : native ? (
           <>
             {me?.game || loading ? (
               <div className="game-summary">
-                <small role="status" className={gamePeer ? 'green' : ''}>
-                  {loading ? t('连接中…') : gamePeer ? t('已连接') : t('等待队友联机')}
+                <small role="status" className={localLink.tone} title={localLink.advice}>
+                  {localLink.label}
                 </small>
                 {me?.game && (
                   <button className="link" title={t('复制游戏地址')} onClick={() => copy(me.ip, notice)}>
@@ -391,14 +430,21 @@ export function RoomView({
             <button className="icon" title={t('联机详情')} onClick={gameDetails}>
               <CircleHelp />
             </button>
-            <button
-              className={'btn ' + (loading ? '' : me?.game ? 'enabled' : 'primary')}
-              aria-describedby={me?.game || loading ? undefined : 'game-consent'}
-              onClick={game}
-            >
-              <Gamepad2 />
-              {loading ? t('取消连接') : me?.game ? t('断开连接') : t('开始连接')}
-            </button>
+            <div className="quick-game-toggle">
+              {(typeof gameState === 'object' || gameState === 'disconnected') && (
+                <small role="status" className={localLink.tone} title={localLink.advice}>
+                  {localLink.label}
+                </small>
+              )}
+              <button
+                className={'btn ' + (loading ? '' : me?.game ? 'enabled' : 'primary')}
+                aria-describedby={me?.game || loading ? undefined : 'game-consent'}
+                onClick={game}
+              >
+                <Gamepad2 />
+                {loading ? t('取消连接') : me?.game ? t('断开连接') : t('开始连接')}
+              </button>
+            </div>
           </>
         ) : (
           <button className="btn" onClick={gameDetails}>
@@ -411,16 +457,34 @@ export function RoomView({
           {t('离开房间')}
         </button>
       </footer>
-      {m && (
+      {m && selectedLink && (
         <Modal title={t('成员信息')} close={() => show('')}>
           <h3 className="row">
             <Avatar user={m} />
             <bdi>{names.label(m)}</bdi>
           </h3>
-          {m.id !== s.me && m.status === 'connected' && <p>{t('已连接')}</p>}
-          {m.game ? (
+          <div className="member-status row">
+            <small>{t('语音 · {state}', { state: voiceStatus(m, speakers.has(m.id)) })}</small>
+            {m.status === 'connected' && !m.game && (m.id !== s.me || (!loading && !gameState)) ? (
+              <small>{t('游戏联机　未开启')}</small>
+            ) : (
+              <LinkLabel status={selectedLink} />
+            )}
+          </div>
+          {m.status !== 'connected' ? (
             <p>
-              {t('游戏地址')}　
+              {m.status === 'connecting'
+                ? t('正在连接队友，请稍候…')
+                : t('正在恢复与队友的连接。若一直没有恢复，请重新进房。')}
+            </p>
+          ) : m.id === s.me ? (
+            <p>{localLink.advice}</p>
+          ) : me?.game && !m.game ? (
+            <p>{t('你已开启联机，请让这位队友也开启。')}</p>
+          ) : null}
+          {m.game && m.status === 'connected' && (
+            <p>
+              {t('游戏地址')}{' '}
               <button className="link" onClick={() => copy(m.ip, notice)}>
                 {m.ip}
                 <Copy size={14} />
@@ -428,14 +492,21 @@ export function RoomView({
               <br />
               <small>{t('仅在游戏要求输入地址时，复制开服队友的游戏地址。')}</small>
             </p>
-          ) : (
-            <p>{t('游戏联机　未开启')}</p>
           )}
           {m.id !== s.me &&
             m.game &&
             m.status === 'connected' &&
             (me?.game && s.phase === 'connected' ? (
-              <GameProbe key={gameProbeKey(me.ip, m)} local={me.ip} peer={m.ip} />
+              <>
+                <GameProbe
+                  key={gameProbeKey(me.ip, m)}
+                  local={me.ip}
+                  peer={m.ip}
+                  discovery={discovery}
+                  peerId={m.id}
+                />
+                <GameTroubleshooting />
+              </>
             ) : (
               <small>{t('双方都开启游戏联机后，就能在这里测试连接。')}</small>
             ))}

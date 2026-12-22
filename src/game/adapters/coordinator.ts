@@ -1,10 +1,14 @@
-import type { RoomEngine } from '../../contract'
-import type { GameAdapter, PeerAdapter } from './adapter'
+import type { Member, RoomEngine } from '../../contract'
+import { gameRouteKey } from '../gameRoute'
+import type { Discovery, GameAdapter, PeerAdapter } from './adapter'
 import { gameAdapters } from './registry'
 
+export type { Discovery } from './adapter'
+
+type ActivePeer = { ip: string; route: string; handler: PeerAdapter }
 type ActiveGame = {
   until: number
-  peers: Map<string, { ip: string; handler: PeerAdapter }>
+  peers: Map<string, ActivePeer>
 }
 
 const spacing = 250 // Shared budget for extra packets, never for ordinary game traffic.
@@ -63,8 +67,13 @@ export class GameCoordinator {
 
   private activate(adapter: GameAdapter, until: number) {
     const game = this.active.get(adapter)
-    if (game) game.until = Math.max(game.until, until)
-    else this.active.set(adapter, { until, peers: new Map() })
+    if (game && this.now() < game.until) game.until = Math.max(game.until, until)
+    else {
+      // A tray timer might not have run the expiry tick before the next
+      // activity hint. Never revive stale observations from that game.
+      if (game) this.stop(adapter)
+      this.active.set(adapter, { until, peers: new Map() })
+    }
     this.timer ??= setInterval(() => this.tick(), spacing)
   }
 
@@ -100,24 +109,64 @@ export class GameCoordinator {
     }
   }
 
-  received(id: string, ip: string, packet: Uint8Array) {
+  private eligiblePeers() {
+    const { phase, me, members } = this.room.state
+    if (
+      this.closed ||
+      me !== this.me ||
+      phase !== 'connected' ||
+      !members.some((m) => m.id === me && m.game && m.ip === this.ip && m.status === 'connected')
+    )
+      return []
+    return members.filter((m) => m.id !== me && m.game && m.status === 'connected' && m.ip)
+  }
+
+  // A local, read-only observation. Never assume that Windows delivered the
+  // announcement to a game, or that a player saw or joined a lobby.
+  discovery(peerId: string, gameId = 'war3'): Discovery {
+    const member = this.eligiblePeers().find((m) => m.id === peerId)
+    const adapter = this.adapters.find((a) => a.id === gameId)
+    if (!member || !adapter || this.failed.has(adapter)) return 'idle'
+    const now = this.now()
+    if (now < (this.incompatibleUntil.get(adapter) ?? 0)) return 'incompatible'
+    const game = this.active.get(adapter)
+    const peer = game?.peers.get(peerId)
+    if (!game || now >= game.until || !peer || peer.ip !== member.ip || peer.route !== gameRouteKey(member))
+      return 'idle'
+    let evidence: Discovery = 'idle'
+    this.guard(adapter, () => {
+      evidence = peer.handler.discovery?.(now) ?? 'idle'
+    })
+    return evidence
+  }
+
+  private refreshRoute(peer: ActivePeer, member: Member, now: number) {
+    const current = gameRouteKey(member)
+    if (peer.route !== current) {
+      peer.route = current
+      peer.handler.routeChanged?.(now)
+    }
+  }
+
+  received(member: Member, packet: Uint8Array) {
+    if (!member.game || member.status !== 'connected') return
     for (const [adapter, game] of this.active) {
-      const peer = game.peers.get(id)
-      if (peer?.ip === ip && peer.handler.received)
-        this.guard(adapter, () => peer.handler.received?.(packet, this.now()))
+      const peer = game.peers.get(member.id)
+      if (peer?.ip !== member.ip || !peer.handler.received) continue
+      this.guard(adapter, () => {
+        const now = this.now()
+        if (now >= game.until) return
+        this.refreshRoute(peer, member, now)
+        peer.handler.received?.(packet, now)
+      })
     }
   }
 
   private tick(localActivity?: GameAdapter) {
     const now = this.now()
-    const { phase, me, members } = this.room.state
+    const { phase, me } = this.room.state
     if (me !== this.me || phase === 'closed') return this.close()
-    const enabled =
-      phase === 'connected' &&
-      members.some((m) => m.id === me && m.game && m.ip === this.ip && m.status === 'connected')
-    const peers = enabled
-      ? members.filter((m) => m.id !== me && m.game && m.status === 'connected' && m.ip)
-      : []
+    const peers = this.eligiblePeers()
 
     // Normally stagger queries. If timers stalled, use at most one second
     // of missed slots per wake-up, never a whole backlog after resuming.
@@ -136,10 +185,14 @@ export class GameCoordinator {
             this.release(peer.handler)
           }
         }
-        for (const { id, ip } of peers) {
-          if (game.peers.has(id)) continue
-          const handler = adapter.connect(this.ip, { id, ip }, now)
-          if (handler) game.peers.set(id, { ip, handler })
+        for (const member of peers) {
+          const { id, ip } = member
+          const peer = game.peers.get(id)
+          if (peer) this.refreshRoute(peer, member, now)
+          else {
+            const handler = adapter.connect(this.ip, { id, ip }, now)
+            if (handler) game.peers.set(id, { ip, route: gameRouteKey(member), handler })
+          }
         }
         if (adapter === localActivity) game.peers.forEach(({ handler }) => handler.localActivity?.(now))
         if (budget === 0) return

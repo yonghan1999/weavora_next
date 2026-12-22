@@ -1,4 +1,4 @@
-# 织界 Lite · Weavora Lite
+# 织界 Lite · Weavora Lite 0.6.0 Alpha6
 
 [中文组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [更新记录](CHANGELOG.md)
 
@@ -33,7 +33,7 @@
 
 **切换网络或加速器后**，再次进房时会自动检查线路。若仍连不上，打开网络设置，点「检测连接」。
 
-**遇到问题时**，先确认两人的织界、游戏版本和模组一致。点「测试联机」。如果提示连接不稳定，双方先暂停下载再测。防火墙应保持开启，检查是否允许织界和游戏联网。
+**找不到游戏房间时**，先看开服队友是否开启联机。刚换网络或开关加速器时，等连接恢复再点这位队友的头像 →「测试联机」。全部回复后仍需在游戏里验证。只收到部分回复时双方先暂停下载或共享再测。没有回复时互测，检查织界联网权限，重新开启联机。超时或未完成请重测。保持防火墙开启。核对游戏补丁和地图，请队友留在建房画面，重新打开游戏局域网列表。
 
 **只与信任的人联机**。同房队友可看到连接地址，必要时会自动分担部分转发流量。游戏联机会让队友访问本机防火墙允许的部分服务。共享系统声音时可能传出通知和通话声。文件接收后请确认来源，保存完成再离房。
 
@@ -70,7 +70,7 @@
 
 **Switched networks or started a game accelerator?** Weavora checks routes when you join. If you still can’t connect, run a new check in Network settings.
 
-**Having trouble?** Check that both players have matching versions of Weavora, the game and its mods. Select **Test link**. If your connection is unstable, pause downloads on both PCs and try again. Keep the firewall on and check app permissions for Weavora and the game.
+**Can’t find the game?** Check that the player hosting has Game link on. Wait for recovery after switching networks, then select their avatar → **Test link**. Even with all ten replies, verify the game separately. For partial replies, pause downloads or sharing and test again. For no replies, test both ways, check Weavora’s network permissions and restart Game link. Retry incomplete tests. Keep your firewall on. Check the patch and map and reopen the LAN list while the host waits in the lobby.
 
 **Play with people you trust.** Teammates can see network addresses and may automatically share some bandwidth to help others connect. Game link can expose services allowed by your firewall. Sharing system audio can include notifications and calls. Check who sent a file and finish saving it before leaving the room.
 

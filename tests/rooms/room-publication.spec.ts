@@ -100,3 +100,193 @@ test('cancellation during claim never accepts a guest invite and releases a newl
     ['AbortError', 0],
   ])
 })
+
+test('a failed entrance backs off across roster changes, publishes the newest code and cancels on leave', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+  await page.goto('/mark.svg')
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'))
+  const state = await page.evaluateHandle(async () => {
+    const { RoomLease } = await import('/src/rooms/roomLease.ts')
+    const center = 'wss://example.org/ws'
+    const attempts: string[] = []
+    const lease = new RoomLease(
+      {
+        center,
+        async call(path: string, body: { invite: string }) {
+          if (path === 'rooms/release') return
+          if (path !== 'rooms/publish') throw Error(path)
+          attempts.push(body.invite.slice(-1))
+          if (attempts.length !== 3) throw Error('offline')
+        },
+      } as unknown as AccountClient,
+      { room: { id: 'demo' } } as never,
+      {
+        hosting: true,
+        lease: 'hidden',
+        epoch: 1,
+        hostId: 'me',
+        expiresAt: Date.now() + 60000,
+      },
+    )
+    const room = { state: { code: 'a'.repeat(22), signalUrl: center, members: [{}] } }
+    lease.attach(room as never, { updated() {}, reconnect() {}, removed() {} })
+    return { attempts, lease, room }
+  })
+  const attempts = () => state.evaluate(({ attempts }) => attempts)
+  await state.evaluate(({ lease, room }) => {
+    room.state.code = 'b'.repeat(22)
+    for (let i = 0; i < 200; i++) lease.changed()
+  })
+  await page.clock.runFor(999)
+  expect(await attempts()).toEqual(['a'])
+  await page.clock.runFor(2000)
+  expect(await attempts()).toEqual(['a', 'b'])
+  await page.clock.runFor(1)
+  expect(await attempts()).toEqual(['a', 'b', 'b'])
+  expect(await state.evaluate(({ lease }) => lease.warning)).toBe('')
+  await state.evaluate(({ lease, room }) => {
+    room.state.code = 'c'.repeat(22)
+    lease.changed()
+  })
+  await state.evaluate(({ lease }) => lease.close())
+  await page.clock.runFor(30000)
+  expect(await attempts()).toEqual(['a', 'b', 'b', 'c'])
+})
+
+test('late relay grants cannot cross host handoff or leave, and an unavailable relay has a cooldown', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const { RoomLease } = await import('/src/rooms/roomLease.ts')
+    const grants: { epoch: number; signal: AbortSignal; resolve: (response: unknown) => void }[] = []
+    const client = {
+      user: { id: 'me' },
+      call(path: string, body: { epoch: number }, signal: AbortSignal) {
+        if (path === 'rooms/follow')
+          return { hosting: false, hostId: 'new', epoch: 2, members: [], invite: 'new' }
+        if (path !== 'account/turn') throw Error(path)
+        return new Promise((resolve) => grants.push({ epoch: body.epoch, signal, resolve }))
+      },
+    } as unknown as AccountClient
+    const lease = new RoomLease(client, { room: { id: 'room' }, members: [] } as never, {
+      hosting: false,
+      epoch: 1,
+      hostId: 'old',
+      invite: 'old',
+      expiresAt: Date.now() + 60000,
+    })
+    lease.attach({ state: { phase: 'connected', host: 'old' }, follow: () => true } as never, {
+      updated() {},
+      reconnect() {},
+      removed() {},
+    })
+    const load = lease.network().turn!
+    const old = Promise.all([load(), load()])
+    const followed = await lease['follow']({ room: { epoch: 2, hostId: 'new' }, members: [] } as never)
+    const current = load()
+    const reply = (url: string, duration: number) => ({
+      iceServers: [{ urls: url }],
+      expiresAt: Date.now() + duration,
+    })
+    grants[0].resolve(reply('old', 120000))
+    const late = await old
+    const another = load()
+    grants[1].resolve(reply('new', 120000))
+    const fresh = await Promise.all([current, another, load()])
+    lease['credentials'] = undefined
+    const expired = load()
+    grants[2].resolve(reply('expired', -1))
+    const unavailable = await Promise.all([expired, load()])
+    const suppressed = await load()
+    lease['unavailableUntil'] = 0
+    const last = load()
+    await lease.close()
+    grants.at(-1)!.resolve(reply('closed', 120000))
+    return {
+      followed,
+      late,
+      fresh,
+      unavailable,
+      suppressed,
+      closed: await last,
+      after: await load(),
+      requests: grants.map(({ epoch, signal }) => [epoch, signal.aborted]),
+      cached: !!lease['credentials'],
+    }
+  })
+  expect(result).toEqual({
+    followed: true,
+    late: [[], []],
+    fresh: Array(3).fill([{ urls: 'new' }]),
+    unavailable: [[], []],
+    suppressed: [],
+    closed: [],
+    after: [],
+    requests: [
+      [1, true],
+      [2, true],
+      [2, true],
+      [2, true],
+    ],
+    cached: false,
+  })
+})
+
+test('a failed center cannot keep fast publish or roster timers running', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('/mark.svg')
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1500))
+  const handle = await page.evaluateHandle(async () => {
+    const { RoomLease } = await import('/src/rooms/roomLease.ts')
+    const calls = { publish: 0, renew: 0, offline: true }
+    const details = {
+      room: { id: 'demo', parentId: 'squad', epoch: 1, hostId: 'me', updatedAt: 0 },
+      members: [],
+    }
+    const client = {
+      center: 'wss://example.org/ws',
+      details: async () => details,
+      async call(action: string) {
+        if (action === 'rooms/release') return
+        if (action === 'rooms/publish') calls.publish++
+        if (action === 'rooms/renew') calls.renew++
+        if (calls.offline) throw Error('offline')
+        return { epoch: 1, members: [], devices: [] }
+      },
+    } as unknown as AccountClient
+    const lease = new RoomLease(client, details as never, {
+      hosting: true,
+      lease: 'hidden',
+      epoch: 1,
+      hostId: 'me',
+      expiresAt: Date.now() + 60000,
+    })
+    const room = {
+      state: { code: 'a'.repeat(22), signalUrl: client.center, members: [{}], max: 4 },
+      membershipSnapshot: () => () => {},
+      setRoom() {},
+    }
+    lease.attach(room as never, { updated() {}, reconnect() {}, removed() {} })
+    return { calls, lease, room }
+  })
+  await page.clock.runFor(35999)
+  expect(await handle.evaluate(({ calls }) => calls)).toMatchObject({ publish: 5, renew: 2 })
+  await handle.evaluate(({ calls }) => {
+    calls.offline = false
+  })
+  await page.clock.runFor(1)
+  expect(await handle.evaluate(({ calls }) => calls)).toMatchObject({ publish: 6, renew: 3 })
+  await handle.evaluate(({ calls, lease, room }) => {
+    calls.offline = true
+    room.state.members.push({})
+    lease.changed()
+  })
+  await page.clock.runFor(11000)
+  expect(await handle.evaluate(({ calls }) => calls.renew)).toBe(4)
+  await handle.evaluate(({ lease }) => lease.close())
+  await page.clock.runFor(30000)
+  expect(await handle.evaluate(({ calls }) => calls)).toMatchObject({ publish: 6, renew: 4 })
+})

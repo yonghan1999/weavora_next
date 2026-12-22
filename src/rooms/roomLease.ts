@@ -81,12 +81,17 @@ async function readForEntry<T>(signal: AbortSignal, read: (cancel: AbortSignal) 
 export class RoomLease {
   private timer?: number
   private countTimer?: number
-  private reportedCount = 1
+  private countDelayed = false
+  private reportedSeats = ''
   private joined?: Room
   private events?: RoomEvents
   private done = false
   private lastEntry = ''
   private publication?: Promise<void>
+  private publishFailures = 0
+  private publishRetry?: number
+  private waitForRenewal = false
+  private grants = new AbortController()
   private renewing?: Promise<void>
   private refreshAgain = false
   private credentials?: Turn
@@ -215,18 +220,36 @@ export class RoomLease {
   private token() {
     return { roomId: this.roomId, epoch: this.claim.epoch }
   }
+  // A host handoff keeps healthy transports, but a new allocation must
+  // be authorized for the new lease. Discard even late network replies.
+  private clearGrants() {
+    this.grants.abort()
+    this.loading = this.credentials = undefined
+    this.unavailableUntil = 0
+  }
   private async turn() {
     if (this.done || this.unavailableUntil > Date.now()) return []
     if (this.credentials && this.credentials.expiresAt > Date.now() + 60000)
       return this.credentials.iceServers
-    this.loading ??= this.client.call<Turn>('account/turn', this.token()).finally(() => {
-      this.loading = undefined
-    })
-    this.credentials = await this.loading
-    // An unconfigured deployment must not cause all pairs to query the
-    // credential endpoint on every failed candidate and sharing request.
-    if (!this.credentials.iceServers.length) this.unavailableUntil = Date.now() + 15000
-    return this.credentials.iceServers
+    const { signal } = this.grants
+    const pending = (this.loading ??= this.client.call<Turn>('account/turn', this.token(), signal))
+    try {
+      const grant = await pending
+      if (signal.aborted) return []
+      if (!Array.isArray(grant.iceServers) || !grant.iceServers.length || !(grant.expiresAt > Date.now())) {
+        this.unavailableUntil = Date.now() + 15000
+        return []
+      }
+      this.credentials = grant
+      return grant.iceServers
+    } catch (error) {
+      if (signal.aborted) return []
+      // Mesh pairs share a single failed request and a short cooldown.
+      this.unavailableUntil = Date.now() + 3000
+      throw error
+    } finally {
+      if (this.loading === pending) this.loading = undefined
+    }
   }
   network(): Pick<Network, 'admission' | 'turn' | 'signalTicket'> {
     const admission = {
@@ -281,6 +304,14 @@ export class RoomLease {
   }
   // Coalesce a burst of joins/leaves. A full activity must show its free
   // seat again without waiting for the regular 12-second heartbeat.
+  private seats() {
+    const state = this.joined?.state
+    if (!state || !this.details.room.parentId) return ''
+    // A substitute can take the last seat without changing the count.
+    return state.members.length < state.max
+      ? String(state.members.length)
+      : state.members.map((m) => m.id).join('/')
+  }
   private countChanged() {
     if (
       !this.details.room.parentId ||
@@ -288,12 +319,13 @@ export class RoomLease {
       this.done ||
       !this.host ||
       this.countTimer !== undefined ||
-      this.reportedCount === this.joined.state.members.length
+      this.countDelayed ||
+      this.reportedSeats === this.seats()
     )
       return
     this.countTimer = window.setTimeout(() => {
       this.countTimer = undefined
-      if (this.joined && this.host && this.reportedCount !== this.joined.state.members.length)
+      if (!this.countDelayed && this.joined && this.host && this.reportedSeats !== this.seats())
         this.backgroundRefresh()
     }, 600)
   }
@@ -313,19 +345,39 @@ export class RoomLease {
     if (!permittedRoomNode(this.center, s.signalUrl, this.ipTest)) return
     const invite = s.signalUrl + '#' + s.code
     if (invite === this.lastEntry) return this.countChanged()
-    if (invite === this.lastRotate) return
+    if (invite === this.lastRotate || this.publishRetry !== undefined || this.waitForRenewal) return
     const count = this.details.room.parentId ? s.members.length : undefined
+    const seats = this.seats()
+    const occupied = count !== undefined && count >= s.max ? this.joined.occupiedDeviceKeys() : undefined
     this.publication = this.client
-      .call('rooms/publish', { roomId: this.roomId, lease: this.claim.lease, invite, count })
+      .call('rooms/publish', { roomId: this.roomId, lease: this.claim.lease, invite, count, occupied })
       .then(() => {
         if (this.done) return
+        this.publishFailures = 0
         this.lastEntry = invite
-        if (count !== undefined) this.reportedCount = count
+        this.countDelayed = false
+        this.reportedSeats = seats
         this.countChanged()
         this.warning = ''
         this.events?.updated()
       })
-      .catch((e) => this.failed(e))
+      .catch((e) => {
+        this.failed(e)
+        if (this.done) return
+        // Stats, chat and roster updates all invoke changed(). They must
+        // never turn a failed publication into a storm of HTTP requests.
+        // After four quick retries require a successful regular renewal
+        // before trying once more. A broken lease cannot recover by publishing.
+        if (this.publishFailures >= 4) {
+          this.waitForRenewal = true
+          return
+        }
+        const delay = 1000 * 2 ** this.publishFailures++
+        this.publishRetry = window.setTimeout(() => {
+          this.publishRetry = undefined
+          this.changed()
+        }, delay)
+      })
       .finally(() => {
         this.publication = undefined
         if (s.code !== this.joined?.state.code) this.changed()
@@ -395,6 +447,8 @@ export class RoomLease {
         hostId: next.hostId,
         online: !next.hosting && !!next.invite,
       }
+      this.clearGrants()
+      this.grants = new AbortController()
       this.claim = next
       this.lastEntry = ''
       this.lastRotate = ''
@@ -439,17 +493,28 @@ export class RoomLease {
         if (this.done) return
         const state = this.joined.state
         const available = !!state.code
-        this.reportedCount = state.members.length
+        const seats = this.seats()
+        const occupied =
+          seats !== this.reportedSeats && state.members.length >= state.max && this.details.room.parentId
+            ? this.joined.occupiedDeviceKeys()
+            : undefined
         const apply = this.joined.membershipSnapshot()
+        // A failed refresh must not start another quick refresh in the
+        // finally block. Resume quick updates after a successful heartbeat.
+        this.countDelayed = true
         const data = await this.client.call<Renewal>('rooms/renew', {
           roomId: this.roomId,
           lease: this.claim.lease,
           available,
           connected: state.members.length > 1,
           count: state.members.length,
+          occupied,
         })
         if (this.done) return
         if (data.epoch !== this.claim.epoch) throw new ServiceError('lease_expired')
+        this.countDelayed = false
+        this.waitForRenewal = false
+        this.reportedSeats = seats
         if (!this.refreshAgain) apply(data.members, data.devices)
         if (data.rotateInvite) {
           this.lastRotate = this.lastEntry || (state.code ? state.signalUrl + '#' + state.code : '')
@@ -539,6 +604,8 @@ export class RoomLease {
     this.done = true
     clearInterval(this.timer)
     clearTimeout(this.countTimer)
+    clearTimeout(this.publishRetry)
+    this.clearGrants()
     clearTimeout(this.retry)
     window.removeEventListener('online', this.backgroundRefresh)
     const joined = this.joined

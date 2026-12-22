@@ -1,5 +1,13 @@
 # 织界 Lite 当前进度
 
+## Alpha6 第一阶段 · 2026-12-22
+
+- 已制定[版本号规则](VERSIONING.md)。交付前各阶段共用 0.6.0 Alpha6。交付后的首个修复版为 0.6.1 Alpha6，下一轮 Alpha 为 0.7.0 Alpha7。
+- 开发基线为 `a236660`，当前版本为 0.6.0 Alpha6，未发布或部署。[GitHub Actions](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml) 按提交记录 Linux 测试与 Windows 打包结果。小队作为长期空间，房间承载语音与游戏。当前同版客户端和 Rust 主站配套验收，历史测试站保持原状。改号后复查了设置页、构建与安装器的版本判断。旧 1.3.0 Alpha5 主站切换编号时使用[同版离线包](../server/INSTALL.md#升级和回退)。
+- 增加按人显示的联机状态和中英文排查指引，修复《冰封王座》1.27 补查被反复延后、游戏通道单独断开、换网与中转重试、满房原登录重进和交接后的过期授权。见[本轮决策](DECISIONS.md)及[验收和复跑](releases/alpha6-phase1.md)。
+- TypeScript、语言、构建、Go 竞态与 Rust 80 项检查通过。Playwright 529 项分组和修复后复验均有通过记录，含本机中转专项 32 项。完成 15 分钟双端回环与离线打包检查。并发高负载下曾有进房超时及传输帧数断言失败，隔离复跑通过。
+- 下一步按[现场记录表](releases/alpha6-phase1.md#现场记录表)做 Windows 原生、真实同网对照、两地双机对战与三人交接。测试端口有回复或织界收到公告均不能证明实际列表可见或可入局。
+
 ## 目录整理 · 2026-12-22
 
 - 前端和 Playwright 用例按功能对应，文档按功能、网络和版本归档。见[目录导航](../README.md#目录导航)。构建入口和 npm 命令保持不变，仓库外引用的旧路径需要更新。
@@ -126,7 +134,7 @@
 
 | 要查的事 | 入口 |
 | --- | --- |
-| 版本变化与当时的设计理由 | [版本记录](../CHANGELOG.md) · [决策记录](DECISIONS.md) · [1.1.0 原计划](releases/plan-1.1.0.md) |
+| 版本变化与当时的设计理由 | [版本号规则](VERSIONING.md) · [版本记录](../CHANGELOG.md) · [决策记录](DECISIONS.md) · [1.1.0 原计划](releases/plan-1.1.0.md) |
 | 构建、测试与交付 | [开发说明](../README.md#开发与验证) · [工作流](../.github/workflows/windows.yml) · [服务资源实测](../server/bench/README.md) |
 | 默认配置、STUN 和邀请 | [默认值](../src/shared.tsx) · [候选过滤](../src/network/stun.ts) · [链接校验](../src/invites/inviteLink.ts) · [Windows 转交](../internal/desktop/invite.go) |
 | 主站与登录 | [主站账号](../server/src/account.rs) · [房间](../server/src/rooms.rs) · [交接](../server/src/rooms_session.rs) · [好友](../server/src/social.rs) · [登录页](../src/account/Login.tsx) · [账号接口](../src/account/account.ts) · [本机凭证](../src/account/loginVault.ts) |

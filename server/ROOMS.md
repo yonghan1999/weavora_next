@@ -1,6 +1,6 @@
 # 主站房间和好友接口
 
-1.3.0 Alpha5，客户端和主站需同版。客户端默认通过主站 HTTPS 发送 POST，使用 JSON 请求体和 `Authorization: Bearer <token>`。普通信令节点不提供这些接口。账号、房间、成员、好友关系和邀请摘要只在主站持久化。主站可读取小队文字大厅与临时私信。通话房内的聊天、语音、游戏、文件和画面不交由账号服务处理。时间戳和过期时间均为 Unix 毫秒。
+0.6.0 Alpha6，客户端和主站需同版。客户端默认通过主站 HTTPS 发送 POST，使用 JSON 请求体和 `Authorization: Bearer <token>`。普通信令节点不提供这些接口。账号、房间、成员、好友关系和邀请摘要只在主站持久化。主站可读取小队文字大厅与临时私信。通话房内的聊天、语音、游戏、文件和画面不交由账号服务处理。时间戳和过期时间均为 Unix 毫秒。
 
 [IP 测试模式](INSTALL.md#临时开启-ip-测试模式)使用独立的 `/v1/ip-test/rooms/` 和 `/v1/ip-test/social/` 路径。测试房间的联机入口仅限主站指定的 WS 地址。把 `WVR.` 开头的房间邀请码粘贴到同版客户端，客户端会核对是否来自同一主站，普通界面不显示服务器地址。需要排查时，在[开发模式](ACCOUNTS.md#开发模式自检)核对 IP 和端口。邀请码的编码可还原。请勿在明文测试中发送敏感私信。
 
@@ -21,7 +21,8 @@
 - `read` 传小队 `roomId`、本次大厅的 `instance` 和实际读到的末条消息 `seq`。客户端在大厅可见、没有弹窗遮挡且已到达底部时提交。只对当前账号和当前小队生效。过期、跨队、倒退以及重启前的序号均不推进进度。已读位置和消息一样使用内存临时表，其他成员看不到你的阅读情况。
 - 活动的 `get` 返回所属小队的 `parentId` 与 `parentName`，供切换页面后识别通话和联机的归属。切换活动须由玩家确认，准备新活动失败时保留原活动。
 - `hall` 返回的消息包含作者的内部标识 `from`、8 位 `playerId` 和昵称 `name`。传小队 `roomId`，可带上次响应的 instance 和最后一条的 seq 作为 after。首次和失效时返回 reset=true 与最近 10 条。增量读取按 first 移除旧消息。发送另传 text 和随机的 32 位小写十六进制 nonce，重试复用 nonce。消息最多 500 个 UTF-16 单元，每人每 10 秒 12 条，每队 30 条。临时表仅在内存中，重启清空，超过一小时不再返回，读取时清理，每队最多 100 条，全站最多 5000 条。新成员也可读保留窗口。请勿发送敏感内容。
-- `open` 传 `{roomId,kind:"voice",name,max}`。`roomId` 为小队标识，`name` 为游戏名称或自填房间名，`max` 为 2–8。返回活动 `id` 和主持授权 `claim`。Alpha5 客户端只创建和展示 `voice` 房间，不另开 `game` 活动。其他成员从 `hall.activities` 选择房间，使用活动 ID 调用 `get`、`claim` 和下方会话接口。每队最多 24 间，每个创建者最多 4 间。主持人在 publish 和 renew 上报人数，只用于展示。授权始终检查父队成员身份。解散、撤权或最后一人离开清理对应活动，活动不会写入备份。
+- 满员小队房发布或满员成员变化时，主持端可随 `publish` 或 `renew` 提交 `occupied`，最多 7 个已验证来宾的设备公钥。主站只在当前房间的临时验证表标记占位。同一登录、同一设备再次验证保留占位，换人即按当前名单刷新。房间已满且入口可用时，`hall.activities[]` 只对该来宾的当前登录返回可选的 `canRetry:true`。大厅不返回设备、公钥或登录标识。人数和标记均可能延迟，只用作界面提示。实际重进仍要求成员身份、有效登录、设备签名、当前会话验证和主持端席位核对。
+- `open` 传 `{roomId,kind:"voice",name,max}`。`roomId` 为小队标识，`name` 为游戏名称或自填房间名，`max` 为 2–8。返回活动 `id` 和主持授权 `claim`。Alpha6 客户端只创建和展示 `voice` 房间，不另开 `game` 活动。其他成员从 `hall.activities` 选择房间，使用活动 ID 调用 `get`、`claim` 和下方会话接口。每队最多 24 间，每个创建者最多 4 间。主持人在 publish 和 renew 上报人数，只用于展示。授权始终检查父队成员身份。解散、撤权或最后一人离开清理对应活动，活动不会写入备份。
 
 ## 大厅和私信附件
 
@@ -81,8 +82,8 @@
 | 操作 | 请求 | 成功响应 |
 |---|---|---|
 | `claim` | `{roomId,epoch?}` | 首人得到 `{hosting:true,hostId,epoch,lease,expiresAt}`。其他成员得到 `{hosting:false,hostId,epoch,invite,expiresAt}`。若 `invite` 为空字符串，稍后再查。重连时附带原 `epoch` 只查询匹配的联机，不会抢占主持权 |
-| `publish` | `{roomId,lease,invite,count?}` | `{epoch,expiresAt}`。主持人发布已批准或官方节点 `wss://host[:port]/ws#22位凭据`，本机测试可使用回环 WS |
-| `renew` | `{roomId,lease,available?,connected?,count?}` | `{epoch,expiresAt,members,devices,rotateInvite}`。主持人每 12 秒续约，同步成员和设备权限。小队活动人数有变化时合并短时进出，额外续约刷新人数。信令中断时发送 `available:false` 将入口隐藏，曾发布且仍有队友连线时可用 `connected:true` 保持本次联机 |
+| `publish` | `{roomId,lease,invite,count?,occupied?}` | `{epoch,expiresAt}`。主持人发布已批准或官方节点 `wss://host[:port]/ws#22位凭据`，本机测试可使用回环 WS |
+| `renew` | `{roomId,lease,available?,connected?,count?,occupied?}` | `{epoch,expiresAt,members,devices,rotateInvite}`。主持人每 12 秒续约，同步成员和设备权限。小队活动人数有变化时合并短时进出，额外续约刷新人数。信令中断时发送 `available:false` 将入口隐藏，曾发布且仍有队友连线时可用 `connected:true` 保持本次联机 |
 | `get` | `{roomId,epoch,deviceKey}` | 已通过本次联机验证的队友可在普通详情外获得 `devices`。同一轮联机中，登录会话与设备不匹配会返回 `forbidden`。联机已切换时仅返回普通详情，供客户端判断是否接任或重新连接 |
 | `release` | `{roomId,lease,successorId?,deviceKey?}` | 普通离开返回 `{ok:true}`，释放本次联机。指定已验证的接任账号和设备时返回 `{ok:true,epoch,expiresAt}`，为对方预留 15 秒 |
 | `follow` | `{roomId,epoch,deviceKey}` | 传入交接前的 `epoch`。响应与 `claim` 同形，另有 `hostKey` 和 `members:[{userId,deviceKey,muted}]`。仅接任者首次领取时返回新租约 |

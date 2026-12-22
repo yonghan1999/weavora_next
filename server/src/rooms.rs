@@ -666,7 +666,7 @@ pub(crate) fn dispatch(
             }
             crate::attachments::transfer(tx, me, room, false, action, body, now)
         }
-        "hall" => hall::hall(tx, room, me, manager, body, now),
+        "hall" => hall::hall(tx, room, me, session_id, manager, body, now),
         "read" => hall::read(tx, room, me, body, now),
         "open" => hall::open(tx, room, me, session_id, body, now),
         "get" => session::participant_details(

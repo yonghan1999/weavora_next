@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useConnectionCheck } from './useConnectionCheck'
 import { Activity, LoaderCircle, ShieldCheck } from 'lucide-react'
 import { t } from '../i18n'
 import { Toggle, type Settings, type Patch, type Notice } from '../shared'
-import { connectionSummaryKey, diagnose, defaultStun, servers } from './stun'
+import { defaultStun } from './stun'
 import './NetworkSettings.css'
 
 interface Props {
@@ -16,39 +16,7 @@ interface Props {
 }
 
 export function NetworkSettings({ draft, pref, inRoom, ip, allowLan }: Props) {
-  const [result, setResult] = useState('')
-  const [busy, setBusy] = useState(false)
-  const request = useRef<AbortController | null>(null)
-  const enabled = !!draft.stun
-  useEffect(() => {
-    function clear() {
-      request.current?.abort()
-      setBusy(false)
-      setResult('')
-    }
-    clear()
-    window.addEventListener('offline', clear)
-    window.addEventListener('online', clear)
-    return () => {
-      request.current?.abort()
-      window.removeEventListener('offline', clear)
-      window.removeEventListener('online', clear)
-    }
-  }, [draft.stun])
-  async function check() {
-    if (busy || !enabled) return
-    const probe = (request.current = new AbortController())
-    setBusy(true)
-    setResult('')
-    try {
-      const results = await diagnose(servers(draft.stun), probe.signal)
-      if (!probe.signal.aborted) setResult(connectionSummaryKey(results))
-    } catch {
-      if (!probe.signal.aborted) setResult('检测失败，请检查网络后重试。')
-    } finally {
-      if (!probe.signal.aborted) setBusy(false)
-    }
-  }
+  const { enabled, result, busy, check } = useConnectionCheck(draft.stun)
   return (
     <div className="network-options">
       {allowLan && (

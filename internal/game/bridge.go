@@ -17,10 +17,12 @@ var adapterLease sync.Mutex
 // Bridge is mounted only after the desktop server has authenticated its
 // per-process WebSocket subprotocol and verified the exact application origin.
 func Bridge(w http.ResponseWriter, r *http.Request) {
-	bridge(w, r, Open, localActivity)
+	bridge(w, r, openWithProgress, localActivity)
 }
 
-func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, string) (*Tunnel, error), detect func() activity) {
+type startupProgress func(stage string) error
+
+func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, string, startupProgress) (*Tunnel, error), detect func() activity) {
 	protocol := r.Header.Get("Sec-WebSocket-Protocol")
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil || !peer.Addr().IsLoopback() || protocol == "" || r.Header.Get("Origin") == "" {
@@ -90,7 +92,12 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		}
 	}()
 
-	t, err := open(ctx, r.URL.Query().Get("ip"))
+	t, err := open(ctx, r.URL.Query().Get("ip"), func(stage string) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return write(websocket.TextMessage, []byte(stage))
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			write(websocket.TextMessage, []byte(err.Error()))
@@ -120,7 +127,11 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		packet, err := t.readBridge()
 		if err != nil {
 			if ctx.Err() == nil {
-				write(websocket.TextMessage, []byte("游戏联机已断开，请重新开启。若多次断开，请房主重建房间"))
+				message := "游戏联机已断开，请重新开启。若多次断开，请房主重建房间"
+				if errors.Is(err, errConflict) {
+					message = errConflict.Error()
+				}
+				write(websocket.TextMessage, []byte(message))
 			}
 			return
 		}

@@ -666,3 +666,48 @@ test('device budget pauses both endpoints, then resumes with small frames at exa
     }),
   ).toEqual([2078, true])
 })
+
+test('game traffic can shrink and restore file frames mid-block without shifting any checkpoint', async ({
+  page,
+}) => {
+  const linked = await peers(page)
+  await linked.evaluate(({ a, payload }) => {
+    // Change the budget inside a block as a game starts, becomes busy and
+    // quiets down. The UI progress snapshot is intentionally throttled.
+    a.owner['priority'] = () => {
+      const sent = a.owner['jobs'].values().next().value?.info.bytes ?? 0
+      const chunkBytes = sent < 20_000 ? 4096 : sent < 79_000 ? 2048 : undefined
+      return { active: !!chunkBytes, congested: false, chunkBytes, maxBps: 8_000_000 }
+    }
+    a.owner.send('B', new File([payload], 'playing.bin'))
+  })
+  await expect.poll(() => linked.evaluate(({ b }) => b.files[0]?.status)).toBe('pending')
+  await linked.evaluate(({ b }) => b.owner.accept(b.files[0].id))
+  await expect
+    .poll(() => linked.evaluate(({ a, b }) => [a.files[0]?.status, b.files[0]?.status]))
+    .toEqual(['complete', 'complete'])
+  const observed = await linked.evaluate(async ({ b, payload }) => {
+    const data = new Uint8Array(await b.files[0].blob!.arrayBuffer())
+    return {
+      sizes: b.sizes,
+      offsets: b.offsets,
+      total: payload.length,
+      identical: data.length === payload.length && data.every((n, i) => n === payload[i]),
+    }
+  })
+  const block = 16384 - 30
+  const sizes: number[] = [],
+    offsets: number[] = []
+  for (let start = 0; start < observed.total; start += block) {
+    const end = Math.min(observed.total, start + block)
+    let offset = start
+    while (offset < end) {
+      offsets.push(offset)
+      const limit = offset < 20_000 ? 4096 : offset < 79_000 ? 2048 : block
+      const next = Math.min(end, offset + limit)
+      sizes.push(next - offset + 30)
+      offset = next
+    }
+  }
+  expect(observed).toEqual({ sizes, offsets, total: 300005, identical: true })
+})

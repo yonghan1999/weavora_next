@@ -210,8 +210,16 @@ func serve(pipe *os.File, ip address) {
 	for pending := 3; pending > 0; {
 		select {
 		case <-changes:
-			if checkRoutes(ip, luid) == nil {
+			routeErr := checkRoutes(ip, luid)
+			if routeErr == nil {
 				continue
+			}
+			// Stop both data paths first. Report only a known conflict and
+			// never block cleanup on a stalled or disconnected desktop.
+			windows.SetEvent(stop)
+			if errors.Is(routeErr, errConflict) && pipe.SetReadDeadline(time.Now()) == nil &&
+				pipe.SetWriteDeadline(time.Now().Add(150*time.Millisecond)) == nil {
+				_ = writeFrame(pipe, []byte{routeConflict})
 			}
 		case <-done:
 			pending--

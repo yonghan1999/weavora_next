@@ -6,7 +6,7 @@ const click = (page: Page, name: string) => page.getByRole('button', { name, exa
 const address = (ip: string) => Buffer.from(ip.split('.').map(Number))
 
 // Real WebRTC between players. Only the desktop and virtual adapters are simulated.
-async function desktop(page: Page, name: string) {
+async function desktop(page: Page, name: string, alreadyRunning = false) {
   await page.addInitScript((name) => {
     localStorage.setItem('weavora', JSON.stringify({ name, lanMode: true, stun: '' }))
   }, name)
@@ -20,6 +20,7 @@ async function desktop(page: Page, name: string) {
     adapter = ws
     ws.onMessage((msg) => frames.push(Buffer.from(msg)))
     ws.send('ready')
+    if (alreadyRunning) ws.send('activity:war3:on')
   })
   await page.goto('/#native=' + 'a'.repeat(64))
   await signIntoLobby(page, name)
@@ -264,5 +265,77 @@ test('WAR3 follows multiple teammates as each enables or disables the game link'
     expect(player.frames).toHaveLength(2)
   } finally {
     await Promise.all([first.close(), second.close()])
+  }
+})
+
+test('WAR3 already running before authorization: show fresh evidence, resume after disbanding and reconnect', async ({
+  page,
+  browser,
+}) => {
+  const peer = await browser.newPage()
+  try {
+    await page.clock.install()
+    const player = await desktop(page, '晴朗', true)
+    const server = await desktop(peer, '雨滴')
+    await createRoom(page, peer)
+    const remote = await connect(peer)
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText('联机中')
+    expect(server.frames).toHaveLength(0)
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
+    const local = await connect(page)
+    await page.clock.runFor(500)
+    await expect.poll(() => server.frames.length).toBe(1)
+    expectSearch(server.frames[0], local, remote)
+    await page.locator('.person').filter({ hasText: '雨滴' }).click()
+    const hint = page.locator('.game-probe .discovery-hint')
+    await expect(hint).toContainText('正在查找《冰封王座》房间')
+
+    const lobby = announcement(remote, local, 27)
+    server.send(lobby)
+    await expect.poll(() => player.frames[0]).toEqual(Buffer.concat([remote, lobby]))
+    await page.clock.runFor(1500)
+    await expect(hint).toContainText('织界收到了这位队友的游戏公告')
+    const close = Buffer.from(lobby.subarray(0, 36))
+    close.writeUInt16BE(close.length, 2)
+    close.writeUInt16BE(close.length - 20, 24)
+    close.set([0xf7, 0x33, 8, 0, 1, 0, 0, 0], 28)
+    close.writeUInt16BE(0, 10)
+    close.writeUInt16BE(0, 26)
+    close.writeUInt16BE(checksum(close.subarray(0, 20)), 10)
+    close.writeUInt16BE(udpChecksum(close) || 0xffff, 26)
+    server.send(close)
+    await expect.poll(() => player.frames[1]).toEqual(Buffer.concat([remote, close]))
+    await page.clock.runFor(1500)
+    await expect.poll(() => server.frames.length).toBe(2)
+    expectSearch(server.frames[1], local, remote)
+    await expect(hint).toContainText('正在查找《冰封王座》房间')
+
+    server.send(lobby)
+    await expect.poll(() => player.frames[2]).toEqual(Buffer.concat([remote, lobby]))
+    await page.clock.runFor(1500)
+    await expect(hint).toContainText('织界收到了这位队友的游戏公告')
+    await click(peer, '断开连接')
+    await expect(hint).toHaveCount(0)
+    await page.clock.runFor(500)
+    await connect(peer)
+    await expect(page.locator('.person').filter({ hasText: '雨滴' })).toContainText('联机中')
+    await page.clock.runFor(1500)
+    await expect.poll(() => server.frames.length).toBe(3)
+    expectSearch(server.frames[2], local, remote)
+    await expect(hint).toContainText('正在查找《冰封王座》房间')
+
+    const incompatible = Buffer.from(war3Query(local.join('.'), remote.join('.'))!)
+    incompatible[36] = 26
+    incompatible.writeUInt16BE(0, 26)
+    incompatible.writeUInt16BE(udpChecksum(incompatible) || 0xffff, 26)
+    player.send(incompatible)
+    await expect.poll(() => server.frames[3]).toEqual(Buffer.concat([local, incompatible]))
+    await page.clock.runFor(1500)
+    await expect(hint).toContainText('请核对本机游戏补丁')
+    await page.clock.runFor(15_000)
+    await expect(hint).toHaveCount(0)
+    expect(server.frames).toHaveLength(4)
+  } finally {
+    await peer.close()
   }
 })

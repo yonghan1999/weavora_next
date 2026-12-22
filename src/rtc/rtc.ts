@@ -2,7 +2,7 @@ import { UplinkBudget } from '../network/uplinkBudget'
 import { setVoiceSilenced, watchVoice } from '../media/voiceHealth'
 import { gameHeader, GameDelivery } from '../game/gameDelivery'
 import { PathSwitch } from '../network/pathSwitch'
-import { JoinRace, ProbeBudget, secondDelay } from '../network/joinRace'
+import { firstCheckTiming, JoinRace, ProbeBudget, secondDelay } from '../network/joinRace'
 import { ConnectionTrace } from '../network/connectionTrace'
 import { filePressure } from '../files/filePressure'
 import rtcText from '../locales/rtc'
@@ -29,7 +29,15 @@ import { HostTransfer } from '../rooms/hostTransfer'
 import { claimGuestSeat, type GuestSeat } from '../rooms/guestSeat'
 import { CoordinatorSurvey, continuation, type Assignment, type BoundDevice } from './rtcCoordinator'
 import { explainFailure, relayFailure } from './rtcFailure'
-import { candidateSummary, internetEndpoint, internetSDP, publicIP, rankedServers, refreshStun } from '../network/stun'
+import {
+  awaitingMapping,
+  candidateSummary,
+  internetEndpoint,
+  internetSDP,
+  publicIP,
+  rankedServers,
+  refreshStun,
+} from '../network/stun'
 import { endpoint, requestMeshTurn, Signal } from './rtcSignal'
 import { guestRelayServers, relayServers, temporaryRelayServers, type RelayMiss } from './rtcTurn'
 import { chatImage, validImage } from '../chat/chatImage'
@@ -68,7 +76,6 @@ const punchBudgetMs = 60_000
 const admissionMs = 15_000
 const reconnectGraceMs = signalWaitMs + punchBudgetMs + admissionMs
 const iceAttemptMs = 12_000
-const reverseAfterMs = 280
 const lateDirectGraceMs = 4500
 const handshakeGraceMs = 2500
 const noRoute = () => t('没能找到可用的连接方式。请确认双方能上网，或换个网络再试。')
@@ -128,6 +135,7 @@ export class Room implements RoomEngine {
   private budgetTimer?: number
   private sampledAt = 0
   private gameBytes = 0
+  private gameGeneration = 0
   private voiceWatch = new Map<string, () => void>()
   private lastVoiceSample = new WeakMap<Link, number>()
   private sampling = new WeakMap<Link, { voiceOnly: boolean; pending: Promise<void> }>()
@@ -260,8 +268,8 @@ export class Room implements RoomEngine {
   private emptyProbeOffers = new WeakSet<Link>()
   private retiring = new WeakMap<Link, Link>()
   private probes = new ProbeBudget()
-  private networkTimer?: number
-  private discoveryTimer?: number
+  private meshBackoff = new ProbeBudget()
+  private offline = false
   private helperUpgrades = new Map<
     string,
     { link: Link; transaction: PathSwitch; epoch: number; timer: number }
@@ -283,7 +291,7 @@ export class Room implements RoomEngine {
   private meshGrants = new Map<string, AbortController>()
   private meshApprovals = new WeakMap<Link, WeakMap<Link, number>>()
   private directMisses = new Set<string>()
-  private selected = new WeakSet<Link>()
+  private selected = new WeakMap<Link, string>()
   private traffic = new WeakSet<Link>()
   private readonly network = (navigator as Navigator & { connection?: EventTarget }).connection
   private links = new Map<string, Link>()
@@ -480,15 +488,13 @@ export class Room implements RoomEngine {
     for (const request of this.meshGrants.values()) request.abort()
     this.meshGrants.clear()
   }
-  private async temporaryMeshServers(id: string, purpose?: Verified['turnPurpose']) {
+  private async temporaryMeshServers(id: string, signal: AbortSignal, purpose?: Verified['turnPurpose']) {
     const route = this.route
     const host = this.links.get(this.state.host)
-    if (!route?.meshTurn || !route.code || !host?.active || this.meshGrants.has(id)) return []
+    if (!route?.meshTurn || !route.code || !host?.active) return []
     const { code, url } = route
-    const controller = new AbortController()
-    this.meshGrants.set(id, controller)
     const current = () =>
-      !controller.signal.aborted &&
+      !signal.aborted &&
       !this.done &&
       this.route === route &&
       route.code === code &&
@@ -497,37 +503,43 @@ export class Room implements RoomEngine {
       this.needTurn(id, purpose) &&
       !this.meshProgress(this.links.get(id))
     const timeout = () => this.trace.member('turn.timeout', id)
+    const servers = await temporaryRelayServers(
+      url,
+      this.configuredSignals,
+      () =>
+        requestMeshTurn(
+          url,
+          code,
+          (challenge) => current() && host.send({ type: 'meshChallenge', id, text: challenge }),
+          signal,
+          timeout,
+          this.options.signalTicket,
+        ),
+      (miss) => {
+        if (miss === 'endpoint') this.trace.member('turn.endpoint', id)
+      },
+      (reason) => this.trace.member(reason, id),
+    )
+    return current() ? servers : []
+  }
+  private async meshServers(id: string, purpose?: Verified['turnPurpose']) {
+    // Reserve the pair while loading either type of credential. A roster
+    // refresh otherwise sees no link, starts another direct attempt and
+    // invalidates the authorized fallback for its entire cooldown.
+    const controller = new AbortController()
+    this.meshGrants.set(id, controller)
     try {
-      const servers = await temporaryRelayServers(
-        url,
-        this.configuredSignals,
-        () =>
-          requestMeshTurn(
-            url,
-            code,
-            (challenge) => current() && host.send({ type: 'meshChallenge', id, text: challenge }),
-            controller.signal,
-            timeout,
-            this.options.signalTicket,
-          ),
-        (miss) => {
-          if (miss === 'endpoint') this.trace.member('turn.endpoint', id)
-        },
-        (reason) => this.trace.member(reason, id),
-      )
-      return current() ? servers : []
+      this.trace.member('turn.request', id)
+      const servers = this.guestTurn
+        ? await this.temporaryMeshServers(id, controller.signal, purpose)
+        : await relayServers(this.options.turn, undefined, (reason) => this.trace.member(reason, id))
+      if (controller.signal.aborted) return []
+      this.trace.member(servers.length ? 'turn.authorized' : 'turn.empty', id, { count: servers.length })
+      return servers
     } finally {
       controller.abort()
       if (this.meshGrants.get(id) === controller) this.meshGrants.delete(id)
     }
-  }
-  private async meshServers(id: string, purpose?: Verified['turnPurpose']) {
-    this.trace.member('turn.request', id)
-    const servers = this.guestTurn
-      ? await this.temporaryMeshServers(id, purpose)
-      : await relayServers(this.options.turn, undefined, (reason) => this.trace.member(reason, id))
-    this.trace.member(servers.length ? 'turn.authorized' : 'turn.empty', id, { count: servers.length })
-    return servers
   }
   private listen(id: string, track: MediaStreamTrack | null) {
     this.voiceWatch.get(id)?.()
@@ -593,7 +605,12 @@ export class Room implements RoomEngine {
       const link = this.links.get(id)
       if (link) this.voiceWarm.set(link, performance.now() + 2500)
     }
-    if (change.status === 'connected') this.unreachableSince.delete(id)
+    if (change.status === 'connected') {
+      this.unreachableSince.delete(id)
+      // Assigned locally on activation, recovery or a new relay session.
+      // Periodic stats and remote profile/flags must not change this value.
+      change = { ...change, gameGeneration: ++this.gameGeneration }
+    }
     if (this.member(id))
       this.update({ members: this.state.members.map((m) => (m.id === id ? { ...m, ...change } : m)) })
   }
@@ -671,10 +688,13 @@ export class Room implements RoomEngine {
         }
         if (request.voiceOnly) return
         const pair = link.selected
-        if (pair && !this.selected.has(link)) {
+        // ICE can migrate between adapters without losing the connection
+        // or changing its direct/relay label. Ignore the first stats sample.
+        const previous = this.selected.get(link)
+        const changed = pair && previous && link.selectedPairId && previous !== link.selectedPairId
+        if (pair && previous === undefined)
           this.trace.record(pair.relay ? 'turn.selected' : 'path.selected', link, pair)
-          this.selected.add(link)
-        }
+        if (pair) this.selected.set(link, link.selectedPairId ?? '')
         if (pair?.relay && pair.txBytes && pair.rxBytes && !this.traffic.has(link)) {
           this.traffic.add(link)
           this.trace.record('turn.traffic', link, pair)
@@ -688,7 +708,8 @@ export class Room implements RoomEngine {
           gameQueue: link.game.bufferedAmount,
           fileQueue: link.file.bufferedAmount,
         })
-        if (!(link.turn && this.relay.using(id))) this.edit(id, stats)
+        if (!(link.turn && this.relay.using(id)))
+          this.edit(id, changed ? { ...stats, gameGeneration: ++this.gameGeneration } : stats)
       })
       .catch(() => {})
       .finally(() => this.sampling.delete(link))
@@ -1279,7 +1300,7 @@ export class Room implements RoomEngine {
   }
 
   private warmLink() {
-    if (this.done || this.options.allowLocal || !this.options.stun.length) return
+    if (this.done || this.offline || this.options.allowLocal || !this.options.stun.length) return
     try {
       const warm = this.link('', undefined, true)
       warm.timeout(8000, () => this.discard(warm))
@@ -1483,8 +1504,10 @@ export class Room implements RoomEngine {
       else if (link.active && status === 'disconnected') {
         // ICE can recover a brief radio interruption on the same guest-to-guest
         // socket. Keep that path intact until the grace expires or ICE fails.
-        if (!link.turn && !this.hosting && link.peer !== this.owner)
+        if (!link.turn && !this.hosting && link.peer !== this.owner) {
+          this.edit(link.peer, { status: 'reconnecting', ping: undefined })
           return link.timeout(3500, () => this.failed(link))
+        }
         this.detachSharing(link)
         if (link.peer === this.owner) this.detachHost()
         else if (this.hosting) {
@@ -1531,6 +1554,7 @@ export class Room implements RoomEngine {
     this.links.set(id, link)
     this.trace.record('member.active', link)
     this.directMisses.delete(id)
+    this.meshBackoff.reset(id)
     this.probes.reset(id)
     if (link.turn) this.nextUpgrade.set(id, id > this.state.me ? Date.now() + this.probes.delay(id) : 0)
     else {
@@ -1799,19 +1823,20 @@ export class Room implements RoomEngine {
     if (!id || this.options.admission || id === this.state.me || this.keys.get(id) !== key) return
     return this.member(id)
   }
+  // A matching signature only permits trying admission in a full room.
+  // The center must still verify this login and device before replacing a seat.
+  private deviceSeat(key: string) {
+    if (this.options.admission)
+      return this.state.members.find((m) => m.id !== this.state.me && this.keys.get(m.id) === key)
+  }
   private admit(link: Link, packet: Record<string, unknown>, identity?: { userId: string; muted: boolean }) {
     const id = link.peer
     const existing = this.member(id)
     // The old connection can still look healthy for several seconds after a
     // crash. Only a signed same-device claim can replace that specific seat.
-    const resumed = !existing && link.key && this.previousGuest(this.returning.get(link), link.key)
-    // Tabs in the same browser share a signing key. A fresh authorization
-    // for that key must never also reauthorize an older, revoked login.
-    const replaced =
-      identity && link.key && !existing
-        ? this.state.members.find((m) => m.id !== this.state.me && this.keys.get(m.id) === link.key)
-        : undefined
-    const full = !existing && !replaced && !resumed && this.state.members.length >= this.state.max
+    const replaced = identity && !existing ? this.deviceSeat(link.key) : undefined
+    const resumed = !existing && (replaced ?? this.previousGuest(this.returning.get(link), link.key))
+    const full = !existing && !resumed && this.state.members.length >= this.state.max
     if (
       this.transfer ||
       this.succession ||
@@ -1820,6 +1845,7 @@ export class Room implements RoomEngine {
       packet.password !== this.password ||
       Date.now() > link.expires ||
       (this.options.admission && (!identity || (existing && existing.accountId !== identity.userId))) ||
+      (replaced && replaced.accountId !== identity?.userId) ||
       this.banned.has(link.key) ||
       (existing && this.keys.get(id) !== link.key)
     ) {
@@ -1828,10 +1854,6 @@ export class Room implements RoomEngine {
       this.discard(link)
       this.update({ progress: '' })
       return
-    }
-    if (replaced) {
-      this.links.get(replaced.id)?.send({ type: 'bye', kicked: true })
-      this.remove(replaced.id)
     }
     const user = packet.user as Profile & Flags
     const members = this.state.members
@@ -1871,7 +1893,10 @@ export class Room implements RoomEngine {
     }
     // Publish one roster update. The fresh ID invalidates the old mesh,
     // while the original address and roster position stay with the guest.
-    if (resumed) this.remove(resumed.id, true)
+    if (resumed) {
+      if (replaced) this.links.get(replaced.id)?.send({ type: 'bye', kicked: true })
+      this.remove(resumed.id, true)
+    }
     this.update({
       members: next,
       progress: '',
@@ -2070,6 +2095,7 @@ export class Room implements RoomEngine {
     const route = a.invite ? parseSignalInvite(a.invite) : { url: this.route.url, code: '' }
     if (typeof route === 'string' || !this.permittedEntry(route.url)) return false
     const keep = new Set(members.map((m) => m.id))
+    this.abortMeshGrants()
     this.clearWarm()
     this.meshEpoch++
     this.trace.record('room.epoch')
@@ -2253,6 +2279,7 @@ export class Room implements RoomEngine {
     this.abortMeshGrants()
     this.offlineHost = {
       ...host,
+      gameGeneration: ++this.gameGeneration,
       status: 'connected',
       path: undefined,
       via: undefined,
@@ -2305,7 +2332,14 @@ export class Room implements RoomEngine {
     this.links.get(this.state.host)?.clearTimeout()
     this.rosterDeadline = Date.now() + 35_000
     const targets = this.state.members.filter(
-      ({ id }) => id !== this.state.host && id !== this.state.me && this.keys.has(id) && !this.links.has(id),
+      ({ id }) =>
+        !this.offline &&
+        id !== this.state.host &&
+        id !== this.state.me &&
+        this.keys.has(id) &&
+        !this.links.has(id) &&
+        !this.lost.has(id) &&
+        !this.meshGrants.has(id),
     )
     // New arrivals may overlap or miss the initial warm-up hint. Prepare
     // the answering side as well, while the elected offerers gather.
@@ -2394,18 +2428,34 @@ export class Room implements RoomEngine {
     this.update({})
   }
   private retryPeer(id: string) {
+    if (this.offline || this.meshGrants.has(id)) return
     if (id <= this.state.me || id === this.owner || this.hosting || this.shareRequests.has(id)) return
     const link = this.links.get(id)
     if (link && (this.meshProgress(link) || !link.mesh || link.turn || !this.relay.using(id))) return
     if ((this.nextUpgrade.get(id) ?? 0) > Date.now()) return
     this.nextUpgrade.set(id, Date.now() + 5000)
+    this.meshBackoff.reset(id)
+    clearTimeout(this.lost.get(id))
+    this.lost.delete(id)
     if (link) this.discard(link)
     this.directMisses.delete(id)
     void this.dial(id)
   }
   private refreshDiscovery() {
-    if (this.done || this.options.allowLocal || !this.options.stun.length) return
+    if (this.done || this.offline || this.options.allowLocal || !this.options.stun.length) return
     refreshStun(this.options.stun, this.discovery.signal)
+  }
+  // Discovery, expedited retries and the answering peer's cooldown all
+  // belong to one adapter generation. Cancel their timers on change or exit.
+  private scheduleForNetwork(delay: number, work: () => void) {
+    const { signal } = this.discovery
+    if (signal.aborted) return
+    const cancel = () => clearTimeout(timer)
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', cancel)
+      if (!signal.aborted) work()
+    }, delay)
+    signal.addEventListener('abort', cancel, { once: true })
   }
   private networkChanged = (event?: Event) => {
     if (this.done) return
@@ -2416,13 +2466,13 @@ export class Room implements RoomEngine {
     if (event?.type !== 'online') this.clearWarm()
     this.discovery.abort()
     this.discovery = new AbortController()
-    clearTimeout(this.networkTimer)
-    clearTimeout(this.discoveryTimer)
-    if (event?.type === 'offline') return
+    if (event?.type === 'offline') this.offline = true
+    if (event?.type === 'online' || (event?.type === 'change' && navigator.onLine)) this.offline = false
+    if (this.offline) return
     // Coalesce the event burst from switching adapters. A host may already
     // have sent an offer on the old route when the notification arrives.
     if (this.guest || this.pending.size || event?.type === 'online') {
-      this.discoveryTimer = window.setTimeout(() => this.refreshDiscovery(), 25)
+      this.scheduleForNetwork(25, () => this.refreshDiscovery())
     }
     // 'online' is stronger than changing Wi-Fi speed estimates. Refresh
     // stale mappings once, without letting repeated events trigger TURN.
@@ -2437,24 +2487,23 @@ export class Room implements RoomEngine {
         ) {
           // Give the new network a brief head start. The normal race timer
           // stays armed, so this never delays a scheduled attempt or a win.
-          const current = this.discovery.signal
           const retry = link.retry
-          window.setTimeout(() => {
+          this.scheduleForNetwork(90, () => {
             if (
-              !current.aborted &&
               !link.closed &&
               !link.channelOpened &&
               !link.directHandshake &&
+              !awaitingMapping(this.options.stun) &&
               link.retry === retry
             )
               retry?.()
-          }, 90)
+          })
           break
         }
       }
     }
     if (this.state.phase !== 'connected') return
-    this.networkTimer = window.setTimeout(() => this.refreshNetwork(), 600)
+    this.scheduleForNetwork(600, () => this.refreshNetwork())
   }
   private refreshNetwork() {
     if (this.state.phase !== 'connected') return
@@ -2479,12 +2528,10 @@ export class Room implements RoomEngine {
           // The answerer's cooldown starts when the offer arrives, possibly
           // well after the sender's. Do not request a retry we would reject.
           const delay = this.probes.cooldown(id, Date.now())
-          const current = this.discovery.signal
           const request = () => {
-            if (!current.aborted && this.liveCarrier(link) && !this.upgrades.has(id))
-              link.send({ type: 'retryDirect' })
+            if (this.liveCarrier(link) && !this.upgrades.has(id)) link.send({ type: 'retryDirect' })
           }
-          if (delay) window.setTimeout(request, delay)
+          if (delay) this.scheduleForNetwork(delay, request)
           else request()
         }
       } else if (!link?.active) {
@@ -2512,7 +2559,7 @@ export class Room implements RoomEngine {
   private tryDirect(prior: Link, changed = false) {
     const id = prior.peer
     const now = Date.now()
-    if (!this.liveCarrier(prior)) return
+    if (this.offline || !this.liveCarrier(prior)) return
     const pending = this.upgrades.get(id)
     if (pending) {
       // An offer with no candidates can still get a peer-reflexive answer.
@@ -2857,7 +2904,7 @@ export class Room implements RoomEngine {
       id === this.owner ||
       this.meshGrants.has(id) ||
       (this.offlineHost && this.member(id)?.path !== 'relay') ||
-      (intent === 'auto' && this.shareRequests.has(id)) ||
+      (intent === 'auto' && (this.offline || this.lost.has(id) || this.shareRequests.has(id))) ||
       (prior && (!sharing || prior.turn || this.meshProgress(prior))) ||
       !key ||
       this.state.phase !== 'connected'
@@ -2879,6 +2926,7 @@ export class Room implements RoomEngine {
       if (
         epoch !== this.meshEpoch ||
         this.done ||
+        this.offline ||
         this.keys.get(id) !== key ||
         (current && current !== prior) ||
         this.meshProgress(current)
@@ -3142,7 +3190,8 @@ export class Room implements RoomEngine {
         const full =
           !this.member(remote.from) &&
           this.state.members.length >= this.state.max &&
-          !this.previousGuest(remote.previousMember, remote.key)
+          !this.previousGuest(remote.previousMember, remote.key) &&
+          !this.deviceSeat(remote.key)
         if (full || this.banned.has(remote.key)) {
           // The encrypted mailbox permits only the host to reply. This
           // negative acknowledgement authorizes nothing and is call-specific.
@@ -3515,6 +3564,7 @@ export class Room implements RoomEngine {
       // Race fresh NAT mappings while the previous pair is still checking.
       // Start the second check window only after the signed answer arrives.
       let delay = iceAttemptMs
+      let firstGrace = handshakeGraceMs
       if (waitingForAnswer) delay = link.round === 2 ? 2500 : 20_000
       // Only skip the wait when both signed endpoints have no discovery
       // configured. A slow STUN reply must still get its normal grace.
@@ -3526,12 +3576,11 @@ export class Room implements RoomEngine {
         (signal.canTurn || this.options.turn)
       )
         delay = 40
-      else if (link.round === 1)
-        delay =
-          link.localCandidates.families.includes('IPv6') || link.remoteCandidates.families.includes('IPv6')
-            ? 500
-            : reverseAfterMs
-      else if (link.round === 2) {
+      else if (link.round === 1) {
+        const timing = firstCheckTiming(link.localCandidates.families, link.remoteCandidates.families)
+        delay = timing.delay
+        firstGrace += timing.extraGrace
+      } else if (link.round === 2) {
         // Without a relay, give late signed mappings a chance before
         // spending the last direct attempt on another identical socket.
         delay = secondDelay(!!this.options.turn || signal.canTurn, this.options.relayExperiment)
@@ -3541,7 +3590,7 @@ export class Room implements RoomEngine {
         if (link.round === 1 && directProgress()) {
           const spare = this.secondPort.get(link)
           if (spare) this.discard(spare)
-          return link.timeout(handshakeGraceMs, () => this.failed(link))
+          return link.timeout(firstGrace, () => this.failed(link))
         }
         if (race?.canAdvance) return this.failed(link)
         // Plain timeouts have already allowed a full round. Extend once
@@ -3758,17 +3807,25 @@ export class Room implements RoomEngine {
         this.directMisses.add(id)
         if (!this.nextTurn.has(id)) this.nextTurn.set(id, Date.now() + 8500)
       }
-      if (id > this.state.me)
-        this.lost.set(
-          id,
-          window.setTimeout(
-            () => void this.dial(id),
-            !link.turn && this.needTurn(id)
-              ? Math.max(500, Math.min(5000, (this.nextTurn.get(id) ?? 0) - Date.now()))
-              : 5000,
-          ),
-        )
+      if (id > this.state.me) this.deferMesh(id)
     }
+  }
+  private deferMesh(id: string) {
+    clearTimeout(this.lost.get(id))
+    this.lost.delete(id)
+    if (this.offline) return
+    // Back off repeated failed offers independently of direct upgrades.
+    // Keep the first eligible TURN attempt on time if it comes sooner.
+    this.meshBackoff.failed(id)
+    let delay = this.meshBackoff.delay(id)
+    if (this.directMisses.has(id) && this.needTurn(id))
+      delay = Math.min(delay, Math.max(500, (this.nextTurn.get(id) ?? 0) - Date.now()))
+    const timer = window.setTimeout(() => {
+      if (this.lost.get(id) !== timer) return
+      this.lost.delete(id)
+      void this.dial(id)
+    }, delay)
+    this.lost.set(id, timer)
   }
   private discard(link: Link) {
     if (link.closed) return
@@ -3833,6 +3890,7 @@ export class Room implements RoomEngine {
     this.gameDelivery.forget(id)
     this.firstGame.delete(id)
     this.probes.forget(id)
+    this.meshBackoff.forget(id)
     this.trace.member('member.removed', id)
     this.files.forget(id)
     this.relay.drop(id, true)
@@ -3863,6 +3921,15 @@ export class Room implements RoomEngine {
     if (remote) setVoiceSilenced(remote, silenced)
     const link = this.links.get(id)
     if (link?.active) link.screenAudio.receiver.track.enabled = !silenced
+  }
+  // Full squad room display only. These public keys were already
+  // checked by the center when admitting the guests.
+  occupiedDeviceKeys() {
+    if (!this.hosting || !this.options.admission) return []
+    return this.state.members.flatMap(({ id }) => {
+      const key = id !== this.state.me && this.keys.get(id)
+      return key ? [key] : []
+    })
   }
   // A server response must never govern a new admission that arrived
   // after its request, even if the account, device and peer ID are reused.
@@ -4094,8 +4161,6 @@ export class Room implements RoomEngine {
     this.signals.clear()
     clearTimeout(this.joinTimer)
     clearTimeout(this.renewTimer)
-    clearTimeout(this.networkTimer)
-    clearTimeout(this.discoveryTimer)
     clearInterval(this.statsTimer)
     clearInterval(this.budgetTimer)
     this.budget.reset()

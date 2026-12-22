@@ -21,7 +21,7 @@ type Props = {
   switchSite?: (center: string) => void
 }
 
-const build = version + ' Alpha5'
+const build = version + ' Alpha6'
 const checks = ['nodes', 'account/me', 'account/status', 'rooms/list', 'social/list'] as const
 type Check = (typeof checks)[number]
 type Result = {

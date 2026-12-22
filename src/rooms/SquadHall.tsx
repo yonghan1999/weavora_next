@@ -1,6 +1,7 @@
 import { ChatComposer, ChatMedia } from '../chat/ChatTools'
 import { CallTransfers, CallFileWarning, fileRisk } from '../files/FilePanel'
 import { RoomLink } from '../invites/RoomLink'
+import type { GameState } from '../game/linkStatus'
 import { SquadBadge } from './SquadBadge'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -21,7 +22,14 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import { Avatar, Modal, err, type Notice } from '../shared'
-import type { AccountClient, Activity, ActivitySpec, HallPage, SavedRoom, Membership } from '../account/account'
+import type {
+  AccountClient,
+  Activity,
+  ActivitySpec,
+  HallPage,
+  SavedRoom,
+  Membership,
+} from '../account/account'
 import { ServiceError } from '../account/account'
 import { locale, t } from '../i18n'
 import type { RoomEngine } from '../contract'
@@ -49,6 +57,7 @@ export type SquadProps = {
     game: () => void
     gameDetails: () => void
     loading: boolean
+    gameState?: GameState
     warning: string
   }
 }
@@ -99,6 +108,7 @@ export function ActivityDock({ voice, squad, notice }: SquadProps) {
           compact
           room={engine}
           loading={voice.loading}
+          gameState={voice.gameState}
           toggle={voice.game}
           details={voice.gameDetails}
         />
@@ -374,7 +384,10 @@ export function SquadHall(props: Props) {
         </div>
         {available?.map((a) => {
           const active = a.id === voice?.room.id
-          const full = a.count >= a.max
+          // A prior verified login can try to recover a lost seat. Never
+          // sacrifice a live call on the strength of this hint alone.
+          const recover = !voice && a.canRetry === true
+          const full = a.count >= a.max && !recover
           return (
             <button
               key={a.id}
@@ -385,7 +398,9 @@ export function SquadHall(props: Props) {
                   : a.ready
                     ? full
                       ? t('房间已满')
-                      : t('静音加入房间')
+                      : recover
+                        ? t('尝试重新加入，进入后保持静音')
+                        : t('静音加入房间')
                     : t('正在建立连接')
               }
               className={'row sqChannel' + (active ? ' currentRoom' : '')}
@@ -460,6 +475,7 @@ export function SquadHall(props: Props) {
             <RoomLink
               room={voice.engine}
               loading={voice.loading}
+              gameState={voice.gameState}
               toggle={voice.game}
               details={voice.gameDetails}
             />
@@ -502,7 +518,7 @@ export function SquadHall(props: Props) {
               {!sameCall &&
                 available?.length === 1 &&
                 available[0].ready &&
-                available[0].count < available[0].max && (
+                (available[0].count < available[0].max || (!voice && available[0].canRetry)) && (
                   <button className="btn enter-only-room" onClick={() => launch(available[0])}>
                     <Headphones size={17} aria-hidden="true" />
                     <bdi>{available[0].name}</bdi>

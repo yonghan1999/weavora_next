@@ -27,6 +27,7 @@ export interface Member extends Profile, Flags {
   relayPing?: number // authenticated round trip through the current intermediary
   via?: string // member ID, only for an established relay path
   viaSecond?: string
+  gameGeneration?: number // Local only. Replacing a connection invalidates prior test results.
 }
 export interface Message extends Profile {
   id: string

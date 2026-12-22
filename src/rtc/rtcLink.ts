@@ -6,7 +6,13 @@ import type { CandidateUpdates } from './rtcCandidates'
 import { Kind } from '../relay/relaySwitch'
 import { defaultVoiceQuality, voiceLimit, type VoiceQuality } from '../media/voiceQuality'
 import { Transport, withoutCandidates } from './rtcTransport'
-import { addressFamily, hasPublicCandidate, candidateSummary, internetSDP, rankedServers } from '../network/stun'
+import {
+  addressFamily,
+  hasPublicCandidate,
+  candidateSummary,
+  internetSDP,
+  rankedServers,
+} from '../network/stun'
 
 // Per-destination Opus limits in bits/s. Fixed presets start at their
 // ceiling. Auto ramps up after clean receiver reports.
@@ -71,6 +77,8 @@ export class Link {
   private lastFeedback = -1
   outgoingBitrate?: number
   private lastReport = -1
+  // Local equality check only. Candidate identifiers stay out of traces and rosters.
+  selectedPairId?: string
   private readonly inbound = new NativeVoiceStats()
   readonly voiceHealth = new VoiceHealth()
   voiceSample?: NativeVoiceSample
@@ -155,6 +163,7 @@ export class Link {
       this.channelOpened = true
       this.retry = undefined
       this.iceConnected = true
+      if (game.readyState === 'closing' || game.readyState === 'closed') return this.onClose?.()
       this.onOpen?.()
     }
     control.onopen = () => {
@@ -175,6 +184,12 @@ export class Link {
         return
       }
       if (path === this.primary && this.channelOpened) this.onMessage?.(event)
+    }
+    // An individual SCTP stream can close while ICE and room control remain
+    // healthy. The negotiated game stream cannot reopen on its own. Use the
+    // same bounded recovery as a control failure, only on the selected path.
+    game.onclose = () => {
+      if (live() && path === this.primary && this.channelOpened) this.onClose?.()
     }
     game.onmessage = (event) => {
       if (live() && path === this.primary && this.channelOpened) this.onGame?.(event)
@@ -475,6 +490,7 @@ export class Link {
     this.outgoingBitrate = undefined
     this.selected = undefined
     if (pair?.state === 'succeeded') {
+      this.selectedPairId = transport.selectedCandidatePairId
       if (Number.isFinite(pair.availableOutgoingBitrate) && pair.availableOutgoingBitrate > 0)
         this.outgoingBitrate = pair.availableOutgoingBitrate
       const endpoints = [pair.remoteCandidateId, pair.localCandidateId].map((id) => report.get(id))

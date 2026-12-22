@@ -68,7 +68,7 @@ test('a real offline interval invalidates both pooled UDP ports before the rever
 // The working server changes without a browser event on some virtual
 // adapters. Give only the chosen route a usable socket. Native ICE, DTLS,
 // signed offers and the room handshake still use real loopback connections.
-type Change = 'silent' | 'host' | 'guest' | 'both'
+type Change = 'silent' | 'host' | 'guest' | 'both' | 'delayed'
 
 async function player(page: Page, host: boolean, change: Change) {
   await page.clock.install()
@@ -79,7 +79,7 @@ async function player(page: Page, host: boolean, change: Change) {
       const { diagnose } = await import('/src/network/stun.ts')
       const { signalInvite } = await import('/src/invites/inviteLink.ts')
       const { withoutCandidates } = await import('/src/rtc/rtcTransport.ts')
-      const switches = change === 'both' || change === (host ? 'host' : 'guest')
+      const switches = change === 'both' || change === 'delayed' || change === (host ? 'host' : 'guest')
       let gateway = nodes[0],
         moved = false,
         relayRequests = 0
@@ -103,20 +103,25 @@ async function player(page: Page, host: boolean, change: Change) {
         }
         async setLocalDescription(desc?: RTCLocalSessionDescriptionInit) {
           if (!this.probe) return super.setLocalDescription(desc)
+          // Both new lookups can complete after the expedited online retry
+          // but before the original second-round deadline.
           const working = this.probe === gateway
-          setTimeout(() => {
-            if (this.signalingState === 'closed') return
-            if (working)
-              this.dispatchEvent(
-                new RTCPeerConnectionIceEvent('icecandidate', {
-                  candidate: new RTCIceCandidate({
-                    candidate: 'candidate:1 1 udp 1234 8.8.4.4 41850 typ srflx',
-                    sdpMLineIndex: 0,
+          setTimeout(
+            () => {
+              if (this.signalingState === 'closed') return
+              if (working)
+                this.dispatchEvent(
+                  new RTCPeerConnectionIceEvent('icecandidate', {
+                    candidate: new RTCIceCandidate({
+                      candidate: 'candidate:1 1 udp 1234 8.8.4.4 41850 typ srflx',
+                      sdpMLineIndex: 0,
+                    }),
                   }),
-                }),
-              )
-            this.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate'))
-          }, 15)
+                )
+              this.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate'))
+            },
+            change === 'delayed' && moved ? 140 : 15,
+          )
         }
         get localDescription() {
           const desc = super.localDescription
@@ -187,7 +192,7 @@ async function player(page: Page, host: boolean, change: Change) {
   )
 }
 
-for (const change of ['silent', 'host', 'guest', 'both'] as const) {
+for (const change of ['silent', 'host', 'guest', 'both', 'delayed'] as const) {
   test(
     'room entry after a route change without manual detection, ' + change,
     async ({ page, browser, signald }) => {
@@ -213,7 +218,11 @@ for (const change of ['silent', 'host', 'guest', 'both'] as const) {
           if (change === 'silent') {
             expect(state.probes).toEqual(nodes)
             expect(state.sockets).toContain(nodes[1])
-          } else if (change === 'both' || (p === host ? 'host' : 'guest') === change) {
+          } else if (
+            change === 'both' ||
+            change === 'delayed' ||
+            (p === host ? 'host' : 'guest') === change
+          ) {
             expect(state.moved).toBe(true)
             expect(state.probes).toEqual(nodes)
             expect(state.sockets).toContain(nodes[1])

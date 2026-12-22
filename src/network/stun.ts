@@ -80,6 +80,19 @@ export function rankedServers(stun: string[]) {
     .sort((a, b) => score(a) - score(b))
 }
 
+// On a newly available network do not spend a limited reverse attempt
+// early if the new ordering is still unknown. The ordinary deadline stands.
+export function awaitingMapping(stun: string[]) {
+  let pending = false
+  for (const url of servers(stun.join(' ')).slice(0, MAX_STUN)) {
+    const result = measured.get(url)
+    if (!result) continue
+    if (Number.isFinite(result.score)) return false
+    if (result.score === undefined) pending = true
+  }
+  return pending
+}
+
 export interface Probe {
   url: string
   ms: number | null

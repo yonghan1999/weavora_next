@@ -9,7 +9,8 @@ test('signed TURN purposes are limited to mesh offers and cannot displace recove
   await page.goto('/mark.svg')
   const result = await page.evaluate(async () => {
     const { Room }: typeof import('../../src/rtc/rtc') = await import('/src/rtc/rtc.ts')
-    const { nonce, sign, verify }: typeof import('../../src/rtc/rtcIdentity') = await import('/src/rtc/rtcIdentity.ts')
+    const { nonce, sign, verify }: typeof import('../../src/rtc/rtcIdentity') =
+      await import('/src/rtc/rtcIdentity.ts')
     const [from, to, other] = [nonce(), nonce(), nonce()].sort()
     const offer: Description = {
       from,
@@ -212,4 +213,61 @@ test('sharing retries direct ICE over a working teammate route and retires only 
   await expect.poll(routes).toEqual([direct, direct])
   for (const session of [c, b, a]) await session.evaluate((s) => s.close())
   await Promise.all([second.close(), third.close()])
+})
+
+test('roster updates cannot displace a pending saved-room TURN request with a duplicate direct offer', async ({
+  page,
+}) => {
+  await page.goto('/mark.svg')
+  const result = await page.evaluate(async () => {
+    const { Room } = await import('/src/rtc/rtc.ts')
+    const { nonce } = await import('/src/rtc/rtcIdentity.ts')
+    const [me, peer, host] = [nonce(), nonce(), nonce()].sort()
+    const audio = new AudioContext()
+    const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => (release = resolve))
+    const noop = () => {}
+    let requests = 0
+    const room = new Room(
+      { name: 'Peer', avatar: '' },
+      {
+        stun: [],
+        server: '',
+        lan: '',
+        track,
+        turn: async () => {
+          requests++
+          await pending
+          return [{ urls: 'turn:127.0.0.1', username: 'fixture', credential: 'fixture' }]
+        },
+      },
+      noop,
+      noop,
+      noop,
+    )
+    room.state.phase = 'connected'
+    room.state.me = me
+    room.state.host = host
+    room.state.members = [{ ...room['me'], id: peer, ip: '', status: 'reconnecting' }]
+    room['keys'].set(peer, 'key')
+    room['directMisses'].add(peer)
+    const offers: boolean[] = []
+    room['description'] = async (_, link) => {
+      offers.push(link.turn)
+      return 'test'
+    }
+    room['sendMesh'] = () => true
+    const first = room['dial'](peer)
+    room['resumeMesh']()
+    room['resumeMesh']()
+    release()
+    await first
+    const result = { requests, offers, grants: room['meshGrants'].size, links: room['links'].size }
+    room['close']('')
+    track.stop()
+    await audio.close()
+    return result
+  })
+  expect(result).toEqual({ requests: 1, offers: [true], grants: 0, links: 1 })
 })

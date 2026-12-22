@@ -22,6 +22,7 @@ export type Activity = ActivitySpec & {
   host: string
   time: number
   ready: boolean
+  canRetry?: boolean
   count: number
 }
 export type ChatAttachment = { id: string; name: string; size: number; sha256: string; thumb?: string }

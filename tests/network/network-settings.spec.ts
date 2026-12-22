@@ -166,7 +166,9 @@ test('IP classification rejects local, documentation and malformed addresses', a
   await page.goto('/mark.svg')
   const result = await page.evaluate(async () => {
     const path = '/src/network/stun.ts'
-    const { publicIP, validateServers, diagnose }: typeof import('../../src/network/stun') = await import(path)
+    const { publicIP, validateServers, diagnose }: typeof import('../../src/network/stun') = await import(
+      path
+    )
     const notPublic = [
       '127.0.0.1',
       '169.254.4.5',
@@ -552,5 +554,53 @@ test('English connection settings fit the lobby and compact desktop window', asy
       )
     expect(overflow).toEqual([])
     await expect(network).not.toContainText(/[\p{Script=Han}]/u)
+  }
+})
+
+test('adapter changes cancel pending checks and clear stale results in both network panels', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const pending = new Set<Probe>()
+    class Probe {
+      onicecandidate?: (e: unknown) => void
+      createDataChannel() {}
+      close() {
+        pending.delete(this)
+      }
+      async setLocalDescription() {
+        pending.add(this)
+      }
+    }
+    Object.defineProperty(window, 'RTCPeerConnection', { value: Probe })
+    Object.assign(window, {
+      liveChecks: () => pending.size,
+      finishChecks() {
+        for (const pc of pending) pc.onicecandidate?.({ candidate: null })
+      },
+    })
+  })
+  await page.goto('/')
+  await signIntoLobby(page)
+  const change = () =>
+    page.evaluate(() =>
+      (navigator as Navigator & { connection: EventTarget }).connection.dispatchEvent(new Event('change')),
+    )
+  const pending = () => page.evaluate(() => Reflect.get(window, 'liveChecks')())
+  for (const section of ['.internet', '.network-options']) {
+    if (section === '.network-options') await page.getByTitle('网络设置').click()
+    const panel = page.locator(section)
+    const check = panel.getByRole('button', { name: '检测连接' })
+    await check.click()
+    await expect.poll(pending).toBe(3)
+    await change()
+    await expect.poll(pending).toBe(0)
+    await expect(check).toBeEnabled()
+    await check.click()
+    await expect.poll(pending).toBe(3)
+    await page.evaluate(() => Reflect.get(window, 'finishChecks')())
+    await expect(panel).toContainText('这次没能确认连接')
+    await change()
+    await expect(panel).not.toContainText('这次没能确认连接')
   }
 })

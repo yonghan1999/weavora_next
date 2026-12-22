@@ -34,7 +34,7 @@ func TestBridge(t *testing.T) {
 	local, adapter := net.Pipe()
 	defer adapter.Close()
 	adapter.SetDeadline(time.Now().Add(5 * time.Second))
-	open := func(ctx context.Context, ip string) (*Tunnel, error) {
+	open := func(ctx context.Context, ip string, _ startupProgress) (*Tunnel, error) {
 		if ip != "10.100.22.2" {
 			return nil, errIP
 		}
@@ -98,11 +98,70 @@ func TestBridge(t *testing.T) {
 	}
 }
 
+func TestBridgeCancelledDuringAuthorization(t *testing.T) {
+	finished := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		bridge(w, r, func(ctx context.Context, _ string, progress startupProgress) (*Tunnel, error) {
+			if err := progress("authorizing"); err != nil {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, progress("connecting")
+			case <-time.After(2 * time.Second):
+				t.Error("startup did not notice the room closing")
+				return nil, context.DeadlineExceeded
+			}
+		}, func() activity {
+			t.Error("activity checked before consent")
+			return nil
+		})
+	}))
+	defer s.Close()
+	ws := dial(t, s)
+	if _, msg, err := ws.ReadMessage(); err != nil || string(msg) != "authorizing" {
+		t.Fatal("missing authorization step", string(msg), err)
+	}
+	ws.Close()
+	select {
+	case <-finished:
+		if !adapterLease.TryLock() {
+			t.Fatal("adapter still reserved")
+		}
+		adapterLease.Unlock()
+	case <-time.After(3 * time.Second):
+		t.Fatal("authorization lease leaked")
+	}
+}
+
+func TestRuntimeRouteConflict(t *testing.T) {
+	local, adapter := net.Pipe()
+	defer adapter.Close()
+	defer local.Close()
+	adapter.SetDeadline(time.Now().Add(3 * time.Second))
+	tunnel := &Tunnel{ip: me, pipe: local}
+	code := []byte{routeConflict}
+	if err := tunnel.writeFrom(host, code); !errors.Is(err, ErrPacket) {
+		t.Fatal("accepted a control message from the network", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- writeFrame(adapter, code) }()
+	if data, err := tunnel.readBridge(); data != nil || !errors.Is(err, errConflict) {
+		t.Fatal("missing local conflict reason", data, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBridgeStartupFailure(t *testing.T) {
 	finished := make(chan struct{})
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
-		bridge(w, r, func(context.Context, string) (*Tunnel, error) { return nil, errors.New("授权失败") }, func() activity {
+		bridge(w, r, func(context.Context, string, startupProgress) (*Tunnel, error) {
+			return nil, errors.New("授权失败")
+		}, func() activity {
 			t.Error("activity checked before consent")
 			return nil
 		})
@@ -123,7 +182,12 @@ func TestBridgeStartupFailure(t *testing.T) {
 func TestBridgeActivityAfterReady(t *testing.T) {
 	local, adapter := net.Pipe()
 	defer adapter.Close()
-	open := func(ctx context.Context, ip string) (*Tunnel, error) {
+	open := func(ctx context.Context, ip string, progress startupProgress) (*Tunnel, error) {
+		for _, stage := range []string{"authorizing", "connecting"} {
+			if err := progress(stage); err != nil {
+				return nil, err
+			}
+		}
 		context.AfterFunc(ctx, func() { local.Close() })
 		return &Tunnel{ip: me, pipe: local, shutdown: local.Close}, nil
 	}
@@ -134,7 +198,7 @@ func TestBridgeActivityAfterReady(t *testing.T) {
 	}))
 	defer server.Close()
 	ws := dial(t, server)
-	for _, want := range []string{"ready", "activity:war3:on"} {
+	for _, want := range []string{"authorizing", "connecting", "ready", "activity:war3:on"} {
 		kind, msg, err := ws.ReadMessage()
 		if err != nil || kind != websocket.TextMessage || string(msg) != want {
 			t.Fatalf("expected %q, got %d %q %v", want, kind, msg, err)

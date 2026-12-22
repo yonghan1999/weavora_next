@@ -22,6 +22,10 @@ func (t *Tunnel) Close() error { return t.shutdown() }
 // The helper reports only a roster slot and the two deltas after SendPacket.
 const counterSize = 10
 
+// Only the local elevated helper can emit this terminal one-byte frame.
+// It is never accepted in the network-to-adapter direction.
+const routeConflict byte = 0x43
+
 func counterFrame(slot byte, ok, dropped uint32) []byte {
 	b := make([]byte, counterSize)
 	b[0], b[1] = 0x57, slot
@@ -41,6 +45,9 @@ func (t *Tunnel) readBridge() ([]byte, error) {
 	packet, err := readFrame(t.pipe)
 	if err != nil {
 		return nil, err
+	}
+	if len(packet) == 1 && packet[0] == routeConflict {
+		return nil, errConflict
 	}
 	if len(packet) == counterSize && packet[0] == 0x57 && packet[1] > 0 && packet[1] <= 12 && packet[1] != t.ip[3] {
 		return packet, nil

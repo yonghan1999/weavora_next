@@ -1,12 +1,12 @@
 # 织界 Lite · Weavora Lite
 
-**1.3.0 Alpha5 · [组队与联机验收](docs/releases/alpha5.md)。** 让不同地方的朋友用游戏里的局域网玩法组队。支持 Windows 10 / 11 x64、简体中文和英文。小队文字大厅最多 80 人，组队房间共用语音与游戏连接，每间 2 至 8 人。临时组队仍为 2 至 12 人。
+**0.6.0 Alpha6 · 开发中，未发布。** 让不同地方的朋友用游戏里的局域网玩法组队。支持 Windows 10 / 11 x64、简体中文和英文。小队文字大厅最多 80 人，组队房间共用语音与游戏连接，每间 2 至 8 人。临时组队仍为 2 至 12 人。
 
-[组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [Windows 随包说明](README.windows.md) · [游戏地址怎么填 / Game link](docs/play-games.md) · [部署主站](server/INSTALL.md) · [本版验证与限制](docs/network/ip-production-parity.md)
+[组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [Windows 随包说明](README.windows.md) · [游戏地址怎么填 / Game link](docs/play-games.md) · [部署主站](server/INSTALL.md) · [本版验证与限制](docs/releases/alpha6-phase1.md)
 
 ## 下载与启动
 
-- **安装版**运行 `WeavoraLite-1.3.0-Windows-x64-Setup.exe`，可由浏览器打开房间邀请。**便携版**完整解压 `WeavoraLite-1.3.0-Windows-x64-Portable.zip` 后运行 `WeavoraLite.exe`，可以把邀请粘贴到大厅。两版都需要 Microsoft Edge WebView2。更新前从托盘退出旧版。
+- **安装版**运行 `WeavoraLite-0.6.0-Windows-x64-Setup.exe`，可由浏览器打开房间邀请。**便携版**完整解压 `WeavoraLite-0.6.0-Windows-x64-Portable.zip` 后运行 `WeavoraLite.exe`，可以把邀请粘贴到大厅。两版都需要 Microsoft Edge WebView2。更新前从托盘退出旧版。
 - 每个 Windows 用户独立保存设置。点顶栏的地球图标切换语言，默认跟随系统。点旁边的问号打开离线「组队指南」。进房后打开会直接显示怎么进入游戏，按 Esc 就能回到房间。语音和聊天不要求管理员权限。开启游戏联机时 Windows 会单独请求授权。
 - 如从 GitHub 下载，请登录后在[构建记录](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml)中选对应提交的成功构建。`WeavoraLite-Windows-x64` 包含安装程序、便携包、源码和校验清单。`Weavora-signald-Linux` 是可选的主站与节点服务。客户端和安装程序尚未签名，只从可信来源获取，校验 SHA-256，保留 Windows 安全防护。
 - 测试请用同版客户端和主站，更新旧 Alpha 后重新发邀请。默认主站入口为 `wss://api.weavora.nullptr.work/ws`。主站需要可信证书，注册和重设密码还需要主站开通发信。所有玩家都要先用邮箱登录，只想玩一局可选择「临时组队」。
@@ -118,7 +118,7 @@
 
 - 点击底栏麦克风开始发言。设置中可切换设备、回放测试、设置语音激活或按键说话。默认按键为 V。房间内可用 Ctrl+Shift+M 切换麦克风，Ctrl+Shift+D 切换耳机。点击队友头像可调节音量和测试联机。开发模式下可查看延迟和丢包。Enter 发送文字，Shift+Enter 换行。
 - 确认信任同房成员后，各自在组队房点「开启联机」（临时组队点「开始连接」）并同意 Windows 授权。在游戏里建房或加入即可。仅临时网卡助手请求管理员权限，使用随附的 WireGuard LLC 签名 Wintun 0.14.1。请勿单独移动 EXE 或替换驱动。
-- **可选排查**。连不上时，点队友头像 →「测试联机」，检查虚拟网卡 UDP 45320 的 10 个探测包往返结果。普通 ping 使用的 ICMP 不在隧道中转发。需要手填地址的游戏可复制开服队友的「游戏地址」，并按游戏要求填写端口。详见[游戏和驱动说明](internal/game/README.md)。
+- **找不到游戏房间时**，在房间打开联机帮助，点开服队友头像 →「测试联机」。10 次都有回复只证明本次测试端口可达。还要在游戏里确认列表、加入和对战。需要手填地址时复制开服队友的「游戏地址」，再按游戏要求填写端口。见[分步排查](docs/play-games.md)和[驱动说明](internal/game/README.md)。
 
 - **冰封王座 1.27**。连接后自动辅助搜房。先开游戏、稍后开游戏或换人建房都在游戏的局域网列表操作。见[步骤和限制](docs/play-games.md#冰封王座-127-自动搜房)和[接入其他游戏](docs/features/game-adapters.md)。
 
@@ -179,7 +179,7 @@
 
 ## 开发与验证
 
-接手开发时先看源码仓库中的[当前进度](docs/STATUS.md)，再查[开发历史与决策](docs/DECISIONS.md)和[路线图](docs/ROADMAP.md)。[协作入口](AGENTS.md)说明如何恢复上下文和更新交接记录。
+接手开发时先看源码仓库中的[当前进度](docs/STATUS.md)，再查[开发历史与决策](docs/DECISIONS.md)和[路线图](docs/ROADMAP.md)。[协作入口](AGENTS.md)说明如何恢复上下文和更新交接记录。改号前查看[版本号规则与核对清单](docs/VERSIONING.md)。
 
 ### 目录导航
 
@@ -215,7 +215,7 @@ npm run dev
 
 - `npm run dev` 运行浏览器客户端，支持真实 WebRTC 手动交换和 WS / WSS。原生窗口、系统快捷键、局域网发现与虚拟网卡需要 Windows 客户端。`node scripts/preview.mjs` 生成可独立打开的 HTML 预览。浏览器本地文件权限可能限制媒体或存储。
 - `CHROMIUM` 可指定兼容的 Playwright 测试浏览器路径。端到端测试仅在本机连接，使用模拟音频设备。设置 `VOICE_TEST_MS=30000` 可延长四人语音测试。设置 `WEAVORA_BROWSER_TEST=1` 后运行 `go test -count=1 .` 可检查生产资源、桌面 HTTP 接口与内嵌信令，使用测试窗口命令处理器，不调用系统窗口和驱动。
-- 准备好本地 Rust 测试主站后，可用 `WEAVORA_TEST_SESSION_MINUTES=36 npx playwright test tests/rooms/club-soak.spec.ts` 复测超过 30 分钟的活跃通话，使用真实时钟。满员、真实中转、大文件和软件包复测命令见[本版验收记录](docs/releases/verification-1.3.0.md#本地复测)。
+- 准备好本地 Rust 测试主站后，可用 `WEAVORA_TEST_SESSION_MINUTES=36 npx playwright test tests/rooms/club-soak.spec.ts` 复测超过 30 分钟的活跃通话，使用真实时钟。满员、真实中转、大文件和软件包复测命令见[历史验收记录](docs/releases/verification-1.3.0.md#本地复测)。
 - Windows 运行 `go run .` 开发桌面端。真实窗口测试需在交互式 Windows 桌面设置 `WEAVORA_DESKTOP_TEST=1` 并执行 `go test -count=1 -timeout 45s ./internal/desktop`。真实驱动测试另见游戏说明。打包后用 `scripts/measure.ps1` 测量可见窗口时间与包含 WebView2 子进程的资源占用。
 - 安装 NSIS 3 后在仓库根目录运行 `node scripts/package.mjs`。脚本交叉构建 Windows x64 GUI，下载并校验 Wintun，生成安装包、便携包、Git 跟踪文件的源码包和校验清单。可设置 `WINTUN_ZIP` 为本地驱动归档。源码 ZIP 解压后没有 Git 元数据，重新打包时会跳过源码归档。
 - 在 Linux 上安装 Rust stable、GNU tar、binutils 和 Zig 0.14.1 后，执行 `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` 和 `node scripts/package-server.mjs`，生成两种架构的静态服务包。构建前端后可按 [信令测试说明](server/README.md) 执行协议与临时 CA 联调。设置 `WEAVORA_SIGNAL_BIN` 可让浏览器测试使用指定的 Rust 可执行文件，账号套件默认使用本机 Rust 调试构建。安装 coturn 后用 `node tests/with-coturn.mjs` 执行含本机中转在内的套件。完整大文件和满员联调按[验证说明](docs/releases/verification-1.3.0.md)单独运行。
@@ -223,6 +223,6 @@ npm run dev
 
 ## 验收范围
 
-1.3.0 的实际通过项和未验项目见[验证记录](docs/releases/verification-1.3.0.md)。一键部署的安装、更新和回滚见[部署指南](server/INSTALL.md)。历史验证详见 [1.2.0 验收记录](docs/releases/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/releases/verification-1.1.0.md)。
+0.6.0 Alpha6 的实际通过项和未验项目见[专项验收记录](docs/releases/alpha6-phase1.md)。一键部署的安装、更新和回滚见[部署指南](server/INSTALL.md)。历史验证详见 [1.2.0 验收记录](docs/releases/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/releases/verification-1.1.0.md)。
 
 自动化测试覆盖 Linux 本机多端连接、回环 UDP STUN、两个浏览器进程经模拟 NAT 双向打洞和单侧可达时的反向连接，工作流另设 Windows 构建和静默安装卸载检查。仍要在目标 Windows 电脑上检查窗口、声卡、跨网联机、Wintun 权限与清理、游戏兼容性、冷启动和资源占用。请在两台不同网络的 Windows 电脑上依次验证邀请、双向文字和语音、长时间通话、断网恢复、实际进入同一局游戏和退出后路由清理。

@@ -32,7 +32,7 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
         CREATE TEMP TABLE IF NOT EXISTS verified_peers(
             room_id TEXT NOT NULL REFERENCES live_rooms(room_id) ON DELETE CASCADE,
             device_key TEXT NOT NULL, user_id TEXT NOT NULL, session_id TEXT NOT NULL,
-            follow_epoch INTEGER,
+            follow_epoch INTEGER, seated INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(room_id,device_key), UNIQUE(room_id,session_id)
         );
         CREATE INDEX IF NOT EXISTS temp.verified_peer_login ON verified_peers(session_id);",
@@ -216,6 +216,25 @@ pub(crate) fn validate_publish(invite: &str, permitted: impl Fn(&str) -> bool) -
 
 // The host reports a display count only. Never use it for access decisions.
 fn report_count(tx: &Transaction<'_>, room: &str, body: &Value) -> Api<()> {
+    // Verification can outlive a normal departure. A same-count
+    // substitution must clear that login's retry hint. Never change
+    // admission or the device binding on the strength of this report.
+    if let Some(occupied) = body.get("occupied") {
+        let keys = occupied.as_array().ok_or("invalid_request")?;
+        if keys.len() > 7
+            || !keys
+                .iter()
+                .all(|v| v.as_str().is_some_and(|key| key.len() == 87))
+        {
+            return Err("invalid_request");
+        }
+        tx.execute(
+            "UPDATE verified_peers SET seated=device_key IN (SELECT value FROM json_each(?2))
+             WHERE room_id=?1",
+            params![room, occupied.to_string()],
+        )
+        .map_err(internal)?;
+    }
     if let Some(n) = body["count"].as_i64() {
         tx.execute(
             "UPDATE activities SET occupancy=min(seats,max(1,?2)) WHERE id=?1",
@@ -400,14 +419,17 @@ fn admission(
     // must not let a second login of the same account take over a room.
     discard_revoked(tx, room, now)?;
     tx.execute(
-        "DELETE FROM verified_peers WHERE room_id=?1 AND session_id=?2",
-        [room, &login],
+        "DELETE FROM verified_peers WHERE room_id=?1 AND session_id=?2 AND device_key<>?3",
+        params![room, login, key],
     )
     .map_err(internal)?;
+    // A returning member can re-verify without changing seats. Preserve
+    // only this login's display hint, never a prior handoff authorization.
     let inserted = tx
         .execute(
             "INSERT INTO verified_peers(room_id,device_key,user_id,session_id)
-        VALUES(?1,?2,?3,?4) ON CONFLICT(room_id,device_key) DO NOTHING",
+        VALUES(?1,?2,?3,?4) ON CONFLICT(room_id,device_key) DO UPDATE SET follow_epoch=NULL
+        WHERE verified_peers.session_id=?4 AND verified_peers.user_id=?3",
             params![room, key, user, login],
         )
         .map_err(internal)?;

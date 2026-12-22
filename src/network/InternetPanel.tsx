@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useConnectionCheck } from './useConnectionCheck'
 import { t } from '../i18n'
 import { AudioLines, ChevronRight, Gamepad2, LoaderCircle, Radio, SlidersHorizontal } from 'lucide-react'
-import { connectionSummaryKey, diagnose, servers } from './stun'
 
 // A lobby check is informational only. Each invitation gathers fresh ICE
 // addresses on its own UDP sockets, which can have different NAT mappings.
@@ -14,40 +13,7 @@ export function InternetPanel({
   settings: () => void
   sound: () => void
 }) {
-  // Keep only the message key so changing languages never requires storing or retrying the IP probe.
-  const [result, setResult] = useState('')
-  const [busy, setBusy] = useState(false)
-  const request = useRef<AbortController | null>(null)
-  const nodes = servers(stun)
-  useEffect(() => {
-    function clear() {
-      request.current?.abort()
-      setBusy(false)
-      setResult('')
-    }
-    clear()
-    window.addEventListener('offline', clear)
-    window.addEventListener('online', clear)
-    return () => {
-      request.current?.abort()
-      window.removeEventListener('offline', clear)
-      window.removeEventListener('online', clear)
-    }
-  }, [stun])
-  async function check() {
-    const probe = (request.current = new AbortController())
-    setBusy(true)
-    setResult('')
-    try {
-      const list = await diagnose(nodes, probe.signal)
-      if (probe.signal.aborted) return
-      setResult(connectionSummaryKey(list))
-    } catch {
-      if (!probe.signal.aborted) setResult('检测失败，请检查网络后重试。')
-    } finally {
-      if (!probe.signal.aborted) setBusy(false)
-    }
-  }
+  const { enabled, result, busy, check } = useConnectionCheck(stun)
   return (
     <section className="internet">
       <div className="row">
@@ -75,15 +41,11 @@ export function InternetPanel({
         <div className="row">
           <span className="tool-icon">{busy ? <LoaderCircle className="spin" /> : <Radio size={22} />}</span>
           <span className="grow">
-            <button
-              onClick={nodes.length ? check : settings}
-              disabled={busy}
-              aria-describedby="check-summary"
-            >
-              {!nodes.length ? t('联机辅助已关闭') : busy ? t('检测中…') : t('检测连接')}
+            <button onClick={enabled ? check : settings} disabled={busy} aria-describedby="check-summary">
+              {!enabled ? t('联机辅助已关闭') : busy ? t('检测中…') : t('检测连接')}
             </button>
             <small id="check-summary">
-              {nodes.length ? t('检测服务会看到你的网络地址') : t('前往网络设置，开启联机辅助')}
+              {enabled ? t('检测服务会看到你的网络地址') : t('前往网络设置，开启联机辅助')}
             </small>
           </span>
           <ChevronRight />

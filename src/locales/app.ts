@@ -351,7 +351,7 @@ export default {
     'Create or join a room. It’ll be here next time you open Weavora.',
   新建第一个房间: 'Create your first room',
   随时可进: 'Ready to join',
-  联机中: 'Playing',
+  联机中: 'LAN on',
   '管理 {name}': 'Manage {name}',
   '成员「{name}」': 'Player “{name}”',
   邀请已发送: 'Invite sent',

@@ -1447,3 +1447,68 @@ fn hall_staging_checks_blocks_limits_and_cancellation() {
     ).unwrap();
     assert_eq!(persistent, 0);
 }
+
+#[test]
+fn full_activity_offers_retry_only_to_the_verified_guest_login() {
+    let mut db = database();
+    let squad = room(&mut db, &[B, C]);
+    let parent = json!({"roomId":squad});
+    let entry = ok(
+        &mut db,
+        A,
+        "open",
+        json!({"roomId":squad,"kind":"voice","name":"练习","max":2}),
+    );
+    let room = &entry["id"];
+    let lease = &entry["claim"]["lease"];
+    ok(
+        &mut db,
+        A,
+        "publish",
+        json!({"roomId":room,"lease":lease,"invite":URL,"count":2}),
+    );
+    let list = |db: &mut Connection, user, login| {
+        logged_in(db, user, login, "hall", parent.clone(), 0).unwrap()["activities"][0].clone()
+    };
+    let ordinary = list(&mut db, B, B);
+    assert_eq!(ordinary["count"], 2);
+    assert!(ordinary.get("canRetry").is_none());
+    let guest = authenticated(&mut db, room, A, B, 5);
+    assert_eq!(list(&mut db, B, B), ordinary);
+    ok(
+        &mut db,
+        A,
+        "renew",
+        json!({"roomId":room,"lease":lease,"count":2,"occupied":[guest["deviceKey"]]}),
+    );
+    let mut expected = ordinary.clone();
+    expected["canRetry"] = json!(true);
+    assert_eq!(list(&mut db, B, B), expected);
+    // In-place reconnection repeats admission without a roster change.
+    authenticated(&mut db, room, A, B, 5);
+    assert_eq!(list(&mut db, B, B), expected);
+    db.execute(
+        "INSERT INTO sessions VALUES('second',?1,?2,NULL)",
+        params![B, TIME + DAY],
+    )
+    .unwrap();
+    assert_eq!(list(&mut db, B, "second"), ordinary);
+    assert_eq!(list(&mut db, C, C), ordinary);
+    assert_eq!(list(&mut db, A, A), ordinary);
+    let substitute = authenticated(&mut db, room, A, C, 6);
+    ok(
+        &mut db,
+        A,
+        "renew",
+        json!({"roomId":room,"lease":lease,"count":2,"occupied":[substitute["deviceKey"]]}),
+    );
+    assert_eq!(list(&mut db, B, B), ordinary);
+    assert_eq!(list(&mut db, C, C), expected);
+    ok(
+        &mut db,
+        A,
+        "renew",
+        json!({"roomId":room,"lease":lease,"available":false,"connected":true}),
+    );
+    assert!(list(&mut db, C, C).get("canRetry").is_none());
+}

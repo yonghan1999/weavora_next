@@ -1,6 +1,7 @@
 import { Check, CircleHelp, Copy, Gamepad2, LoaderCircle } from 'lucide-react'
 import type { RoomEngine } from '../contract'
-import { native } from '../platform'
+import { native, type DiscoveryState } from '../platform'
+import { gameLinkStatus, teammateLink, type GameState } from '../game/linkStatus'
 import { callNames } from '../playerNames'
 import { copy, type Notice } from '../shared'
 import { GameProbe, gameProbeKey } from '../game/GameProbe'
@@ -9,6 +10,7 @@ import { t } from '../i18n'
 type Props = {
   room: RoomEngine
   loading: boolean
+  gameState?: GameState
   toggle: () => void
   details: () => void
   compact?: boolean
@@ -16,11 +18,10 @@ type Props = {
 
 // The call and the LAN use the same authenticated room. Only the local
 // bridge is turned on here, after a player's click and Windows consent.
-export function RoomLink({ room, loading, toggle, details, compact }: Props) {
-  const { me, members, phase } = room.state
-  const active = members.find((m) => m.id === me)?.game
-  const peer = members.some((m) => m.id !== me && m.game && m.status === 'connected')
-  const ready = phase === 'connected'
+export function RoomLink({ room, loading, gameState, toggle, details, compact }: Props) {
+  const status = gameLinkStatus(room.state, loading, gameState)
+  const active = status.self?.game
+  const ready = room.state.phase === 'connected'
   const label = loading ? t('取消连接') : active ? t('关闭联机') : t('开启联机')
   const hint = t('只与信任的队友联机。开启后队友可能访问本机开放的服务。')
   if (!native)
@@ -32,10 +33,10 @@ export function RoomLink({ room, loading, toggle, details, compact }: Props) {
     )
   return (
     <div className={'room-link' + (compact ? ' room-link-dock' : '')}>
-      {active && (
-        <small role="status" className={peer ? 'green' : ''}>
-          {peer ? <Check size={14} aria-hidden="true" /> : null}
-          {peer ? t('已连接') : t('等待队友联机')}
+      {(active || loading || gameState) && (
+        <small role="status" title={status.advice} className={status.tone}>
+          {active && status.ready.length > 0 && <Check size={14} aria-hidden="true" />}
+          {status.label}
         </small>
       )}
       <div className="row">
@@ -64,29 +65,57 @@ export function RoomLink({ room, loading, toggle, details, compact }: Props) {
   )
 }
 
-export function GameAddresses({ room, notice }: { room: RoomEngine; notice: Notice }) {
-  const { members, me, phase } = room.state
-  const self = members.find((m) => m.id === me)
+export function GameAddresses({
+  room,
+  notice,
+  loading,
+  gameState,
+  discovery,
+}: Pick<Props, 'room' | 'loading' | 'gameState'> & {
+  notice: Notice
+  discovery?: (id: string) => DiscoveryState
+}) {
+  const { self, peers, label, tone, advice } = gameLinkStatus(room.state, loading, gameState)
   const names = callNames(room.state)
-  if (!self?.game) return null
+  if (!native || !self || room.state.phase !== 'connected') return null
   return (
     <div className="game-addresses">
-      {[self, ...members.filter((m) => m.id !== me && m.game && m.status === 'connected')].map((peer) => (
-        <div key={peer.id} className="game-target">
-          <div className="row">
-            <b className="grow" dir="auto">
-              {peer === self ? t('我的游戏地址') : names.label(peer)}
-            </b>
-            <button className="link" title={t('复制游戏地址')} onClick={() => void copy(peer.ip, notice)}>
-              {peer.ip}
-              <Copy size={15} aria-hidden="true" />
-            </button>
+      <div role="status" className="game-link-advice">
+        <b className={tone}>{label}</b>
+        <p>{advice}</p>
+      </div>
+      {[self, ...peers].map((peer) => {
+        const local = peer === self
+        const linked = self.game && peer.status === 'connected' && peer.game
+        if (local && !linked) return null
+        const status = teammateLink(peer)
+        return (
+          <div key={peer.id} className="game-target">
+            <div className="row">
+              <b className="grow" dir="auto">
+                {local ? t('我的游戏地址') : names.label(peer)}
+              </b>
+              {linked ? (
+                <button className="link" title={t('复制游戏地址')} onClick={() => void copy(peer.ip, notice)}>
+                  {peer.ip}
+                  <Copy size={15} aria-hidden="true" />
+                </button>
+              ) : (
+                <small className={status.tone}>{status.label}</small>
+              )}
+            </div>
+            {!local && linked && (
+              <GameProbe
+                key={gameProbeKey(self.ip, peer)}
+                local={self.ip}
+                peer={peer.ip}
+                peerId={peer.id}
+                discovery={discovery}
+              />
+            )}
           </div>
-          {peer !== self && phase === 'connected' && (
-            <GameProbe key={gameProbeKey(self.ip, peer)} local={self.ip} peer={peer.ip} />
-          )}
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

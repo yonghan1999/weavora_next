@@ -178,6 +178,7 @@ pub(super) fn hall(
     tx: &Transaction<'_>,
     parent: &str,
     me: &str,
+    login: &str,
     manager: bool,
     body: &Value,
     now: i64,
@@ -247,8 +248,32 @@ pub(super) fn hall(
  WHERE p.parent=?1 AND p.seq>?2 ORDER BY p.seq DESC LIMIT ?3").map_err(internal)?;
     let mut posts=q.query_map(params![parent,after,if reset {10} else {100}],|r|crate::attachments::message(json!({"seq":r.get::<_,i64>(0)?,"from":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"playerId":r.get::<_,String>(6)?,"text":r.get::<_,String>(3)?,"time":r.get::<_,i64>(4)?}),r.get(5)?)).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
     posts.reverse();
-    let mut q=tx.prepare("SELECT a.id,a.kind,a.title,a.seats,l.host,u.name,a.created,l.invite<>'',a.occupancy FROM activities a JOIN live_rooms l ON l.room_id=a.id JOIN users u ON u.id=l.host WHERE a.parent=?1 AND l.expires>?2 ORDER BY a.created DESC").map_err(internal)?;
-    let activities=q.query_map(params![parent,now],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"max":r.get::<_,i64>(3)?,"hostId":r.get::<_,String>(4)?,"host":r.get::<_,String>(5)?,"time":r.get::<_,i64>(6)?,"ready":r.get::<_,bool>(7)?,"count":r.get::<_,i64>(8)?}))).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    // Only tell this login whether it can try to recover a previously
+    // verified seat. Never expose the roster, session IDs or device keys.
+    let mut q = tx.prepare(
+        "SELECT a.id,a.kind,a.title,a.seats,l.host,u.name,a.created,l.invite<>'',a.occupancy,
+                a.occupancy>=a.seats AND l.invite<>'' AND l.host_session<>?3 AND EXISTS(
+                    SELECT 1 FROM verified_peers v WHERE v.room_id=a.id AND v.session_id=?3 AND v.user_id=?4 AND v.seated=1
+                )
+         FROM activities a JOIN live_rooms l ON l.room_id=a.id JOIN users u ON u.id=l.host
+         WHERE a.parent=?1 AND l.expires>?2 ORDER BY a.created DESC",
+    ).map_err(internal)?;
+    let activities = q
+        .query_map(params![parent, now, login, me], |r| {
+            let mut item = json!({
+                "id":r.get::<_,String>(0)?, "kind":r.get::<_,String>(1)?,
+                "name":r.get::<_,String>(2)?, "max":r.get::<_,i64>(3)?,
+                "hostId":r.get::<_,String>(4)?, "host":r.get::<_,String>(5)?,
+                "time":r.get::<_,i64>(6)?, "ready":r.get::<_,bool>(7)?, "count":r.get::<_,i64>(8)?
+            });
+            if r.get::<_, bool>(9)? {
+                item["canRetry"] = json!(true);
+            }
+            Ok(item)
+        })
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(internal)?;
     let first: Option<i64> = tx
         .query_row(
             "SELECT min(seq) FROM hall_posts WHERE parent=?1",

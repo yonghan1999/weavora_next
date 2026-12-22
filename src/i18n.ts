@@ -1,3 +1,4 @@
+import game from './locales/game'
 import player from './locales/player'
 import party from './locales/party'
 import sound from './locales/sound'
@@ -21,6 +22,7 @@ const storageKey = 'weavora.language'
 const english = new Map<string, string>(
   Object.entries({
     ...player,
+    ...game,
     ...party,
     ...sound,
     ...rooms,

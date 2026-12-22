@@ -56,7 +56,7 @@ class InstallTest(unittest.TestCase):
         data[:7] = b"\x7fELF\x02\x01\x01"
         data[18] = 62
         sums = []
-        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"1.3.0\n"),
+        for name, content in [("weavora-signald", data + suffix), ("VERSION", b"0.6.0\n"),
                               ("register-node.sh", b"#!/bin/sh\nexit 0\n")]:
             sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
             (self.src / name).write_bytes(content)
@@ -604,6 +604,23 @@ class InstallTest(unittest.TestCase):
                 m.install(m.OFFICIAL, "center", "ops@example.org", "amd64", None)
         self.assertFalse(m.ETC.exists() or m.APP.exists())
         self.prepare.assert_not_called()
+
+    def test_alpha_version_reset_keeps_automatic_updates_on_the_new_series(self):
+        self.assertEqual(m.VERSION, "0.6.0")
+        for candidate, active in [("1.3.0", "0.6.0"), ("0.5.9", "0.6.0"), ("0.6.1", "0.6.2")]:
+            with self.subTest(candidate=candidate, active=active):
+                with patch.object(m, "staged_files", return_value=candidate):
+                    with self.assertRaisesRegex(ValueError, "偏旧"):
+                        with m.verified("amd64", None, active + "-0123456789abcdef"):
+                            self.fail("unexpected automatic update")
+
+        # Use real, checksum-verified files for the explicit numbering reset.
+        with m.verified("amd64", self.src, "1.3.0-0123456789abcdef") as (_, build):
+            self.assertTrue(build.startswith("0.6.0-"))
+        with patch.object(m, "staged_files", return_value="0.6.10"), patch.object(
+                m, "build_id", return_value="0.6.10-0123456789abcdef"):
+            with m.verified("amd64", None, "0.6.2-0123456789abcdef") as (_, build):
+                self.assertTrue(build.startswith("0.6.10-"))
 
     def test_bootstrap_rejects_changed_local_code(self):
         from shutil import copy

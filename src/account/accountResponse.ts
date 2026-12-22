@@ -143,6 +143,7 @@ export function validResponse(path: string, data: Row) {
             Number(a.max) <= 8 &&
             Number(a.max) >= 2 &&
             (a.kind === 'voice' || a.kind === 'game') &&
+            (a.canRetry === undefined || typeof a.canRetry === 'boolean') &&
             typeof a.ready === 'boolean',
         )
       )

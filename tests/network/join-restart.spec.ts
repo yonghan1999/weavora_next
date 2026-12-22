@@ -1,6 +1,35 @@
 import { chromium, expect } from '@playwright/test'
 import { test } from '../fixtures/signald'
 import { gateway, peer, route } from '../fixtures/wanFixture'
+import { firstCheckTiming, JoinRace, ProbeBudget, secondDelay } from '../../src/network/joinRace'
+
+test('an early check never shortens a live mixed-family handshake', () => {
+  for (const timing of [
+    firstCheckTiming(['IPv4'], ['IPv4', 'IPv6']),
+    firstCheckTiming(['IPv4', 'IPv6'], ['IPv4']),
+  ]) {
+    expect(timing.extraGrace).toBe(1000)
+    expect(timing.delay + timing.extraGrace).toBe(1280)
+  }
+  expect(firstCheckTiming(['IPv4', 'IPv6'], ['IPv4', 'IPv6'])).toEqual({ delay: 500, extraGrace: 0 })
+  expect(firstCheckTiming(['IPv6'], ['IPv4']).extraGrace).toBe(0)
+  expect(firstCheckTiming(['IPv4'], ['IPv4']).extraGrace).toBe(0)
+})
+
+test('only a common IPv4 pair can shorten a one-sided IPv6 wait without advancing TURN', () => {
+  expect(firstCheckTiming(['IPv4'], ['IPv4', 'IPv6']).delay).toBe(280)
+  expect(firstCheckTiming(['IPv6', 'IPv4'], ['IPv4']).delay).toBe(280)
+  expect(firstCheckTiming(['IPv4'], ['IPv4']).delay).toBe(280)
+  expect(firstCheckTiming(['IPv4', 'IPv6'], ['IPv4', 'IPv6']).delay).toBe(500)
+  expect(firstCheckTiming(['IPv6'], ['IPv6']).delay).toBe(500)
+  expect(firstCheckTiming(['IPv6'], ['IPv4']).delay).toBe(500)
+  expect(firstCheckTiming([], ['IPv4', 'IPv6']).delay).toBe(500)
+  expect(firstCheckTiming(['IPv6'], []).delay).toBe(500)
+  expect(secondDelay(true)).toBe(500)
+  const race = new JoinRace(60_000, () => 280)
+  expect(race.next(1)).toBe(true)
+  expect(race.relay()).toBe(false)
+})
 
 test('a rebuilt mailbox retains its signed third chance without restarting the join deadline', async ({
   page,
@@ -42,7 +71,6 @@ test('a rebuilt mailbox retains its signed third chance without restarting the j
     b.close()
   }
 })
-import { JoinRace, ProbeBudget, secondDelay } from '../../src/network/joinRace'
 
 test('one restart at most, five attempts max, no new credential budget or time after reconnect', () => {
   let clock = 0

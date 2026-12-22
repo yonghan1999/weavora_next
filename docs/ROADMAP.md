@@ -1,8 +1,11 @@
 # 织界 Lite 路线图
 
-1.3.0 为交付候选，处于 Alpha 阶段。后续验收使用同版客户端和服务端，已完成的旧版互通测试仅作历史记录。当前进展见[交接记录](STATUS.md)，方案取舍见[决策记录](DECISIONS.md)。
+当前开发版本为 0.6.0 Alpha6。后续验收使用同版客户端和服务端，已完成的旧版互通测试仅作历史记录。当前进展见[交接记录](STATUS.md)，方案取舍见[决策记录](DECISIONS.md)。
 
 ## 本轮重点与正式版边界
+
+- [x] **[Alpha6 第一阶段本地开发](releases/alpha6-phase1.md)**。按人展示联机准备、授权和恢复，补齐搜房与测试建议。修复《冰封王座》因连续广播一直推迟补查、游戏通道单独中断、重复连接、过期授权和满房重进。见[游戏适配](../tests/game/game-adapters.spec.ts)、[换网](../tests/network/network-handover.spec.ts)、[席位恢复](../tests/rooms/seat-recovery.spec.ts)和[成员状态](../tests/ui/link-status.spec.ts)。
+- [ ] **Alpha6 现场验收**。按[专项记录表](releases/alpha6-phase1.md#现场记录表)分开验证 Windows 原生授权、托盘和网卡清理、同局域网对照、跨网双机对战与三人交接。先定位空列表发生在发出查询、收到公告、游戏显示还是加入环节，再决定是否需要增加本地交付能力。
 
 - [x] **[Alpha5 组队与入房](releases/alpha5.md)**。双输注册密码、8 位 ID、三种有效邀请直接入队、最近私聊、语音房内主动开启和关闭联机、换网刷新和延迟重试。见[玩家流程](../tests/ui/player-review.spec.ts)、[切网](../tests/network/network-refresh.spec.ts)和[冷却时序](../tests/network/probe-ice.spec.ts)。测试站已升级。
 - [ ] **Windows 双机与真实加速器**。分别在开加速器前后进房，互换开房者，记录是否需要手动检测、通话是否保持和游戏是否能搜房。与未开加速器组对照，见 [Alpha5 现场检查](releases/alpha5.md#现场检查)。

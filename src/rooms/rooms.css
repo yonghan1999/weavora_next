@@ -376,3 +376,32 @@ main.light .club-item.is-live .club-symbol {
 .party-themes .row button {
   flex-shrink: 0;
 }
+
+.member-status {
+  margin-block: 10px;
+  flex-wrap: wrap;
+}
+.member-audio {
+  display: grid;
+  gap: 5px;
+}
+.person small.member-link,
+.member-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-align: start;
+}
+.room .game-assist {
+  margin-block: 6px;
+  font-size: 13px;
+}
+.quick-game-toggle {
+  display: grid;
+  gap: 3px;
+  text-align: center;
+  flex: none;
+}
+.quick-game-toggle .btn {
+  justify-content: center;
+}

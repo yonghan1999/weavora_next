@@ -68,25 +68,36 @@ export function localSearch(data: Uint8Array) {
   return v.getUint32(36, true) === version ? 'active' : 'incompatible'
 }
 
-// Only recognize a matching GAMEINFO envelope to pace retries. Never read
-// the game name or map, save the payload, or change the packet sent to Wintun.
-export function war3Announcement(data: Uint8Array, query: Uint8Array) {
-  if (data.length < 74 || data.length > 1500 || data[0] !== 0x45 || data[9] !== 17) return false
+// Observe GAMEINFO and DECREATEGAME on the expected LAN path. The host
+// counter links a close to its own lobby. Never decode names/maps, retain
+// the payload, or change the packet sent to Wintun.
+export function lobbyUpdate(data: Uint8Array, query: Uint8Array) {
+  if (
+    (data.length !== 36 && data.length < 74) ||
+    data.length > 1500 ||
+    data[0] !== 0x45 ||
+    !data[8] ||
+    data[9] !== 17
+  )
+    return
   const v = new DataView(data.buffer, data.byteOffset, data.length)
   const sent = new DataView(query.buffer, query.byteOffset, query.length)
   const dst = v.getUint32(16)
   const local = sent.getUint32(12)
-  return (
-    v.getUint16(2) === data.length &&
-    (v.getUint16(6) & ~0x4000) === 0 &&
-    v.getUint32(12) === sent.getUint32(16) &&
-    (dst === local || dst === 0xffffffff || dst === (local | 255)) &&
-    v.getUint16(20) === port &&
-    v.getUint16(22) === port &&
-    v.getUint16(24) === data.length - 20 &&
-    v.getUint16(28) === 0xf730 &&
-    v.getUint16(30, true) === data.length - 28 &&
-    v.getUint32(32) === tft &&
-    v.getUint32(36, true) === version
+  if (
+    v.getUint16(2) !== data.length ||
+    (v.getUint16(6) & ~0x4000) !== 0 ||
+    v.getUint32(12) !== sent.getUint32(16) ||
+    (dst !== local && dst !== 0xffffffff && dst !== (local | 255)) ||
+    v.getUint16(20) !== port ||
+    v.getUint16(22) !== port ||
+    v.getUint16(24) !== data.length - 20 ||
+    v.getUint16(30, true) !== data.length - 28
   )
+    return
+  if (data.length === 36) {
+    if (v.getUint16(28) === 0xf733) return { kind: 'close', counter: v.getUint32(32, true) } as const
+  } else if (v.getUint16(28) === 0xf730 && v.getUint32(32) === tft && v.getUint32(36, true) === version) {
+    return { kind: 'announcement', counter: v.getUint32(40, true) } as const
+  }
 }

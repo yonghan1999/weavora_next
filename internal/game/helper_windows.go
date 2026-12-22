@@ -26,6 +26,10 @@ const (
 // Open is the only UAC entrypoint. A single-use local named pipe is also
 // the lifetime lease: losing the parent closes it and destroys the adapter.
 func Open(ctx context.Context, ip string) (*Tunnel, error) {
+	return openWithProgress(ctx, ip, func(string) error { return nil })
+}
+
+func openWithProgress(ctx context.Context, ip string, progress startupProgress) (*Tunnel, error) {
 	addr, err := parseIP(ip)
 	if err != nil {
 		return nil, err
@@ -34,6 +38,9 @@ func Open(ctx context.Context, ip string) (*Tunnel, error) {
 		return nil, err
 	}
 	if err = checkRoutes(addr, 0); err != nil {
+		return nil, err
+	}
+	if err = progress("authorizing"); err != nil {
 		return nil, err
 	}
 	pipe, err := launch()
@@ -56,6 +63,9 @@ func Open(ctx context.Context, ip string) (*Tunnel, error) {
 			return nil, ctx.Err()
 		}
 		return nil, err
+	}
+	if err = progress("connecting"); err != nil {
+		return failure(err)
 	}
 	if err = pipe.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		return failure(err)

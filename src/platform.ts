@@ -1,7 +1,8 @@
 import { t } from './i18n'
 import desktop from './locales/desktop'
 import type { RoomEngine } from './contract'
-import { GameCoordinator } from './game/adapters/coordinator'
+import { GameCoordinator, type Discovery as DiscoveryState } from './game/adapters/coordinator'
+export type { DiscoveryState }
 
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')
@@ -13,13 +14,18 @@ for (const [zh, en] of Object.entries(desktop)) {
   localErrors.set(zh, zh)
   localErrors.set(en, zh)
 }
-function localError(message: string, fallback: string) {
+function localErrorKeys(message: string, fallback: string) {
   // Go joins several settings errors with newlines. Wrapped driver errors
   // append OS-specific text, which may include local paths or addresses.
   const lines = message.trim().split(/\r?\n/)
   const keys = lines.map((line) => localErrors.get(line.split('：', 1)[0]))
   const known = keys.filter((key): key is string => !!key)
-  return known.length ? known.map((key) => t(key)).join('\n') : t(fallback)
+  return known.length ? known : [fallback]
+}
+function localError(message: string, fallback: string) {
+  return localErrorKeys(message, fallback)
+    .map((key) => t(key))
+    .join('\n')
 }
 
 export async function post<T = void>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
@@ -56,29 +62,42 @@ export const emptyLAN: LAN = { local: '', addresses: [], rooms: [], warning: '' 
 export class GameLink {
   private ws: WebSocket
   private adapters?: GameCoordinator
+  private startup: number
   constructor(
     private room: RoomEngine,
     ip: string,
-    ready: (ok: boolean, error?: string) => void,
+    ready: (ok: boolean, error?: string, reasonKey?: string) => void,
+    progress?: (stage: 'authorizing' | 'connecting') => void,
   ) {
     const ws = (this.ws = new WebSocket(
       'ws://' + location.host + '/game?ip=' + encodeURIComponent(ip),
       'wv-' + key,
     ))
     ws.binaryType = 'arraybuffer'
+    // The WebSocket can be open while Windows is still waiting for consent.
+    // Cancel the lease on timeout. Never start another permission prompt automatically.
+    this.startup = window.setTimeout(() => {
+      this.close()
+      const key = '开启联机超时。请确认 Windows 授权提示后重试。'
+      ready(false, t(key), key)
+    }, 90_000)
     let reason = ''
     ws.onmessage = ({ data }) => {
       if (typeof data === 'string') {
         if (data === 'ready') {
           if (this.adapters) return
+          clearTimeout(this.startup)
           this.adapters = new GameCoordinator(room, ip)
           ready(true)
+        } else if (data === 'authorizing' || data === 'connecting') {
+          if (!this.adapters) progress?.(data)
         } else if (data.startsWith('activity:')) {
           const signal = /^activity:([a-z0-9-]+):(on|off)$/.exec(data)
           if (signal) this.adapters?.activity(signal[1], signal[2] === 'on')
         } else reason = data
         return
       }
+      if (!this.adapters) return
       const packet = new Uint8Array(data)
       if (packet.length === 10 && packet[0] === 0x57) {
         const member = room.state.members.find(
@@ -108,13 +127,19 @@ export class GameLink {
       }
     }
     ws.onclose = () => {
-      this.adapters?.close()
-      ready(false, localError(reason, '游戏联机已断开，请重试'))
+      this.close()
+      // Keep only a known, localizable reason after the toast disappears.
+      const [key] = localErrorKeys(reason, '游戏联机已断开，请重试')
+      ready(false, t(key), key)
     }
+  }
+  discovery(id: string): DiscoveryState {
+    return this.adapters?.discovery(id) ?? 'idle'
   }
   receive(id: string, data: Uint8Array) {
     const peer = this.room.state.members.find((m) => m.id === id)
     if (
+      !this.adapters ||
       !peer?.game ||
       peer.status !== 'connected' ||
       data.length < 20 ||
@@ -132,10 +157,12 @@ export class GameLink {
     } catch {
       return this.room.bridgeCount(id, 'bridgeRejected')
     }
-    this.adapters?.received(id, peer.ip, data)
+    this.adapters.received(peer, data)
   }
   close() {
+    clearTimeout(this.startup)
     this.adapters?.close()
+    this.adapters = undefined
     this.ws.onclose = null
     this.ws.onmessage = null
     this.ws.close()

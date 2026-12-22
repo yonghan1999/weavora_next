@@ -1,4 +1,42 @@
 export default {
+  '部分队友还未连上，请查看各自的状态。能否搜到房间和加入对局，请在游戏里确认。':
+    'Some teammates aren’t linked yet. Check each player’s status. Find and join the match in the game.',
+  搜房与联机帮助: 'Game link help',
+  等待恢复: 'Waiting to reconnect',
+  '主持人已离线。请稍候，无需重复开启联机。若一直没有恢复，请联系队友重新组队。':
+    'The room host is offline. Leave the game link on and wait. If this continues, ask your teammates to regroup.',
+  等待系统授权: 'Waiting for approval',
+  已断开联机: 'LAN disconnected',
+  正在恢复: 'Reconnecting…',
+  未开启联机: 'LAN off',
+  联机异常: 'LAN error',
+  '已连接 {ready}/{total}': 'Linked {ready}/{total}',
+  '语音 · {state}': 'Voice · {state}',
+  '请查看 Windows 授权提示。只和信任的队友联机。':
+    'Check the Windows permission prompt. Only connect with people you trust.',
+  '正在开启游戏联机，请稍候。': 'Starting the game link. Please wait.',
+  '请按提示处理后重新开启联机，无需退出语音。':
+    'Follow the instructions and restart the game link. You can stay in voice.',
+  '进房只加入语音。想一起玩时，请各自开启游戏联机。':
+    'Joining a room starts voice chat. To play together, each player needs to turn on the game link.',
+  '已连接表示双方开启了联机。能否搜到房间和加入对局，请在游戏里确认。':
+    'Connected means you both turned on the game link. Check the game itself to find and join a match.',
+  '正在恢复与队友的连接。若一直没有恢复，请重新进房。':
+    'Reconnecting to your teammate. If this continues, rejoin the room.',
+  '你已开启联机，请让一起玩的队友也开启。': 'Your game link is on. Ask your teammates to turn theirs on too.',
+  '你已开启联机，请等队友进房。': 'Your game link is on. Wait for a teammate to join the room.',
+  '你已开启联机，请让这位队友也开启。': 'Your game link is on. Ask this teammate to turn theirs on too.',
+  '找不到游戏房间？': 'Can’t find the game?',
+  '先看开服队友的联机状态。即使能通话，双方也要各自开启联机，再测一次和这位队友的连接。':
+    'Check the game host’s status. Even if voice works, both of you need to turn on the game link. Then test your connection to the host.',
+  '测试只检查往返。请开服的队友留在游戏房间里等候，其他人退出局域网列表再打开。':
+    'The test only checks for replies. Ask the host to wait in the game. Everyone else should close and reopen the LAN list.',
+  '《冰封王座》1.27 要核对完整补丁号和地图，使用默认局域网设置。换人建房时，请测试新开服的队友。':
+    'For The Frozen Throne 1.27, match the exact patch and map and use the default LAN settings. When hosts change, test the new host.',
+  '切换网络或开关加速器后，等织界恢复再测。仍无结果时，双方重新开启联机，再重启游戏试一次。':
+    'After changing networks or toggling a game accelerator, wait for Weavora to reconnect and retest. If that fails, both restart the game link and then the game.',
+  '保持防火墙开启，检查是否允许织界和游戏联网。支持直接连接的游戏还可试用开服队友的游戏地址。':
+    'Keep the firewall on. Check that it allows Weavora and the game. If your game supports direct connections, try the game host’s address.',
   退房: 'Leave',
   '只玩一局？用房间号和队友碰面。': 'Just one game? Join with a room number.',
   快速进房: 'Quick join',

@@ -1,8 +1,8 @@
-# 织界 1.3.0 Alpha5 · 主站账号
+# 织界 0.6.0 Alpha6 · 主站账号
 
 主站由 Rust 服务带 `-registry` 启动。只有这个角色接受账号、[房间和好友](ROOMS.md)请求。普通信令节点没有这些路由，不建账号数据库，不需要 SMTP 或 TURN 密钥。临时组队也必须先完成邮箱登录。临时组队通过中心的 `/ws` 获取[备用中转](TURN.md)凭据，需另开 `WEAVORA_GUEST_TURN=1`。
 
-**升级到 Alpha5** 时请同步更新客户端和主站，按[升级和回退](INSTALL.md#升级和回退)保留原库。已有密码的用户照常登录。仅用过邮箱验证码的老用户，在原主站点「忘记密码？」设置首个密码。旧版小队邀请失效，需重新生成。
+**升级到 Alpha6** 时请同步更新客户端和主站，按[升级和回退](INSTALL.md#升级和回退)保留原库。已有密码的用户照常登录。仅用过邮箱验证码的老用户，在原主站点「忘记密码？」设置首个密码。Alpha5 之前的申请式小队邀请已失效，需重新生成。
 
 ## 在线连接授权
 
@@ -115,7 +115,7 @@ WEAVORA_SMTP_FROM=noreply@example.org
 | `sessions` | `{}` | `{sessions:[{id,device,current,createdAt,expiresAt}]}` |
 | `revoke` | `{id}` | `{ok:true}`。撤销本账号的指定会话 |
 | `logout` | `{}` | `{ok:true}`。退出当前会话 |
-| `email` | `{email,oldCode,newCode}` | `{user}`。服务端保留接口。Alpha5 客户端隐藏更换邮箱入口。同一会话验证原邮箱 `change` 与新邮箱 `new` 验证码，撤销其他会话 |
+| `email` | `{email,oldCode,newCode}` | `{user}`。服务端保留接口。Alpha6 客户端隐藏更换邮箱入口。同一会话验证原邮箱 `change` 与新邮箱 `new` 验证码，撤销其他会话 |
 | `delete` | `{code}` | `{ok:true}`。以当前邮箱 `delete` 验证码注销，永久删除好友关系及名下房间。保留房间需先转让 |
 | `turn` | `{roomId,epoch}` | `{iceServers,expiresAt}`。仅允许当前联机房间成员获取临时凭据，未配置时列表为空 |
 

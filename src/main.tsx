@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import { Voice } from './media/audio'
 import { PlayerGuide } from './ui/PlayerGuide'
+import type { GameState } from './game/linkStatus'
 import { GameHelp } from './game/GameHelp'
 import { GameAddresses } from './invites/RoomLink'
 import { cleanFileCache } from './files/fileStorage'
@@ -180,8 +181,10 @@ function App() {
     leaving = useRef<Promise<void> | undefined>(undefined),
     quitting = useRef(false),
     [, redraw] = useState(0)
-  const game = useRef<GameLink | null>(null),
-    [loading, busy] = useState(false)
+  const game = useRef<GameLink | null>(null)
+  const [gameState, setGameState] = useState<GameState>()
+  const loading = gameState === 'authorizing' || gameState === 'connecting'
+  const gameDiscovery = (id: string) => game.current?.discovery(id) ?? 'idle'
   const session = current.current,
     s = session?.room.state,
     me = s?.members.find((m) => m.id === s.me)
@@ -264,7 +267,7 @@ function App() {
     setFailedReport('')
     game.current?.close()
     game.current = null
-    busy(false)
+    setGameState(undefined)
     if (old) {
       // Keep the authenticated data channel only until the server has
       // reserved a successor. Stop the mic and game bridge immediately.
@@ -717,23 +720,30 @@ function App() {
       const previous = game.current
       game.current = null
       previous.close()
-      busy(false)
+      setGameState(me.game ? 'disconnected' : undefined)
       session.room.flags({ game: false })
       return
     }
     setToast('')
-    busy(true)
+    setGameState('connecting')
     try {
-      const link = new GameLink(session.room, me.ip, (ok, error) => {
-        if (current.current !== session || game.current !== link) return
-        busy(false)
-        if (!ok) game.current = null
-        session.room.flags({ game: ok })
-        if (error) notice(error)
-      })
+      const link = new GameLink(
+        session.room,
+        me.ip,
+        (ok, error, reasonKey) => {
+          if (current.current !== session || game.current !== link) return
+          setGameState(ok ? undefined : { failure: reasonKey ?? '游戏联机已断开，请重试' })
+          if (!ok) game.current = null
+          session.room.flags({ game: ok })
+          if (error) notice(error)
+        },
+        (stage) => {
+          if (current.current === session && game.current === link) setGameState(stage)
+        },
+      )
       game.current = link
     } catch {
-      busy(false)
+      setGameState({ failure: '游戏联机已断开，请重试' })
       notice(t('游戏联机已断开，请重试'))
     }
   }
@@ -791,6 +801,8 @@ function App() {
         back={session.lease?.details.room.parentId ? () => focusRoom(false) : undefined}
         gameDetails={() => open('game')}
         loading={loading}
+        gameState={gameState}
+        discovery={gameDiscovery}
       />
     ) : undefined
   return (
@@ -967,6 +979,7 @@ function App() {
                   game: toggleGame,
                   gameDetails: () => open('game'),
                   loading,
+                  gameState,
                   warning: session.lease.warning || s?.signalError || '',
                 }
               : undefined
@@ -1517,13 +1530,21 @@ function App() {
       )}
       {client && panel === 'game' && (
         <Modal title={t('联机详情')} close={close}>
-          {session && <GameAddresses room={session.room} notice={notice} />}
           <p>
             {native
               ? t('双方开启联机后，一人在游戏里建房，其他人从局域网列表加入。')
               : t('请在 Windows 电脑版中开启游戏联机。')}
           </p>
           <GameHelp />
+          {session && (
+            <GameAddresses
+              room={session.room}
+              notice={notice}
+              gameState={gameState}
+              loading={loading}
+              discovery={gameDiscovery}
+            />
+          )}
           {native && (
             <>
               <p>
@@ -1536,7 +1557,7 @@ function App() {
                 <summary>{t('联机时会用到哪些信息？')}</summary>
                 <p>
                   {t(
-                    '织界为你分配临时游戏地址。游戏里找不到房间时，可以尝试填写房主的游戏地址。只有同房队友能发起联机测试。',
+                    '织界分配临时游戏地址。支持直接连接的游戏可填写开服队友的游戏地址。只有同房队友能发起联机测试。',
                   )}
                 </p>
                 <p>

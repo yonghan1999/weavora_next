@@ -26,6 +26,7 @@ import bundle
 import containers
 import tls
 
+VERSION = "0.6.0"
 OFFICIAL = "api.weavora.nullptr.work"
 APP = Path("/opt/weavora")
 ETC = Path("/etc/weavora")
@@ -351,13 +352,18 @@ def build_id(directory, version):
 
 
 @contextlib.contextmanager
-def verified(arch, source, current="1.3.0"):
+def verified(arch, source, current=VERSION):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         version = staged_files(directory, arch, source)
         os.environ.pop("GH_TOKEN", None)
-        if not source and tuple(map(int, version.split("."))) < tuple(map(int, current.split("-")[0].split("."))):
-            raise ValueError("最新成功构建的版本偏旧，已停止自动安装。请用 --bundle 指定同版构建。")
+        if not source:
+            # Alpha6 restarted numbering at 0.6.0. Old 1.x artifacts can
+            # still be listed as the latest successful build on main.
+            candidate = tuple(map(int, version.split(".")))
+            installed = tuple(map(int, current.split("-")[0].split(".")))
+            if candidate[0] != int(VERSION.split(".")[0]) or candidate < installed:
+                raise ValueError("最新成功构建的版本偏旧或编号系列不符，已停止自动安装。请用 --bundle 指定同版构建。")
         build = build_id(directory, version)
         print(f"已验证信令服务 {build} ({arch})")
         yield directory, build
@@ -823,7 +829,7 @@ def main():
         os.environ.pop("GH_TOKEN", None)
     installing = action.startswith("install-")
     label = "重载中心配置" if action == "reload-accounts" else ACTIONS[action]
-    print(f"织界 1.3.0 Alpha 交付候选 · {label} · Linux {arch}")
+    print(f"织界 {VERSION} Alpha6 · {label} · Linux {arch}")
     if installing:
         role = action.split("-")[1]
         default = OFFICIAL if role == "center" else ""

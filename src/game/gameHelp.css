@@ -1,20 +1,35 @@
-.game-guide[open] {
+:is(.game-guide, .game-trouble)[open] {
   padding: 12px 14px;
   background: var(--soft);
   border-radius: 10px;
 }
-.game-guide ol {
+:is(.game-guide, .game-trouble) ol {
   margin: 10px 0;
   padding-inline-start: 20px;
   line-height: 1.55;
 }
-.game-guide li + li {
+:is(.game-guide, .game-trouble) li + li {
   margin-top: 8px;
 }
-.game-guide li::marker,
-.game-guide code {
+:is(.game-guide, .game-trouble) li::marker,
+:is(.game-guide, .game-trouble) code {
   color: var(--tint);
 }
-.game-guide code {
+:is(.game-guide, .game-trouble) code {
   white-space: nowrap;
+}
+
+.game-trouble {
+  margin: 10px 0;
+}
+.game-trouble summary {
+  color: var(--tint);
+  cursor: pointer;
+}
+.game-link-advice {
+  margin: 14px 0;
+}
+.game-link-advice p {
+  font-size: 13px;
+  margin: 4px 0 0;
 }

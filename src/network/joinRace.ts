@@ -1,3 +1,5 @@
+import type { IPFamily } from '../contract'
+
 // The signed chain belongs to one live mailbox. Attempts, relay permission
 // and the overall deadline belong to the join, not to its WebSocket.
 export class JoinRace {
@@ -33,6 +35,20 @@ export class JoinRace {
     this.round = 0
     return true
   }
+}
+
+// One dual-stack endpoint alone cannot establish a shared IPv6 pair.
+// If both already offer IPv4, start the second direct check on the IPv4
+// schedule. Keep the original sockets and the late candidate path alive.
+export function firstCheckTiming(local: IPFamily[], remote: IPFamily[]) {
+  const local6 = local.includes('IPv6')
+  const remote6 = remote.includes('IPv6')
+  const common4 = local.includes('IPv4') && remote.includes('IPv4')
+  // With a one-sided fallback, a live pair can still be negotiating DTLS
+  // when the browser rejects the extra family. Allow one extra second
+  // for a DTLS retransmission only after seeing verified ICE progress.
+  if (common4 && local6 !== remote6) return { delay: 280, extraGrace: 1000 }
+  return { delay: local6 || remote6 ? 500 : 280, extraGrace: 0 }
 }
 
 // Only change the delay of an eligible, fully answered second round. Even
