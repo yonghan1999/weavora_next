@@ -1,8 +1,8 @@
 # 织界 Lite · Weavora Lite
 
-**1.3.0 Alpha5 · [组队与联机验收](docs/alpha5.md)。** 让不同地方的朋友用游戏里的局域网玩法组队。支持 Windows 10 / 11 x64、简体中文和英文。小队文字大厅最多 80 人，组队房间共用语音与游戏连接，每间 2 至 8 人。临时组队仍为 2 至 12 人。
+**1.3.0 Alpha5 · [组队与联机验收](docs/releases/alpha5.md)。** 让不同地方的朋友用游戏里的局域网玩法组队。支持 Windows 10 / 11 x64、简体中文和英文。小队文字大厅最多 80 人，组队房间共用语音与游戏连接，每间 2 至 8 人。临时组队仍为 2 至 12 人。
 
-[组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [Windows 随包说明](README.windows.md) · [游戏地址怎么填 / Game link](docs/play-games.md) · [部署主站](server/INSTALL.md) · [本版验证与限制](docs/ip-production-parity.md)
+[组队指南](QuickStart.html#zh) · [Quick start in English](QuickStart.html#en) · [Windows 随包说明](README.windows.md) · [游戏地址怎么填 / Game link](docs/play-games.md) · [部署主站](server/INSTALL.md) · [本版验证与限制](docs/network/ip-production-parity.md)
 
 ## 下载与启动
 
@@ -99,7 +99,7 @@
 
 - 加入房间时先尝试两次直连，第二次换一方发起。登录后选择「临时组队」，通过已开启[临时中转](server/TURN.md)的中心分享自动邀请或九位号，第三轮可自动走服务器。保存的房间仍使用账号授权。两种房间都会在直连恢复后自动切回，保留游戏地址。
 - 每人同时最多帮助 4 对队友，转发预算合计约 512 KiB/s，优先保留语音和游戏。传文件和共享画面走双方直连或单独的服务器通道，防止长时间占用其他队友上行。没有可用的共享线路时，聊天和游戏可以继续。
-- 点成员头像看实际路线。中转需要额外带宽，断线和换线期间可能短暂卡顿。具体规则和多组实测见[队友自动中转](docs/relay-routing.md)。
+- 点成员头像看实际路线。中转需要额外带宽，断线和换线期间可能短暂卡顿。具体规则和多组实测见[队友自动中转](docs/network/relay-routing.md)。
 
 ## 传文件和共享屏幕
 
@@ -112,7 +112,7 @@
 - 直连传文件会根据对方实际写入速度和网络状况自动调速。空闲时最高目标 32 MiB/s。开麦、游戏、观看或共享屏幕、帮队友转发时从低速试探，网络稳定可升至 8 MiB/s。发现排队、丢包或延迟上升时主动让速。实际速度受双方带宽、设备和磁盘影响。服务器线路仍限速，切回直连时可继续传输。请双方同步更新客户端。
 - 点「共享屏幕」，先选观看者，再选择 480p 15 帧、720p 15 帧、720p 30 帧或 1080p 30 帧。服务器线路会降至最高 480p 15 帧，其他直连观看者可保留较高画质。实际效果取决于屏幕源、设备和网络。
 - 观看者点「独立窗口」，可以拉到比主窗口更大或移至另一台显示器。主窗口和独立窗口均可双击画面或点「全屏」，按 Esc 返回。关闭观看窗口不会退出房间。
-- 系统声音默认不共享。需要共享时还要在系统选择器中授权，可能同时带上通知或通话声。静音麦克风不会关闭系统声音。同一次共享从服务器切回直连时，原观看者保留观看和静音选择。连接中断后需要重新选择观看者。详见[文件和屏幕验收](docs/native-sharing.md)。
+- 系统声音默认不共享。需要共享时还要在系统选择器中授权，可能同时带上通知或通话声。静音麦克风不会关闭系统声音。同一次共享从服务器切回直连时，原观看者保留观看和静音选择。连接中断后需要重新选择观看者。详见[文件和屏幕验收](docs/features/native-sharing.md)。
 
 ## 语音与游戏联机
 
@@ -120,7 +120,7 @@
 - 确认信任同房成员后，各自在组队房点「开启联机」（临时组队点「开始连接」）并同意 Windows 授权。在游戏里建房或加入即可。仅临时网卡助手请求管理员权限，使用随附的 WireGuard LLC 签名 Wintun 0.14.1。请勿单独移动 EXE 或替换驱动。
 - **可选排查**。连不上时，点队友头像 →「测试联机」，检查虚拟网卡 UDP 45320 的 10 个探测包往返结果。普通 ping 使用的 ICMP 不在隧道中转发。需要手填地址的游戏可复制开服队友的「游戏地址」，并按游戏要求填写端口。详见[游戏和驱动说明](internal/game/README.md)。
 
-- **冰封王座 1.27**。连接后自动辅助搜房。先开游戏、稍后开游戏或换人建房都在游戏的局域网列表操作。见[步骤和限制](docs/play-games.md#冰封王座-127-自动搜房)和[接入其他游戏](docs/game-adapters.md)。
+- **冰封王座 1.27**。连接后自动辅助搜房。先开游戏、稍后开游戏或换人建房都在游戏的局域网列表操作。见[步骤和限制](docs/play-games.md#冰封王座-127-自动搜房)和[接入其他游戏](docs/features/game-adapters.md)。
 
 ### 语音音质
 
@@ -150,7 +150,7 @@
 
 如果试音提示「麦克风输入过响」，先把麦克风移到嘴角侧面或调低 Windows 输入音量，再试一次。织界里的麦克风音量在降噪之后生效，调低它不会让轻声更难被识别，也无法修复设备采集时已经产生的破音。
 
-均衡和强力会轻微压低麦克风中刺耳的齿音，不影响原声模式和共享音频。这两档在设备上运行 [RNNoise 0.2](https://github.com/xiph/rnnoise)、短促声检测和峰值保护。麦克风处理用时约 33 毫秒，通话总延迟还受设备、网络和播放缓冲影响。按键说话只跳过自动语音激活，仍保留降噪。模型由 [@micdrop/rnnoise](https://www.npmjs.com/package/@micdrop/rnnoise) 提供，随客户端打包。模型加载失败时使用系统降噪。详见[语音测试记录](docs/voice-quality.md)。
+均衡和强力会轻微压低麦克风中刺耳的齿音，不影响原声模式和共享音频。这两档在设备上运行 [RNNoise 0.2](https://github.com/xiph/rnnoise)、短促声检测和峰值保护。麦克风处理用时约 33 毫秒，通话总延迟还受设备、网络和播放缓冲影响。按键说话只跳过自动语音激活，仍保留降噪。模型由 [@micdrop/rnnoise](https://www.npmjs.com/package/@micdrop/rnnoise) 提供，随客户端打包。模型加载失败时使用系统降噪。详见[语音测试记录](docs/features/voice-quality.md)。
 
 ## 连接遇到困难
 
@@ -181,6 +181,25 @@
 
 接手开发时先看源码仓库中的[当前进度](docs/STATUS.md)，再查[开发历史与决策](docs/DECISIONS.md)和[路线图](docs/ROADMAP.md)。[协作入口](AGENTS.md)说明如何恢复上下文和更新交接记录。
 
+### 目录导航
+
+前端从 [src/main.tsx](src/main.tsx) 启动。按功能找代码时，先看 `src/<功能>/`，再到 `tests/<功能>/` 找对应的 Playwright 用例。例如修改聊天功能后，运行 `npm test -- tests/chat/`。
+
+| 工作内容 | 目录 |
+| --- | --- |
+| 登录与好友、小队与房间、邀请 | [account](src/account/) · [rooms](src/rooms/) · [invites](src/invites/) |
+| 聊天、文件传输、语音与共享、游戏适配 | [chat](src/chat/) · [files](src/files/) · [media](src/media/) · [game](src/game/) |
+| 网络诊断与选路、WebRTC 连接、队友中转 | [network](src/network/) · [rtc](src/rtc/) · [relay](src/relay/) |
+| 通用设置与指南、翻译、测试辅助代码 | [ui](src/ui/) · [locales](src/locales/) · [fixtures](tests/fixtures/) |
+| Go 桌面客户端与命令行工具 | [main.go](main.go) · [internal/](internal/) · [cmd/](cmd/) |
+| Rust 信令服务与部署检查 | [server/src/](server/src/) · [server/check/](server/check/) |
+| 构建脚本与打包资源 | [scripts/](scripts/) · [build/](build/) |
+| 功能说明、网络研究、版本验收 | [docs/features/](docs/features/) · [docs/network/](docs/network/) · [docs/releases/](docs/releases/) |
+
+新组件、逻辑和局部样式放在对应功能目录。跨功能的接口、平台桥接和全局样式保留在 `src/` 顶层。具体文件见[开发索引](docs/STATUS.md#从哪里查)。
+
+### 本地运行
+
 客户端使用 Go 1.26、Node.js 24、npm。前端为 React、TypeScript 和 Vite。主站需要 Rust stable、C 编译器和 Linux 环境。使用现有检出目录，先构建前端供 Go 嵌入。
 
 ```sh
@@ -196,14 +215,14 @@ npm run dev
 
 - `npm run dev` 运行浏览器客户端，支持真实 WebRTC 手动交换和 WS / WSS。原生窗口、系统快捷键、局域网发现与虚拟网卡需要 Windows 客户端。`node scripts/preview.mjs` 生成可独立打开的 HTML 预览。浏览器本地文件权限可能限制媒体或存储。
 - `CHROMIUM` 可指定兼容的 Playwright 测试浏览器路径。端到端测试仅在本机连接，使用模拟音频设备。设置 `VOICE_TEST_MS=30000` 可延长四人语音测试。设置 `WEAVORA_BROWSER_TEST=1` 后运行 `go test -count=1 .` 可检查生产资源、桌面 HTTP 接口与内嵌信令，使用测试窗口命令处理器，不调用系统窗口和驱动。
-- 准备好本地 Rust 测试主站后，可用 `WEAVORA_TEST_SESSION_MINUTES=36 npx playwright test tests/club-soak.spec.ts` 复测超过 30 分钟的活跃通话，使用真实时钟。满员、真实中转、大文件和软件包复测命令见[本版验收记录](docs/verification-1.3.0.md#本地复测)。
+- 准备好本地 Rust 测试主站后，可用 `WEAVORA_TEST_SESSION_MINUTES=36 npx playwright test tests/rooms/club-soak.spec.ts` 复测超过 30 分钟的活跃通话，使用真实时钟。满员、真实中转、大文件和软件包复测命令见[本版验收记录](docs/releases/verification-1.3.0.md#本地复测)。
 - Windows 运行 `go run .` 开发桌面端。真实窗口测试需在交互式 Windows 桌面设置 `WEAVORA_DESKTOP_TEST=1` 并执行 `go test -count=1 -timeout 45s ./internal/desktop`。真实驱动测试另见游戏说明。打包后用 `scripts/measure.ps1` 测量可见窗口时间与包含 WebView2 子进程的资源占用。
 - 安装 NSIS 3 后在仓库根目录运行 `node scripts/package.mjs`。脚本交叉构建 Windows x64 GUI，下载并校验 Wintun，生成安装包、便携包、Git 跟踪文件的源码包和校验清单。可设置 `WINTUN_ZIP` 为本地驱动归档。源码 ZIP 解压后没有 Git 元数据，重新打包时会跳过源码归档。
-- 在 Linux 上安装 Rust stable、GNU tar、binutils 和 Zig 0.14.1 后，执行 `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` 和 `node scripts/package-server.mjs`，生成两种架构的静态服务包。构建前端后可按 [信令测试说明](server/README.md) 执行协议与临时 CA 联调。设置 `WEAVORA_SIGNAL_BIN` 可让浏览器测试使用指定的 Rust 可执行文件，账号套件默认使用本机 Rust 调试构建。安装 coturn 后用 `node tests/with-coturn.mjs` 执行含本机中转在内的套件。完整大文件和满员联调按[验证说明](docs/verification-1.3.0.md)单独运行。
+- 在 Linux 上安装 Rust stable、GNU tar、binutils 和 Zig 0.14.1 后，执行 `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` 和 `node scripts/package-server.mjs`，生成两种架构的静态服务包。构建前端后可按 [信令测试说明](server/README.md) 执行协议与临时 CA 联调。设置 `WEAVORA_SIGNAL_BIN` 可让浏览器测试使用指定的 Rust 可执行文件，账号套件默认使用本机 Rust 调试构建。安装 coturn 后用 `node tests/with-coturn.mjs` 执行含本机中转在内的套件。完整大文件和满员联调按[验证说明](docs/releases/verification-1.3.0.md)单独运行。
 - GitHub Actions 的 Windows 和 Linux 工作流支持手动触发，推送到 main 时也会运行。先打包和测试 Linux 信令服务，再在 Windows 进行编译、打包、静默安装与卸载检查。成功后从该次运行的 Artifacts 下载，不会自动发布 Release。
 
 ## 验收范围
 
-1.3.0 的实际通过项和未验项目见[验证记录](docs/verification-1.3.0.md)。一键部署的安装、更新和回滚见[部署指南](server/INSTALL.md)。历史验证详见 [1.2.0 验收记录](docs/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/verification-1.1.0.md)。
+1.3.0 的实际通过项和未验项目见[验证记录](docs/releases/verification-1.3.0.md)。一键部署的安装、更新和回滚见[部署指南](server/INSTALL.md)。历史验证详见 [1.2.0 验收记录](docs/releases/verification-1.2.0.md)和 [1.1.0 双机测试步骤](docs/releases/verification-1.1.0.md)。
 
 自动化测试覆盖 Linux 本机多端连接、回环 UDP STUN、两个浏览器进程经模拟 NAT 双向打洞和单侧可达时的反向连接，工作流另设 Windows 构建和静默安装卸载检查。仍要在目标 Windows 电脑上检查窗口、声卡、跨网联机、Wintun 权限与清理、游戏兼容性、冷启动和资源占用。请在两台不同网络的 Windows 电脑上依次验证邀请、双向文字和语音、长时间通话、断网恢复、实际进入同一局游戏和退出后路由清理。

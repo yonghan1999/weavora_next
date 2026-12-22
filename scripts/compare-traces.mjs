@@ -1,6 +1,6 @@
 // Node 24. Read only local, bounded reports; do not echo any user-controlled strings.
 import { readFileSync, statSync } from 'node:fs'
-import { events } from '../src/connectionTrace.ts'
+import { events } from '../src/network/connectionTrace.ts'
 
 const valid = (n) => Number.isSafeInteger(n) && n >= 0 && n < 86400000
 const count = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : '?')

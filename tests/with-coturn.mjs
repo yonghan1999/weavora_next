@@ -1,6 +1,6 @@
 // Run from the repository root after building the center. The optional
 // WEAVORA_TEST_COTURN_BIN selects a locally installed coturn executable.
-//     node tests/with-coturn.mjs tests/rtc-club.spec.ts tests/rtc-turn.spec.ts
+//     node tests/with-coturn.mjs tests/rtc/rtc-club.spec.ts tests/rtc/rtc-turn.spec.ts
 // Omit test selectors to run the full Playwright suite with TURN enabled.
 // WEAVORA_TEST_TURN_TRANSPORT selects udp (default), tcp or tls. The TLS
 // profile uses Linux openssl and certutil, with a fresh temporary NSS DB.

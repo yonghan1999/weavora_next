@@ -1,4 +1,4 @@
-import { emailService } from '../tests/emailService.mjs'
+import { emailService } from '../tests/fixtures/emailService.mjs'
 import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'

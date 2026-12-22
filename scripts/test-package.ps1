@@ -31,9 +31,9 @@ $portable = Join-Path $env:RUNNER_TEMP 'portable'
 Expand-Archive -LiteralPath "$release\$bundle" -DestinationPath $portable
 Expand-Archive -LiteralPath "$release\$source" -DestinationPath "$env:RUNNER_TEMP/source"
 foreach ($file in @(
-    'QuickStart.html', 'README.windows.md', 'src/PlayerGuide.tsx', 'server/ACCOUNTS.md', 'server/ROOMS.md', 'server/TURN.md',
+    'QuickStart.html', 'README.windows.md', 'src/ui/PlayerGuide.tsx', 'server/ACCOUNTS.md', 'server/ROOMS.md', 'server/TURN.md',
     'server/src/account.rs', 'server/src/rooms.rs', 'server/rooms_backup.py', 'server/turn_config.py',
-    'src/account.ts', 'src/roomLease.ts', 'src/filePacer.ts', 'src/i18n.ts', 'src/locales/app.ts',
+    'src/account/account.ts', 'src/rooms/roomLease.ts', 'src/files/filePacer.ts', 'src/i18n.ts', 'src/locales/app.ts',
     'public/screen.html', 'internal/desktop/viewer_windows.go', 'internal/desktop/fullscreen_windows.go',
     'main.go', 'server/Cargo.lock', 'server/src/main.rs', 'server/public/index.html',
     'server/compose.yaml', 'scripts/package-server.mjs', 'server/INSTALL.md', 'server/install.sh',

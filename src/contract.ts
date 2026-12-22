@@ -1,6 +1,6 @@
-import type { FileTransfer, FileTransfers } from './fileTransfers'
-import type { ScreenShare, ScreenState } from './screenShare'
-import type { VoiceQuality } from './voiceQuality'
+import type { FileTransfer, FileTransfers } from './files/fileTransfers'
+import type { ScreenShare, ScreenState } from './media/screenShare'
+import type { VoiceQuality } from './media/voiceQuality'
 
 export interface Profile {
   name: string

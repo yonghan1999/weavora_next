@@ -88,7 +88,7 @@ async function bundle() {
       write: false,
       minify: false,
       outDir: join(dir, 'app'),
-      lib: { entry: join(root, 'src', 'rtc.ts'), formats: ['es'], fileName: () => 'rtc.js' },
+      lib: { entry: join(root, 'src', 'rtc', 'rtc.ts'), formats: ['es'], fileName: () => 'rtc.js' },
     },
   })
   const chunks = new Map()

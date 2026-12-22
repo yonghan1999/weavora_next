@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { listener } from '../../server/check/listener.mjs'
-import { gateway, peer, route, socket } from '../../tests/wanFixture.ts'
+import { gateway, peer, route, socket } from '../../tests/fixtures/wanFixture.ts'
 
 const mode = process.argv[2]
 if (!['roles', 'copies', 'shared', 'mesh', 'rebind'].includes(mode))

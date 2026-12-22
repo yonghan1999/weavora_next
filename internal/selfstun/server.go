@@ -40,7 +40,7 @@ func (s *Server) URL(ctx context.Context) string {
 	return s.listen(ctx, ip)
 }
 
-// Match the public IPv6 filter in src/stun.ts. IsGlobalUnicast alone also
+// Match the public IPv6 filter in src/network/stun.ts. IsGlobalUnicast alone also
 // accepts unique-local, documentation and transition prefixes.
 func publicIPv6(ip netip.Addr) bool {
 	if !netip.MustParsePrefix("2000::/3").Contains(ip) {

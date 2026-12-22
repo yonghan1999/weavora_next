@@ -9,7 +9,7 @@ const wasm = fs
   .readFileSync(path.join(root, 'node_modules/@micdrop/rnnoise/wasm/rnnoise.wasm'))
   .toString('base64')
 const processor = JSON.stringify(read('public/voice-processor.js'))
-const voice = read('src/audio.ts')
+const voice = read('src/media/audio.ts')
   .replace(/^import .*$/gm, '')
   .replaceAll('/voice-processor.js', '')
   .replace("addModule('')", 'addModule(workletUrl)')
@@ -17,7 +17,7 @@ const monitor = 'this.monitor.gain.value = this.testing ? 0.35 : 0'
 if (!voice.includes(monitor)) throw Error('Check monitor opt-in')
 const bundle = stripTypeScriptTypes(
   (
-    read('src/voiceHealth.ts') +
+    read('src/media/voiceHealth.ts') +
     '\n' +
     voice.replace(monitor, 'this.monitor.gain.value = this.testing && p.monitorEnabled ? 0.35 : 0')
   ).replace(/^export /gm, ''),

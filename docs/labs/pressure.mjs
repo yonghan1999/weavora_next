@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
-import { gateway, peer, route } from '../../tests/wanFixture.ts'
+import { gateway, peer, route } from '../../tests/fixtures/wanFixture.ts'
 
 const profiles = [
   {},

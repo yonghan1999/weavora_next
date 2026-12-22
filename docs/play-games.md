@@ -22,7 +22,7 @@
 
 列表仍为空时，先检查双方是否都「已连接」，再确认对方还在等待加入、游戏补丁一致、使用默认发现端口、游戏允许通过 Windows 防火墙。请保持防火墙开启。若游戏只从实体网卡收包，当前虚拟网卡仍可能无法交付公告或对战数据。
 
-开发复测先在同一真实局域网建立对照，再异网、互换开服者、分别从游戏和织界先启动。记录补丁号、测试回复数、是否收到公告、列表出现、点击加入、开局和散房后消失。仅记录结果。协议参考 [TFT 1.27 查询示例](https://github.com/magynhard/wc3_protocol)和 [W3GS 游戏公告](https://pkg.go.dev/github.com/nielsAD/gowarcraft3/protocol/w3gs#GameInfo)。[双端自动化测试](../tests/war3.spec.ts)用模拟网卡及合成公告，尚无双机实测结论。
+开发复测先在同一真实局域网建立对照，再异网、互换开服者、分别从游戏和织界先启动。记录补丁号、测试回复数、是否收到公告、列表出现、点击加入、开局和散房后消失。仅记录结果。协议参考 [TFT 1.27 查询示例](https://github.com/magynhard/wc3_protocol)和 [W3GS 游戏公告](https://pkg.go.dev/github.com/nielsAD/gowarcraft3/protocol/w3gs#GameInfo)。[双端自动化测试](../tests/game/war3.spec.ts)用模拟网卡及合成公告，尚无双机实测结论。
 
 ### 两种填法
 

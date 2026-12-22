@@ -1,7 +1,7 @@
 import { t } from './i18n'
 import desktop from './locales/desktop'
 import type { RoomEngine } from './contract'
-import { GameCoordinator } from './gameAdapters/coordinator'
+import { GameCoordinator } from './game/adapters/coordinator'
 
 const key = location.hash.match(/^#native=([a-f0-9]{64})$/)?.[1]
 if (key) history.replaceState(null, '', '/')

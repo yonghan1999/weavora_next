@@ -50,7 +50,7 @@ try {
     await page.goto(dev.resolvedUrls.local[0] + 'mark.svg')
     const room = await page.evaluateHandle(
       async ({ name, url }) => {
-        const { Room } = await import('/src/rtc.ts')
+        const { Room } = await import('/src/rtc/rtc.ts')
         const audio = new AudioContext()
         const track = audio.createMediaStreamDestination().stream.getAudioTracks()[0]
         return new Room(
