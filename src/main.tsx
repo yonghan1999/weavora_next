@@ -124,7 +124,6 @@ function App() {
     open('friends')
   }
   const activeAccount = useRef<AccountClient | undefined>(undefined)
-  const opening = useRef<AbortController | undefined>(undefined)
   const localPlay = quick && local.lanMode
   const p = client
     ? {
@@ -257,8 +256,6 @@ function App() {
   }
   function leave(immediate = false) {
     focusRoom(false)
-    opening.current?.abort()
-    opening.current = undefined
     const finished = calls.leave(immediate, {
       detached: () => {
         setAccountMuted(true)
@@ -377,7 +374,7 @@ function App() {
     }
   }
   function switchLoginSite(server: string) {
-    if (calls.current || opening.current) return
+    if (calls.current || calls.opening) return
     if (client) logOut()
     restoringLogin.current?.abort()
     setPendingClub('')
@@ -419,49 +416,30 @@ function App() {
     open('manageClub')
   }
   async function enter(saved: SavedRoom, spec: ActivitySpec, id?: string, prepared?: RoomLease) {
-    if (!client || activeAccount.current !== client || quitting.current || calls.current || opening.current)
-      return prepared?.close()
-    const controller = new AbortController()
-    opening.current = controller
-    setProblem(undefined)
-    setPendingClub('')
-    setQuick(false)
-    open('openingClub')
-    try {
-      await calls.leaving
-      if (controller.signal.aborted) return prepared?.close()
-      const lease =
-        prepared ??
-        (id
-          ? await RoomLease.acquire(client, id, controller.signal)
-          : await RoomLease.open(client, saved.id, spec, controller.signal))
-      if (
-        lease.details.room.kind !== 'voice' ||
-        lease.details.room.parentId !== (saved.parentId ?? saved.id)
-      ) {
-        await lease.close()
-        throw Error(t('邀请链接无效，请让房主重新发送'))
-      }
-      if (
-        controller.signal.aborted ||
-        activeAccount.current !== client ||
-        quitting.current ||
-        calls.current
-      ) {
-        await lease.close()
-        return
-      }
-      // Dismiss lobby notices before displaying the in-call controls.
-      setToast('')
-      begin(lease.host, undefined, lease)
-    } catch (e) {
-      if (controller.signal.aborted) return
-      close()
-      refreshRooms()
-      notice(err(e))
-    } finally {
-      if (opening.current === controller) opening.current = undefined
-    }
+    if (!client) return prepared?.close()
+    return calls.enter({
+      parentId: saved.parentId ?? saved.id,
+      prepared,
+      allowed: () => activeAccount.current === client && !quitting.current,
+      opening() {
+        setProblem(undefined)
+        setPendingClub('')
+        setQuick(false)
+        open('openingClub')
+      },
+      acquire: (signal) =>
+        id ? RoomLease.acquire(client, id, signal) : RoomLease.open(client, saved.id, spec, signal),
+      admitted(lease) {
+        // Dismiss lobby notices before displaying the in-call controls.
+        setToast('')
+        begin(lease.host, undefined, lease)
+      },
+      failed(error) {
+        close()
+        refreshRooms()
+        notice(err(error))
+      },
+    })
   }
   function begin(host: boolean, approved?: string, lease?: RoomLease) {
     if (!client || activeAccount.current !== client || calls.current || quitting.current) return
@@ -744,7 +722,7 @@ function App() {
   function join(text: string) {
     if (text.length > 64000) return notice(t('邀请过长'))
     if (activeAccount.current !== client || (!client && !parseRoomInvite(text))) return
-    if (opening.current || (calls.current && !(calls.current.lease && parseRoomInvite(text))))
+    if (calls.opening || (calls.current && !(calls.current.lease && parseRoomInvite(text))))
       return notice(t('切换房间前请先离开当前房间。'))
     if (parseRoomInvite(text)) {
       setPendingClub(text.trim())
@@ -942,7 +920,7 @@ function App() {
           roomView={roomView}
           enter={browse}
           start={(parent, spec, id, replacement) => {
-            if (activeAccount.current !== client || quitting.current || opening.current) {
+            if (activeAccount.current !== client || quitting.current || calls.opening) {
               void replacement?.lease.close()
               return
             }
@@ -1219,7 +1197,7 @@ function App() {
           close={panel === 'inviteNetwork' ? () => open('manualInvite') : close}
           initial={panel === 'inviteNetwork' ? 2 : page}
           diagnostics={[...(session ? [session.room] : []), ...(failedReport ? [failedReport] : [])]}
-          switchSite={session || opening.current ? undefined : switchLoginSite}
+          switchSite={session || calls.opening ? undefined : switchLoginSite}
           voice={session?.voice}
           ip={me?.game ? me.ip : ''}
         />

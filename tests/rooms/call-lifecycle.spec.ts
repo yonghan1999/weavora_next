@@ -68,3 +68,99 @@ test('failed reservation still releases the room once and reports the failure', 
   await result
   expect(log).toEqual(['stop game', 'reserve', 'mic', 'room', 'refresh', 'Error: reservation failed'])
 })
+
+function admission(id: string, log: string[]) {
+  const lease = {
+    details: { room: { kind: 'voice', parentId: 'squad' } },
+    async close() {
+      log.push(id + ' closed')
+    },
+  }
+  let resolve!: (value: typeof lease) => void
+  const result = new Promise<typeof lease>((done) => (resolve = done))
+  const entry = {
+    parentId: 'squad',
+    allowed: () => true,
+    opening: () => log.push(id + ' opening'),
+    acquire(signal: AbortSignal) {
+      log.push(id + ' requested')
+      signal.addEventListener('abort', () => log.push(id + ' aborted'))
+      return result
+    },
+    admitted: () => log.push(id + ' admitted'),
+    failed: () => log.push(id + ' failed'),
+  }
+  return { entry, lease, grant: () => resolve(lease) }
+}
+
+test('cancellation during host transfer releases the prepared lease without starting a second call', async () => {
+  const { calls, room, voice, lease, finish, exit, log } = fixture()
+  calls.attach({ room, voice, lease })
+  const leaving = calls.leave(false, exit)
+  const next = admission('new', log)
+  const pending = calls.enter({ ...next.entry, prepared: next.lease })
+  await Promise.resolve()
+  expect(log).toEqual(['stop game', 'reserve', 'mic', 'new opening'])
+  expect(calls.leave(false, exit)).toBe(leaving)
+  expect(calls.opening).toBe(false)
+  finish()
+  await pending
+  expect(log.slice(4)).toEqual(['room', 'refresh', 'new closed'])
+})
+
+test('late admission after cancellation cannot enter or clear a new request', async () => {
+  const { calls, exit, log } = fixture()
+  const old = admission('old', log)
+  const opening = calls.enter(old.entry)
+  await Promise.resolve()
+  calls.leave(false, exit)
+  const next = admission('next', log)
+  const replacement = calls.enter(next.entry)
+  old.grant()
+  await opening
+  expect(calls.opening).toBe(true)
+  const duplicate = admission('duplicate', log)
+  await calls.enter({ ...duplicate.entry, prepared: duplicate.lease })
+  next.grant()
+  await replacement
+  expect(calls.opening).toBe(false)
+  expect(log).toEqual([
+    'old opening',
+    'old requested',
+    'old aborted',
+    'stop game',
+    'next opening',
+    'next requested',
+    'old closed',
+    'duplicate closed',
+    'next admitted',
+  ])
+})
+
+test('a changed account or a call that won the race releases an outstanding claim', async () => {
+  for (const change of ['account', 'call']) {
+    const { calls, room, voice, log } = fixture()
+    const { entry, grant } = admission('old', log)
+    let account = 'original'
+    const pending = calls.enter({ ...entry, allowed: () => account === 'original' })
+    await Promise.resolve()
+    if (change === 'account') account = 'other'
+    else calls.attach({ room, voice })
+    grant()
+    await pending
+    expect(log).toEqual(['old opening', 'old requested', 'old closed'])
+    expect(calls.current?.voice).toBe(change === 'call' ? voice : undefined)
+    expect(calls.opening).toBe(false)
+  }
+})
+
+test('the selected squad and voice activity must match before accepting a lease', async () => {
+  for (const mismatch of [{ kind: 'text' }, { parentId: 'other' }]) {
+    const { calls, log } = fixture()
+    const { entry, lease } = admission('invalid', log)
+    Object.assign(lease.details.room, mismatch)
+    await calls.enter({ ...entry, prepared: lease })
+    expect(log).toEqual(['invalid opening', 'invalid closed', 'invalid failed'])
+    expect(calls.opening).toBe(false)
+  }
+})

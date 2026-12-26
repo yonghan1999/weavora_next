@@ -1,3 +1,18 @@
+import { t } from '../i18n'
+
+type Admission = {
+  details: { room: { kind?: string; parentId?: string } }
+  close(): Promise<void>
+}
+type Entry<Lease extends Admission> = {
+  parentId: string
+  prepared?: Lease
+  allowed(): boolean
+  opening(): void
+  acquire(signal: AbortSignal): Promise<Lease>
+  admitted(lease: Lease): void
+  failed(error: unknown): void
+}
 type Resources = {
   room: { leave(immediate?: boolean): Promise<void> }
   voice: { close(): void }
@@ -26,12 +41,44 @@ async function release(call: Resources, immediate: boolean, released: () => void
 export class CallLifecycle<Call extends Resources> {
   private active: Call | null = null
   private departure?: Promise<void>
+  private pending?: AbortController
 
   get current() {
     return this.active
   }
   get leaving() {
     return this.departure
+  }
+
+  get opening() {
+    return !!this.pending
+  }
+
+  async enter<Lease extends Admission>(entry: Entry<Lease>) {
+    if (!entry.allowed() || this.active || this.pending) return entry.prepared?.close()
+    const attempt = new AbortController()
+    this.pending = attempt
+    entry.opening()
+    try {
+      await this.departure
+      if (attempt.signal.aborted) return entry.prepared?.close()
+      const lease = entry.prepared ?? (await entry.acquire(attempt.signal))
+      const room = lease.details.room
+      if (room.kind !== 'voice' || room.parentId !== entry.parentId) {
+        await lease.close()
+        throw Error(t('邀请链接无效，请让房主重新发送'))
+      }
+      if (attempt.signal.aborted || !entry.allowed() || this.active) {
+        await lease.close()
+        return
+      }
+      entry.admitted(lease)
+    } catch (error) {
+      if (!attempt.signal.aborted) entry.failed(error)
+    } finally {
+      // A cancelled request can settle after its replacement has begun.
+      if (this.pending === attempt) this.pending = undefined
+    }
   }
 
   attach(call: Call) {
@@ -43,6 +90,8 @@ export class CallLifecycle<Call extends Resources> {
   }
 
   leave(immediate: boolean, exit: Exit) {
+    this.pending?.abort()
+    this.pending = undefined
     const old = this.active
     this.active = null
     exit.detached()
