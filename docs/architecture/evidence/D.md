@@ -67,3 +67,9 @@ FileCommand 只声明已检查的 ID，其余字段用 unknown 保留到原有�
 候选只需会话标识、PC、存活状态和三个可更新属性。时钟和诊断只读观察路径或发时钟消息，中继仅发帧。去除这些消费者对具体 Link 的类型回引，对象身份不变。
 
 `npm test -- tests/network/connection-trace.spec.ts tests/network/probe-ice.spec.ts tests/rtc/rtc-candidates.spec.ts tests/relay/relay-switch.spec.ts tests/rtc/mesh-ice.spec.ts --workers=2 --forbid-only` 41/41。逐个文件用 Vite `transformWithOxc(source, file, {sourcemap:false})` 比较本批前后 .code，三个输出完全相同。`node scripts/architecture-report.mjs worktree 0610ce4` 检查 156 个文件，运行时及含类型的环均为零。
+
+## D3c · 接任与游戏 b5a4ef5
+
+租约仅使用入口、容量和成员 ID 等状态及发布、成员快照、主持交接方法。游戏桥只读玩家和阶段，收发及计数分开，适配器协调器没有桥计数或租约能力。四文件 Oxc JS 逐字一致，静态扫描两种环均 0。
+
+`node tests/with-coturn.mjs tests/rooms/room-publication.spec.ts tests/rooms/saved-rooms.spec.ts tests/rtc/rtc-club.spec.ts tests/game/game-session.spec.ts tests/game/game-adapters.spec.ts tests/game/game-delivery.spec.ts tests/game/game-probe.spec.ts --grep 'room-publication|promotion and host handoff|after handoff a returning owner|game-session|game-adapters|game-delivery|game-probe' --workers=1 --forbid-only` 29/29，包括主持变更、原所有者返回后在新主持无法访问主站期间执行管理、授权迟到和八人适配器模拟。
