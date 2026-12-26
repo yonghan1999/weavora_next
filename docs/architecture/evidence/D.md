@@ -43,3 +43,9 @@ D 后续各批均执行 `npm run check:tests`、`node_modules/.bin/tsc --noEmit`
 Room 在同一同步入口依次处理时钟、换线、未准入、活跃路径、接任与房间控制。中继仍只通到成员分派。核对 `git diff -w`，原来的房主判断、当前实例判断及提前返回分别保留。新增 3 个来源测试先在 `9fb7d78` 上 3/3，拆分后另加正常成员的时钟正向对照。
 
 `node tests/with-coturn.mjs tests/rtc/control-reader.spec.ts tests/rtc/control-dispatch.spec.ts tests/rtc/rtc-admission.spec.ts tests/rtc/rtc.spec.ts tests/rtc/path-ownership.spec.ts tests/rooms/host-transfer.spec.ts tests/rooms/transfer-policy.spec.ts tests/relay/peer-relay.spec.ts tests/rtc/rtc-turn.spec.ts tests/rtc/mesh-turn.spec.ts --grep 'control-reader|control-dispatch|rtc-admission|authoritative control|manual SDP|path-ownership|only guest takes over|leaving a manually|transfer-policy|B and C exchange|only the fallback round|roster updates cannot displace' --workers=1 --forbid-only` 24/24，另过 `npm run check:languages`。含当前与过期实例、来源冒用、主站与临时房交接隔离、错误路由、本机真实 TURN 回退升级和队友转发。
+
+## D2a · 传输状态 f030c93
+
+`fileControl.ts` 只按本地方向和阶段决定候选动作与屏障回复。设备、扣额、finishing、进度、读写、摘要和续传仍在任务所有者校验。早到的 end 保留失败出口，重连中的反向 checkpoint / resume 仍送原校验器拒绝。
+
+新增错向请求耗尽 24 个额度后仍能取消的真实任务测试，改前 `34391db` 单跑 1/1。增加两个方向表测试，覆盖十种状态。改后 `npm test -- tests/files/file-control.spec.ts tests/files/file-transfers.spec.ts --workers=1 --forbid-only` 22/22，另过 `npm run check:languages`，含真实本地 WebRTC、OPFS 和跨 4 GiB 偏移。
