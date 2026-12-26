@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-const LEASE: i64 = 60_000;
+pub(super) const LEASE: i64 = 60_000;
 const PROOF: i64 = 120_000;
 const RESERVATION: i64 = 15_000;
 const RECOVERY: i64 = 20_000;
@@ -120,25 +120,78 @@ fn advance(tx: &Transaction<'_>, room: &str, now: i64) -> Api<i64> {
     .map_err(internal)
 }
 
+// Only a successful acquisition may return a lease. Even its owner sees
+// the guest entrance when reading an existing claim a second time.
+enum Access {
+    Host(String),
+    Guest(String),
+}
+
+struct Claim {
+    epoch: i64,
+    host: String,
+    expires: i64,
+    access: Access,
+}
+
+impl Claim {
+    fn response(self) -> Value {
+        let Self {
+            epoch,
+            host,
+            expires,
+            access,
+        } = self;
+        match access {
+            Access::Host(lease) => json!({
+                "hosting":true,"epoch":epoch,"hostId":host,"expiresAt":expires,"lease":lease
+            }),
+            Access::Guest(invite) => json!({
+                "hosting":false,"epoch":epoch,"hostId":host,"expiresAt":expires,"invite":invite
+            }),
+        }
+    }
+}
+
+pub(super) fn host_claim(epoch: i64, host: &str, lease: String, expires: i64) -> Value {
+    Claim {
+        epoch,
+        host: host.to_owned(),
+        expires,
+        access: Access::Host(lease),
+    }
+    .response()
+}
+
 fn claim(tx: &Transaction<'_>, me: &str, session: &str, room: &str, body: &Value, now: i64) -> Api {
     // The caller's transaction serializes the entire lookup and claim. Never
     // return the hosting lease twice, even for two devices of the same user.
-    let live=tx.query_row(
-        "SELECT epoch,expires,invite,host FROM live_rooms WHERE room_id=?1 AND expires>?2",
-        params![room,now],
-        |r| Ok(json!({"hosting":false,"epoch":r.get::<_,i64>(0)?,"expiresAt":r.get::<_,i64>(1)?,
-                      "invite":r.get::<_,String>(2)?,"hostId":r.get::<_,String>(3)?})),
-    ).optional().map_err(internal)?;
+    let live = tx
+        .query_row(
+            "SELECT epoch,expires,invite,host FROM live_rooms WHERE room_id=?1 AND expires>?2",
+            params![room, now],
+            |r| {
+                Ok(Claim {
+                    epoch: r.get(0)?,
+                    expires: r.get(1)?,
+                    access: Access::Guest(r.get(2)?),
+                    host: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(internal)?;
     // Reconnecting members must never accidentally claim a replacement
     // session if the host disappeared after the most recent roster read.
     if body.get("epoch").is_some() {
         let expected = epoch(body)?;
         return live
-            .filter(|value| value["epoch"] == expected)
+            .filter(|claim| claim.epoch == expected)
+            .map(Claim::response)
             .ok_or("lease_expired");
     }
-    if let Some(response) = live {
-        return Ok(response);
+    if let Some(claim) = live {
+        return Ok(claim.response());
     }
     if hall::activity(tx, room)?.is_some() {
         return Err("lease_expired");
@@ -158,7 +211,7 @@ fn claim(tx: &Transaction<'_>, me: &str, session: &str, room: &str, body: &Value
         params![room, epoch, me, digest(&lease), expires,session],
     )
     .map_err(internal)?;
-    Ok(json!({"hosting":true,"epoch":epoch,"hostId":me,"lease":lease,"expiresAt":expires}))
+    Ok(host_claim(epoch, me, lease, expires))
 }
 
 // Validate the shape at storage as well as at the HTTP boundary. The latter
@@ -588,15 +641,26 @@ fn follow(
         let replacement = json!({"successorId":me,"deviceKey":key});
         reserve(tx, &departed, room, previous, &replacement, now)?;
     }
-    let mut reply = tx
+    let (mut claim, host_key) = tx
         .query_row(
             "SELECT epoch,host,host_key,expires,invite FROM live_rooms
          WHERE room_id=?1 AND previous_epoch=?2 AND expires>?3",
             params![room, previous, now],
             |r| {
-                Ok(json!({"hosting":false,"epoch":r.get::<_,i64>(0)?,
-            "hostId":r.get::<_,String>(1)?,"hostKey":r.get::<_,String>(2)?,
-            "expiresAt":r.get::<_,i64>(3)?,"invite":r.get::<_,String>(4)?}))
+                let epoch = r.get(0)?;
+                let host = r.get(1)?;
+                let host_key: String = r.get(2)?;
+                let expires = r.get(3)?;
+                let access = Access::Guest(r.get(4)?);
+                Ok((
+                    Claim {
+                        epoch,
+                        host,
+                        expires,
+                        access,
+                    },
+                    host_key,
+                ))
             },
         )
         .optional()
@@ -616,12 +680,11 @@ fn follow(
     let peers = devices(tx, room, Some(previous))?;
     if !peers
         .iter()
-        .any(|p| p["userId"] == reply["hostId"] && p["deviceKey"] == reply["hostKey"])
+        .any(|p| p["userId"] == claim.host && p["deviceKey"] == host_key)
     {
         return Err("lease_expired");
     }
-    reply["members"] = Value::Array(peers);
-    if me == reply["hostId"] && key == reply["hostKey"] {
+    if me == claim.host && key == host_key {
         let lease = id()?;
         let expires = now + LEASE;
         let won = tx
@@ -632,11 +695,12 @@ fn follow(
             )
             .map_err(internal)?;
         if won == 1 {
-            reply["hosting"] = json!(true);
-            reply["lease"] = json!(lease);
-            reply["expiresAt"] = json!(expires);
-            reply.as_object_mut().ok_or("internal")?.remove("invite");
+            claim.access = Access::Host(lease);
+            claim.expires = expires;
         }
     }
+    let mut reply = claim.response();
+    reply["hostKey"] = json!(host_key);
+    reply["members"] = Value::Array(peers);
     Ok(reply)
 }

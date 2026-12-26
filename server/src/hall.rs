@@ -117,11 +117,11 @@ pub(super) fn open(
         return Err("busy");
     }
     let lease = id()?;
-    let expires = now + 60_000;
+    let expires = now + session::LEASE;
     tx.execute("UPDATE activities SET generation=1 WHERE id=?1", [&room])
         .map_err(internal)?;
     tx.execute("INSERT INTO live_rooms(room_id,epoch,host,lease_hash,expires,host_session) VALUES(?1,1,?2,?3,?4,?5)",params![room,me,super::digest(&lease),expires,login]).map_err(internal)?;
-    let claim = json!({"hosting":true,"epoch":1,"hostId":me,"lease":lease,"expiresAt":expires});
+    let claim = session::host_claim(1, me, lease, expires);
     Ok(json!({"id":room,"claim":claim}))
 }
 
