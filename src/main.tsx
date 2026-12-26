@@ -63,6 +63,7 @@ import { FriendsPanel, useFriends } from './account/Friends'
 import { clearAccountHistory } from './chat/chatHistory'
 import { RoomLease } from './rooms/roomLease'
 import { startCall, type Session } from './session/startCall'
+import { GameSession } from './session/gameSession'
 import { CallLifecycle } from './session/callLifecycle'
 import { useSoundThemes } from './media/soundThemes'
 import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
@@ -179,10 +180,10 @@ function App() {
   const [calls] = useState(() => new CallLifecycle<Session>())
   const quitting = useRef(false),
     [, redraw] = useState(0)
-  const game = useRef<GameLink | null>(null)
+  const [game] = useState(() => new GameSession())
   const [gameState, setGameState] = useState<GameState>()
   const loading = gameState === 'authorizing' || gameState === 'connecting'
-  const gameDiscovery = (id: string) => game.current?.discovery(id) ?? 'idle'
+  const gameDiscovery = (id: string) => game.discovery(id)
   const session = calls.current,
     s = session?.room.state,
     me = s?.members.find((m) => m.id === s.me)
@@ -261,8 +262,7 @@ function App() {
         setJoinMuted(false)
         setProblem(undefined)
         setFailedReport('')
-        game.current?.close()
-        game.current = null
+        game.close()
         setGameState(undefined)
       },
       released: () => {
@@ -468,7 +468,7 @@ function App() {
         failed: (error) => notice(err(error)),
         clearFailure: () => setFailedReport(''),
         updated: () => redraw((n) => n + 1),
-        game: (id, bytes) => game.current?.receive(id, bytes),
+        game: (id, bytes) => game.receive(id, bytes),
         reconnect: (source) => {
           void leave()
           notice(t('队友的连接发生变化，正在重新进入房间。'))
@@ -636,37 +636,16 @@ function App() {
     }
   }, [inside, p, joinMuted, silenced])
   function toggleGame() {
-    if (!native || !session || calls.current !== session || !me || !inside) return
-    if (game.current) {
-      const previous = game.current
-      game.current = null
-      previous.close()
-      setGameState(me.game ? 'disconnected' : undefined)
-      session.room.flags({ game: false })
-      return
-    }
-    setToast('')
-    setGameState('connecting')
-    try {
-      const link = new GameLink(
-        session.room,
-        me.ip,
-        (ok, error, reasonKey) => {
-          if (calls.current !== session || game.current !== link) return
-          setGameState(ok ? undefined : { failure: reasonKey ?? '游戏联机已断开，请重试' })
-          if (!ok) game.current = null
-          session.room.flags({ game: ok })
-          if (error) notice(error)
-        },
-        (stage) => {
-          if (calls.current === session && game.current === link) setGameState(stage)
-        },
-      )
-      game.current = link
-    } catch {
-      setGameState({ failure: '游戏联机已断开，请重试' })
-      notice(t('游戏联机已断开，请重试'))
-    }
+    if (!native || !session || !me || !inside) return
+    game.toggle({
+      current: () => calls.current === session,
+      connected: me.game,
+      open: (ready, progress) => new GameLink(session.room, me.ip, ready, progress),
+      state: setGameState,
+      flag: (game) => session.room.flags({ game }),
+      notice,
+      clearNotice: () => setToast(''),
+    })
   }
   function editInvite(text: string) {
     if (text.trim() !== joinText.trim()) pwd('')
