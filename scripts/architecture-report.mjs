@@ -1,7 +1,7 @@
 // Local inspection only. Use a fixed history for before/after comparisons.
 // node scripts/architecture-report.mjs [revision | worktree] [history-revision]
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { posix as path } from 'node:path'
 import { parsers } from 'prettier/plugins/typescript'
 
@@ -11,15 +11,16 @@ const [target = 'worktree', history] = process.argv.slice(2)
 const ref = target === 'worktree' ? undefined : commit(target)
 const base = commit(history ?? ref ?? 'HEAD')
 const paths = ref
-  ? git('ls-tree', '-r', '--name-only', ref)
-  : git('ls-files', '--cached', '--others', '--exclude-standard')
+  ? git('ls-tree', '-rz', '--name-only', ref)
+  : git('ls-files', '-z', '--cached', '--others', '--exclude-standard')
 const files = new Set(
   paths
-    .split('\n')
+    .split('\0')
     .filter(
       (f) =>
-        /^(src\/.*\.tsx?|main\.go|internal\/.*\.go|server\/src\/.*\.rs)$/.test(f) &&
-        !/(_tests?\.(go|rs)|\.d\.ts)$/.test(f),
+        /^(src\/.*\.tsx?|main\.go|internal\/.*\.go|server\/src\/.*\.rs)$/s.test(f) &&
+        !/(_tests?\.(go|rs)|\.d\.ts)$/.test(f) &&
+        (ref || statSync(f, { throwIfNoEntry: false })?.isFile()),
     ),
 )
 const source = (f) => (ref ? git('show', ref + ':' + f) : readFileSync(f, 'utf8').trimEnd())
@@ -28,14 +29,18 @@ const source = (f) => (ref ? git('show', ref + ':' + f) : readFileSync(f, 'utf8'
 // evidence of coupling. Count at most once per file and non-merge commit.
 const names = new Map()
 const changes = []
-for (const entry of git('log', '--no-merges', '--format=format:@', '-M', '--name-status', base).split(
-  /^@$/m,
-)) {
+// -z keeps paths literal. A path cannot be empty, so consecutive NULs
+// separate commits even when a name contains tabs or line breaks.
+const historyLog = git('log', '--no-merges', '--format=%x00', '-M', '--name-status', '-z', base)
+for (const entry of historyLog.split(/\0{2,}/)) {
   const touched = new Set()
-  for (const row of entry.trim().split('\n')) {
-    const [status, old, next] = row.split('\t')
+  const fields = entry.split('\0')
+  for (let i = 0; i + 1 < fields.length;) {
+    const status = fields[i++].trim()
+    const old = fields[i++]
+    const next = status.startsWith('R') ? fields[i++] : undefined
     const file = names.get(next ?? old) ?? next ?? old
-    if (status.startsWith('R')) {
+    if (next) {
       names.set(old, file)
       continue
     }
