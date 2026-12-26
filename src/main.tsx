@@ -63,6 +63,7 @@ import { JoinClub, NewRoom, RoomManager } from './rooms/ClubRooms'
 import { FriendsPanel, useFriends } from './account/Friends'
 import { clearAccountHistory } from './chat/chatHistory'
 import { RoomLease } from './rooms/roomLease'
+import { CallLifecycle } from './session/callLifecycle'
 import { useSoundThemes } from './media/soundThemes'
 import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
 import './style.css'
@@ -177,15 +178,14 @@ function App() {
   const [name, setName] = useState(''),
     [max, setMax] = useState(4),
     [broadcast, publish] = useState(false)
-  const current = useRef<Session | null>(null),
-    leaving = useRef<Promise<void> | undefined>(undefined),
-    quitting = useRef(false),
+  const [calls] = useState(() => new CallLifecycle<Session>())
+  const quitting = useRef(false),
     [, redraw] = useState(0)
   const game = useRef<GameLink | null>(null)
   const [gameState, setGameState] = useState<GameState>()
   const loading = gameState === 'authorizing' || gameState === 'connecting'
   const gameDiscovery = (id: string) => game.current?.discovery(id) ?? 'idle'
-  const session = current.current,
+  const session = calls.current,
     s = session?.room.state,
     me = s?.members.find((m) => m.id === s.me)
   const hosting = s && s.host === s.me
@@ -259,35 +259,24 @@ function App() {
     focusRoom(false)
     opening.current?.abort()
     opening.current = undefined
-    const old = current.current
-    current.current = null
-    setAccountMuted(true)
-    setJoinMuted(false)
-    setProblem(undefined)
-    setFailedReport('')
-    game.current?.close()
-    game.current = null
-    setGameState(undefined)
-    if (old) {
-      // Keep the authenticated data channel only until the server has
-      // reserved a successor. Stop the mic and game bridge immediately.
-      const end = async () => {
-        try {
-          if (old.lease) {
-            if (immediate) void old.lease.close()
-            else await old.lease.close(true)
-          }
-        } finally {
-          await old.room.leave(immediate)
-          if (!immediate && old.lease && activeAccount.current === client) refreshRooms()
-        }
-      }
-      leaving.current = end().catch((e) => notice(err(e)))
-    }
-    old?.voice.close()
+    const finished = calls.leave(immediate, {
+      detached: () => {
+        setAccountMuted(true)
+        setJoinMuted(false)
+        setProblem(undefined)
+        setFailedReport('')
+        game.current?.close()
+        game.current = null
+        setGameState(undefined)
+      },
+      released: () => {
+        if (activeAccount.current === client) refreshRooms()
+      },
+      failed: (error) => notice(err(error)),
+    })
     close()
     redraw((v) => v + 1)
-    return leaving.current
+    return finished
   }
   async function quit() {
     if (!native || quitting.current) return
@@ -309,7 +298,7 @@ function App() {
     }
   }
   function accept(next: AccountClient) {
-    if (quitting.current || current.current) {
+    if (quitting.current || calls.current) {
       void next.signOut().catch(() => {})
       return
     }
@@ -388,7 +377,7 @@ function App() {
     }
   }
   function switchLoginSite(server: string) {
-    if (current.current || opening.current) return
+    if (calls.current || opening.current) return
     if (client) logOut()
     restoringLogin.current?.abort()
     setPendingClub('')
@@ -430,7 +419,7 @@ function App() {
     open('manageClub')
   }
   async function enter(saved: SavedRoom, spec: ActivitySpec, id?: string, prepared?: RoomLease) {
-    if (!client || activeAccount.current !== client || quitting.current || current.current || opening.current)
+    if (!client || activeAccount.current !== client || quitting.current || calls.current || opening.current)
       return prepared?.close()
     const controller = new AbortController()
     opening.current = controller
@@ -439,7 +428,7 @@ function App() {
     setQuick(false)
     open('openingClub')
     try {
-      await leaving.current
+      await calls.leaving
       if (controller.signal.aborted) return prepared?.close()
       const lease =
         prepared ??
@@ -457,7 +446,7 @@ function App() {
         controller.signal.aborted ||
         activeAccount.current !== client ||
         quitting.current ||
-        current.current
+        calls.current
       ) {
         await lease.close()
         return
@@ -475,7 +464,7 @@ function App() {
     }
   }
   function begin(host: boolean, approved?: string, lease?: RoomLease) {
-    if (!client || activeAccount.current !== client || current.current || quitting.current) return
+    if (!client || activeAccount.current !== client || calls.current || quitting.current) return
     if (!lease && !host && parseRoomInvite(joinText)) return join(joinText)
     if (!lease && !host && number && !approved) {
       if (!invalidInvite) open('number')
@@ -488,7 +477,7 @@ function App() {
       if (approved && p.lanMode) return
       const mute = !!lease || (!host && muteOnJoin)
       voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
-        const active = current.current
+        const active = calls.current
         if (active?.voice === voice) active?.room.flags({ muted })
       })
       setFailedReport('')
@@ -511,29 +500,29 @@ function App() {
           voiceQuality: p.voiceQuality,
         },
         () => {
-          if (current.current?.room === room) {
+          if (calls.current?.room === room) {
             lease?.changed()
             redraw((v) => v + 1)
           }
         },
         (id, track) => voice?.remote(id, track),
         (id, bytes) => {
-          if (current.current?.room === room) game.current?.receive(id, bytes)
+          if (calls.current?.room === room) game.current?.receive(id, bytes)
         },
       )
-      current.current = { room, voice, broadcast: !lease && host && broadcast, lease }
+      calls.attach({ room, voice, broadcast: !lease && host && broadcast, lease })
       lease?.attach(room, {
         updated: () => {
-          if (current.current?.room === room) redraw((n) => n + 1)
+          if (calls.current?.room === room) redraw((n) => n + 1)
         },
         reconnect: () => {
-          if (current.current?.room !== room) return
+          if (calls.current?.room !== room) return
           void leave()
           notice(t('队友的连接发生变化，正在重新进入房间。'))
           void enter(lease.details.room, { ...lease.details.room, kind: 'voice' }, lease.roomId)
         },
         removed: (message) => {
-          if (current.current?.room !== room) return
+          if (calls.current?.room !== room) return
           void leave()
           notice(message)
         },
@@ -551,7 +540,7 @@ function App() {
             !lease && guestFirst && manualWAN,
           )
           .catch((e) => {
-            if (current.current?.room === room) notice(err(e))
+            if (calls.current?.room === room) notice(err(e))
           })
       setJoin('')
       close()
@@ -559,7 +548,7 @@ function App() {
       void lease?.close()
       close()
       voice?.close()
-      current.current = null
+      calls.abortStart(voice)
       notice(err(e))
     }
   }
@@ -588,7 +577,7 @@ function App() {
     if (first && party) return
     setIncoming('')
     if (!party && !parseRoomInvite(incoming)) return notice(t('邀请链接无效，请让房主重新发送'))
-    if (current.current && !(parseRoomInvite(incoming) && current.current.lease))
+    if (calls.current && !(parseRoomInvite(incoming) && calls.current.lease))
       return notice(t('你已在房间或正在加入。切换房间前请先退出当前会话。'))
     if (panel === 'join' && joinText === incoming) return
     if ((first && editingLogin) || (panel && !(panel === 'join' && !joinText)))
@@ -606,7 +595,7 @@ function App() {
     }
   }, [silenced, session])
   useEffect(() => {
-    if (session && current.current !== session) return
+    if (session && calls.current !== session) return
     if (s?.phase === 'closed') {
       if (s.error && !s.issue) notice(s.error)
       const report = session && (s.issue || s.error) ? readConnectionReport(session.room) : ''
@@ -715,7 +704,7 @@ function App() {
     }
   }, [inside, p, joinMuted, silenced])
   function toggleGame() {
-    if (!native || !session || current.current !== session || !me || !inside) return
+    if (!native || !session || calls.current !== session || !me || !inside) return
     if (game.current) {
       const previous = game.current
       game.current = null
@@ -731,14 +720,14 @@ function App() {
         session.room,
         me.ip,
         (ok, error, reasonKey) => {
-          if (current.current !== session || game.current !== link) return
+          if (calls.current !== session || game.current !== link) return
           setGameState(ok ? undefined : { failure: reasonKey ?? '游戏联机已断开，请重试' })
           if (!ok) game.current = null
           session.room.flags({ game: ok })
           if (error) notice(error)
         },
         (stage) => {
-          if (current.current === session && game.current === link) setGameState(stage)
+          if (calls.current === session && game.current === link) setGameState(stage)
         },
       )
       game.current = link
@@ -755,7 +744,7 @@ function App() {
   function join(text: string) {
     if (text.length > 64000) return notice(t('邀请过长'))
     if (activeAccount.current !== client || (!client && !parseRoomInvite(text))) return
-    if (opening.current || (current.current && !(current.current.lease && parseRoomInvite(text))))
+    if (opening.current || (calls.current && !(calls.current.lease && parseRoomInvite(text))))
       return notice(t('切换房间前请先离开当前房间。'))
     if (parseRoomInvite(text)) {
       setPendingClub(text.trim())
@@ -958,7 +947,7 @@ function App() {
               return
             }
             if (replacement) {
-              if (current.current?.lease?.roomId !== replacement.from) return void replacement.lease.close()
+              if (calls.current?.lease?.roomId !== replacement.from) return void replacement.lease.close()
               void leave()
             }
             void enter(parent, spec, id, replacement?.lease)
@@ -997,7 +986,7 @@ function App() {
           account={() => open('account')}
           audio={() => setting(1)}
           quick={() => {
-            if (current.current) return notice(t('切换房间前请先离开当前房间。'))
+            if (calls.current) return notice(t('切换房间前请先离开当前房间。'))
             setQuick(true)
             setJoin('')
           }}
