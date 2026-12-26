@@ -115,7 +115,10 @@ async function switching(page: Page) {
     const moved = { type: 'pathMoved', call: next.call, prior: prior.call }
     return {
       inspect() {
+        const start = events.length
         room.game(id, new Uint8Array(64))
+        const sent = events.slice(start).filter((event) => event.endsWith('.game'))
+        if (sent.length !== 1) throw Error('Expected exactly one game frame on this send')
         const current = room['links'].get(id)!
         return {
           owner: current === prior ? 'old' : current === next ? 'new' : 'unknown',
@@ -167,6 +170,19 @@ async function switching(page: Page) {
         staleFileClose.call(prior.file, new Event('close'))
         staleScreenClose.call(prior.screen, new Event('close'))
         message(next.screen, 'offer ' + token)
+      },
+      checkpoint() {
+        // The sender paused before the first chunk. A stale close must not
+        // prevent a checkpoint on the new channel from reaching that job.
+        const start = events.length
+        message(next.file, {
+          type: 'checkpoint',
+          id: wire,
+          bytes: 0,
+          sum: btoa('\0'.repeat(32)),
+          paused: false,
+        })
+        return { file: room.state.transfers?.[0]?.status, replies: events.slice(start) }
       },
       notice: () => message(next.control, moved),
       acknowledgement: () => message(next.control, { ...moved, ack: true }),
@@ -297,6 +313,7 @@ for (const finish of ['notice', 'acknowledgement', 'timeout'] as const) {
       expect(final).toMatchObject({ ...moved, priorClosed: true })
       expect(final.events.filter((e) => e === 'ack')).toHaveLength(finish === 'notice' ? 1 : 0)
       expect(final.events).not.toContain('silence')
+      expect(await app.evaluate((s) => s.checkpoint())).toEqual({ file: 'paused', replies: ['new.resume'] })
       await app.evaluate((s) => s.close())
     },
   )
