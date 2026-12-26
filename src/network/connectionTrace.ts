@@ -1,4 +1,3 @@
-import type { Link } from '../rtc/rtcLink'
 // The diagnostic boundary accepts numbers and closed vocabularies, never a
 // browser event, session description, signaling message or exception object.
 export const events = [
@@ -177,7 +176,16 @@ const metrics = [
 type Metric = (typeof metrics)[number]
 type Values = Partial<Record<Metric, number>>
 type Entry = Values & { event: TraceEvent }
-type Path = { peer: string; round?: number; turn: boolean }
+type Path = { readonly peer: string; readonly round?: number; readonly turn: boolean }
+type ClockPath = Path & { send(packet: object): boolean }
+type ObservedPath = Path & {
+  readonly pc: RTCPeerConnection
+  readonly closed: boolean
+  readonly channelOpened: boolean
+  readonly game: Pick<RTCDataChannel, 'addEventListener'>
+  readonly file: Pick<RTCDataChannel, 'addEventListener'>
+  readonly screen: Pick<RTCDataChannel, 'addEventListener'>
+}
 const integer = (n: number) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(n)))
 function numbers<T extends string>(input: Partial<Record<T, number>>, keys: readonly T[]) {
   const result: Partial<Record<T, number>> = {}
@@ -307,14 +315,14 @@ export class ConnectionTrace {
   }
   // Relative clocks only. The midpoint is an estimate within half the RTT,
   // not a one-way delay measurement. One response per authenticated path.
-  private syncs = new WeakMap<Link, { start: number; answered: boolean }>()
-  sync(link: Link) {
+  private syncs = new WeakMap<ClockPath, { start: number; answered: boolean }>()
+  sync(link: ClockPath) {
     if (this.stopped || this.syncs.has(link)) return
     const start = this.now()
     this.syncs.set(link, { start, answered: false })
     link.send({ type: 'tracePing', start })
   }
-  clock(link: Link, packet: Record<string, unknown>) {
+  clock(link: ClockPath, packet: Record<string, unknown>) {
     const sync = this.syncs.get(link)
     if (
       !sync ||
@@ -352,7 +360,7 @@ export class ConnectionTrace {
   }
   // Snapshot unanswered checks while they are still visible. Chromium can
   // remove failed candidate pairs before the last getStats() resolves.
-  private inspect(link: Link) {
+  private inspect(link: ObservedPath) {
     const path = this.number(link)
     let timer: ReturnType<typeof setTimeout> | undefined
     let issued = 0,
@@ -394,7 +402,7 @@ export class ConnectionTrace {
       finish,
     })
   }
-  observe(link: Link, publicIP?: (raw: string) => string | undefined) {
+  observe(link: ObservedPath, publicIP?: (raw: string) => string | undefined) {
     const pc = link.pc
     const live = () => !this.stopped && !link.closed && link.pc === pc
     if (!this.stopped && !link.turn) this.inspect(link)

@@ -1,6 +1,5 @@
 import { gameHeader } from '../game/gameDelivery'
 import { gameRate, maxPairs, maxRate, rateThreshold, voiceRate } from './relayPolicy'
-import type { Link } from '../rtc/rtcLink'
 
 // Header flags encode the hop explicitly. A request with a second helper is
 // rewritten to a transit packet between helpers, then to a final delivery.
@@ -14,7 +13,7 @@ const header = 1 + idLength
 const encode = new TextEncoder()
 const decode = new TextDecoder()
 
-type RelayLink = Pick<Link, 'sendRelay'>
+type RelayLink = { sendRelay(data: Uint8Array, fast: boolean): boolean }
 type Extension = { via: string } | { origin: string }
 
 export function sendFrame(link: RelayLink, kind: number, id: string, body?: Uint8Array, extra?: Extension) {

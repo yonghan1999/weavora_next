@@ -1,6 +1,19 @@
 import { signIce, verifyIce, type Description, type Verified } from './rtcIdentity'
-import type { Link } from './rtcLink'
+import type { InviteStatus } from '../contract'
 import { candidateSummary, hasPublicCandidate, internetSDP } from '../network/stun'
+
+type CandidatePath = {
+  readonly pc: RTCPeerConnection
+  readonly closed: boolean
+  readonly call: string
+  localCandidates: ReturnType<typeof candidateSummary>
+  remoteCandidates: ReturnType<typeof candidateSummary>
+  inviteStatus?: InviteStatus
+}
+type IceTarget = {
+  readonly call: string
+  readonly updates?: Pick<CandidateUpdates, 'receive'>
+}
 
 type Address = [index: number, line: string]
 type Addition = { address: Address; state: 'queued' | 'adding' | 'retry' | 'applied' | 'rejected' }
@@ -63,7 +76,7 @@ export class CandidateUpdates {
   private closed = false
 
   constructor(
-    private link: Link,
+    private link: CandidatePath,
     private local: Description,
     private observe?: (stage: Stage, count: number, families?: Families) => void,
     private current?: () => boolean,
@@ -252,7 +265,7 @@ export class CandidateUpdates {
   }
 }
 
-export function receiveIce(paths: Set<Link>, packet: string) {
+export function receiveIce(paths: Iterable<IceTarget>, packet: string) {
   if (packet.length > maxPacket) return
   for (const link of paths) {
     if (packet.startsWith('ice:' + link.call + '.')) {
