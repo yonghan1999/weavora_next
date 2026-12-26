@@ -21,6 +21,7 @@ import {
 import { CandidateUpdates, receiveIce } from './rtcCandidates'
 import { parseSignalInvite } from '../invites/inviteLink'
 import { Link } from './rtcLink'
+import { ControlReader } from './controlReader'
 import { PeerLinks } from './peerLinks'
 import { DirectUpgrades } from './directUpgrades'
 import { voiceLimit, type VoiceQuality } from '../media/voiceQuality'
@@ -1415,30 +1416,13 @@ export class Room implements RoomEngine {
       }
     }
     link.onClose = () => this.failed(link)
-    let last = Date.now(),
-      budget = 60
+    const control = new ControlReader()
     link.onMessage = ({ data }) => {
       if (link.closed) return
       const host = link.peer === this.owner
       try {
-        if (typeof data !== 'string' || data.length > 64000) throw Error()
-        const packet = JSON.parse(data)
-        // Chat floods must never consume capacity reserved for revocations.
-        if (
-          packet.type !== 'bye' &&
-          !(
-            host &&
-            ['welcome', 'roster', 'refresh', 'denied', 'handoff', 'survey', 'hostBans', 'byeAck'].includes(
-              packet.type,
-            )
-          )
-        ) {
-          const now = Date.now()
-          budget = Math.min(60, budget + (now - last) / 50) - 1
-          last = now
-          if (budget < 0) return
-        }
-        this.receive(link, packet)
+        const packet = control.read(data, host)
+        if (packet !== undefined) this.receive(link, packet)
       } catch {
         if (host) this.close(t('房主发送的房间信息无效，已安全断开'))
         else if (link.active && this.hosting) this.remove(link.peer)
