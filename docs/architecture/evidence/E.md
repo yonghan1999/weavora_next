@@ -45,3 +45,10 @@ session::LEASE 给 open、普通领取、续租和接任同一 60 秒来源，RE
 RoomClaim 和守卫同处 accountResponse.ts，RoomLease 使用类型导入。open 仍要求主持，follow 仍检查主机公钥和绑定。类型、Prettier、差异、`node scripts/architecture-report.mjs worktree 0610ce4` 通过，157 文件，运行时与含类型环均 0。`npm test -- tests/account/room-response.spec.ts tests/rooms/room-publication.spec.ts tests/rooms/seat-recovery.spec.ts --workers=1 --forbid-only` 10/10，含真实本机主站及原登录恢复。
 
 附加差分用 Node 载入 900ae3d 与本批的 accountResponse.ts，唯一导入 fileName 指向同一 .ts 绝对路径。取 hosting 为布尔、null、缺省、1 或字符串 false，epoch、expiresAt 各取缺省、null、字符串 1、−1、0、1、超安全整数，hostId、lease、invite 各取一个有效值、缺省、null、空串、1。逐个比 open、claim、follow（空名单和格式正确的公钥、不合法成员、无额外字段）共 183750 个结果一致，均接受 140 组。单独核实基线允许正确角色凭证以外的多余字段，publish、proof、verify、release 的空对象通过默认守卫。account.ts 仍先检查 JSON 对象和 HTTP 错误，这里没有证明非法授权。若要收紧接受范围需另行评估，未混入本次。
+
+## E6 · 可重跑边界报告 ce8d874
+
+`node --check scripts/architecture-report.mjs`、Prettier、差异检查通过。用同一份脚本执行 `node scripts/architecture-report.mjs 0610ce4`、`node scripts/architecture-report.mjs e15ee55 0610ce4` 和 `node scripts/architecture-report.mjs worktree 0610ce4`。基线和现版原字段与改前逐项相等，现版的工作树、提交及独立归档结果除 revision 外逐项相等。
+
+- boundaries 分开列运行时、含类型的最短路径（每对起终点一条）。从游戏适配器、contract、fileContract 和 screenContract 出发，到 .tsx、src/ui 或 Room、Link、FileTransfers、ScreenShare 实现。基线运行时 0，含类型 6，均经 contract 触达文件、共享或 Link。现版二者均 0。peerTableWrites 按文件和字段列出直接调用，基线 rtc.ts 的 links 共 5 处，现版 peerLinks.ts 的 selected 仅 25、36 两处。Room.selected 为 ICE 统计，已排除。字段改名、别名写入、未解析的动态加载和第三方包仍需人工核对。
+- 阳性对照在 e15ee55 的隔离源码副本中进行。用 Git 只读列表读取该副本，先证实无差别。给 fileContract 添加指向 rtcLink 的纯类型引用，在 game/adapters/adapter.ts 经新 probe.ts 到 ui/probe.tsx 并令两探针互引，在 rtc.ts 追加模拟的 this.links.clear()。断言检出两文件运行环、间接 UI 路径、仅含类型的 Link 路径和额外 clear，均通过。仓库未加入探针、阈值或 CI 阻断。
