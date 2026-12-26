@@ -17,7 +17,8 @@ async function switching(page: Page) {
       token = 's'.repeat(22)
     const events: string[] = []
     let voice: MediaStreamTrack | null = null,
-      wire = ''
+      wire = '',
+      movedAt = 0
     const room = new Room(
       { name: 'A', avatar: '' },
       {
@@ -85,7 +86,10 @@ async function switching(page: Page) {
       link.control.send = (data: unknown) => {
         if (typeof data !== 'string') throw Error('unexpected control frame')
         const frame = JSON.parse(data)
-        if (frame.type === 'pathMoved') events.push(frame.ack ? 'ack' : 'moved')
+        if (frame.type === 'pathMoved') {
+          if (!frame.ack) movedAt = Date.now()
+          events.push(frame.ack ? 'ack' : 'moved')
+        }
         if (link !== next || frame.type !== 'switch') return
         const answer: Record<string, string> = {
           challenge: 'echo',
@@ -164,7 +168,9 @@ async function switching(page: Page) {
         staleScreenClose.call(prior.screen, new Event('close'))
         message(next.screen, 'offer ' + token)
       },
-      acknowledge: () => message(next.control, moved),
+      notice: () => message(next.control, moved),
+      acknowledgement: () => message(next.control, { ...moved, ack: true }),
+      untilRelease: () => movedAt + 2500 - Date.now(),
       fail: () => next.onClose!(),
       lateClose: () => prior.onClose!(),
       close: () => room.leave(true),
@@ -229,7 +235,7 @@ test('failure of a committed prior transport promotes the candidate before drain
   await app.evaluate((s) => s.close())
 })
 
-for (const finish of ['acknowledgement', 'timeout']) {
+for (const finish of ['notice', 'acknowledgement', 'timeout'] as const) {
   test(
     'game commits before a pending offer moves, then the old link releases by ' + finish,
     async ({ page }) => {
@@ -271,17 +277,25 @@ for (const finish of ['acknowledgement', 'timeout']) {
         priorClosed: false,
         events: expect.arrayContaining(['new.watch']),
       })
-      if (finish === 'acknowledgement') await app.evaluate((s) => s.acknowledge())
+      if (finish === 'notice') await app.evaluate((s) => s.notice())
+      else if (finish === 'acknowledgement') await app.evaluate((s) => s.acknowledgement())
       else {
         await page.clock.runFor(2300)
         expect(await app.evaluate((s) => s.inspect())).toMatchObject({ ...moved, priorClosed: false })
-        await page.clock.runFor(200)
+        const remaining = await app.evaluate((s) => s.untilRelease())
+        expect(remaining).toBeGreaterThan(1)
+        await page.clock.runFor(remaining - 1)
+        expect(await app.evaluate((s) => s.inspect())).toMatchObject({ ...moved, priorClosed: false })
+        await page.clock.runFor(1)
       }
+      // The retired link's onClose is itself a release trigger. A late event
+      // must not make a missing notice handler or missing timer look correct.
+      expect(await app.evaluate((s) => s.inspect())).toMatchObject({ ...moved, priorClosed: true })
       await app.evaluate((s) => s.lateClose())
       await page.clock.runFor(2500)
       const final = await app.evaluate((s) => s.inspect())
       expect(final).toMatchObject({ ...moved, priorClosed: true })
-      expect(final.events.filter((e) => e === 'ack')).toHaveLength(finish === 'acknowledgement' ? 1 : 0)
+      expect(final.events.filter((e) => e === 'ack')).toHaveLength(finish === 'notice' ? 1 : 0)
       expect(final.events).not.toContain('silence')
       await app.evaluate((s) => s.close())
     },
