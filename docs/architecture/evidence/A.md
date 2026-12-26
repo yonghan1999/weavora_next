@@ -56,7 +56,7 @@ Rust 80 通过，Go 7 个有测试的包通过，bench 与另 2 个包无测试�
 
 ## A1 · 连接和交接保护 1c9852e
 
-`npm run check:tests` 与 `npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/rooms/transfer-policy.spec.ts --workers=1 --forbid-only` 通过 10/10，含新增 5 项。产品代码仍为基线。Playwright 暂停时钟，真实 Room、Link、PathSwitch、音视频收发器、文件和共享状态，对端 I/O 用合成帧模拟。验证候选失败回退、交接清理旧代次、旧路径已提交时提前晋升、文件批准前游戏先迁移、屏幕原令牌恢复、旧回调隔离和正确确认或 2500ms 超时释放。初版夹具缺媒体收发器，3 项未进入断言，且 send 签名过窄。补足收发器与帧类型检查后通过，未更改产品时限。
+`npm run check:tests` 与 `npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/rooms/transfer-policy.spec.ts --workers=1 --forbid-only` 通过 10/10，含新增 5 项。产品代码仍为基线。Playwright 暂停时钟，真实 Room、Link、PathSwitch、音视频收发器、文件和共享状态，对端 I/O 用合成帧模拟。验证候选失败回退、交接清理旧代次、旧路径已提交时提前晋升、文件批准前游戏先迁移、屏幕原令牌恢复、旧回调隔离和释放后的最终状态。A1 原断言不能单独区分确认、超时和手动回调，独立验证见 [F2](F.md)。初版夹具缺媒体收发器，3 项未进入断言，且 send 签名过窄。补足收发器与帧类型检查后通过，未更改产品时限。
 
 ## A2 · 授权迟到保护 e5aa6d3
 
