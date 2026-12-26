@@ -17,3 +17,15 @@ Windows 仍独占表读取及同会话进程校验。纯匹配只接收表、规
 已存在注册表注入和 PeerAdapter 生命周期，无需改通用引擎。新增测试在独立数组中注入主动规则，模拟本地识别、发现、单独开关、成员许可和 gameGeneration 变化，核实旧证据失效、当前成员独享探测、退出清理，内置注册表未变。
 
 `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier 与 `npm test -- tests/game/game-adapters.spec.ts tests/game/war3.spec.ts --workers=2 --forbid-only` 通过，16/16。流量与时钟模拟，无实际新增游戏。
+
+## E4a · 租约原行为与数据库锁 57b8fb8
+
+- 在改动主站前新增 `ordinary_and_activity_rooms_issue_the_same_exclusive_lease_and_follow_shapes`。内存 SQLite、可控毫秒时钟，普通房、语音与游戏活动逐个断言 open、claim、publish、release、follow 的完整键和值、60 秒租期、15 秒预留、指定设备独享一次租约、重复领取和错误设备处理。组合原有到期、登录撤销、并发与未发布用例。
+- `cargo fmt --manifest-path server/Cargo.toml --check`、`cargo test --locked --manifest-path server/Cargo.toml`（81 通过，0 忽略）、`cargo clippy --locked --manifest-path server/Cargo.toml --all-targets -- -D warnings` 和差异检查均通过。
+- 锁边界核实。account_http.rs 245–333 的邮件及哈希配额在通用请求许可前获取。spawn_blocking 内 begin 持锁，计算密码时已释放临时 guard，完成时重新加锁并校验，邮件投递 await 在锁外。account.rs 486–584 在同一事务完成房间操作，领取胜者由同一写事务和 SQL 条件约束。长查询仍可能串行阻塞，未量化高负载尾延迟，无依据改变并发模型。
+
+### 单列的基线复现 · 意外到期后活动未主动接任
+
+在 `git archive 0610ce4` 隔离副本中使用临时测试（不把缺陷固定为通过条件）。复跑时在 rooms_test.rs 的 database、room、authenticated 辅助函数下，像上面三种房型用例一样让 A 在偏移 0 创建并发布，取 B 的验证请求 b。分别在偏移 60_001 ms 用相同 b 对 B 先 `call(...,"get",b.clone(),60_001)` 再 `call(...,"follow",b,60_001)`，用 cargo test 运行此用例。普通房离线、无原主持和代次、无 devices。两种活动离线、仍有原主持和代次及 devices。三者直接 follow 均领取第 2 代。
+
+基线 Chromium 探针另以 rooms/room-publication.spec.ts 的方式注入这两类 get 响应。令 RoomLease 处于已连接来宾、原主持脱离、第一代已到期，调用 refresh 并统计客户端请求。普通房有 1 次 follow，活动 0 次，均无 warning。服务端 hall.rs 139–148 与普通房 rooms.rs 查询条件不同，客户端 roomLease.ts 的 refreshOnce 只在主持或代次变化时进入 follow。按 server/ROOMS.md 的 20 秒恢复窗口预期，合格设备应有机会申请，当前可能错过。以上为分层复现，未做真机断网。后续可单独评估统一到期读语义与隐藏入口但仍在续租的区别。此次未改查询、触发、授权或协议。
