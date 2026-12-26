@@ -49,3 +49,9 @@ Room 在同一同步入口依次处理时钟、换线、未准入、活跃路径
 `fileControl.ts` 只按本地方向和阶段决定候选动作与屏障回复。设备、扣额、finishing、进度、读写、摘要和续传仍在任务所有者校验。早到的 end 保留失败出口，重连中的反向 checkpoint / resume 仍送原校验器拒绝。
 
 新增错向请求耗尽 24 个额度后仍能取消的真实任务测试，改前 `34391db` 单跑 1/1。增加两个方向表测试，覆盖十种状态。改后 `npm test -- tests/files/file-control.spec.ts tests/files/file-transfers.spec.ts --workers=1 --forbid-only` 22/22，另过 `npm run check:languages`，含真实本地 WebRTC、OPFS 和跨 4 GiB 偏移。
+
+## D2b · 传输入口 ce56117
+
+FileCommand 只声明已检查的 ID，其余字段用 unknown 保留到原有消费点。协助组按组 ID 和同意的接收方匹配，普通传输按 peer 和 wire 匹配。offer、grant、协助进度和普通命令各有独立出口，不共享新状态。保留所有写队列及代次检查。
+
+`npm test -- tests/files --workers=1 --forbid-only` 46/46，含新增 1024 / 4096 字符限制测试、多方协助、拒绝、撤销、OPFS 失败和共享。另过语言检查及 `node scripts/test-large-transfer.mjs --smoke`。本地 Chromium 两端 8,388,745 字节、513 帧，中途暂停 3 秒，下载与源文件 SHA-256 相等。静态复跑仍为 0 运行时环和 1 个含类型的 14 文件环。
