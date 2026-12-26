@@ -53,3 +53,7 @@ Rust 80 通过，Go 7 个有测试的包通过，bench 与另 2 个包无测试�
 1. 静态差异。rtc.ts:1873–1892 的 welcome 发送失败时同 ID 与新 ID 的恢复路径对旧席位处理不同。需单独模拟发送拒绝再判断产品预期。
 2. 静态风险。活动房 hall.rs:139–148 可能在主持到期后的 20 秒恢复窗仍返回旧 epoch 和 hostId，而 roomLease.ts:532–549 依赖这两项变化才 follow。普通房查询与此不同。建议在隔离时钟的活动房对照 get 与直接 follow，既有行为修正独立决定。
 3. accountResponse.ts 对部分路径默认接受通用对象。契约测试可记录键与方向，收紧接收或认证规则不属本次。真实驱动、Windows 授权和运营商跨网留待现场。
+
+## A1 · 连接和交接保护 1c9852e
+
+`npm run check:tests` 与 `npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/rooms/transfer-policy.spec.ts --workers=1 --forbid-only` 通过 10/10，含新增 5 项。产品代码仍为基线。Playwright 暂停时钟，真实 Room、Link、PathSwitch、音视频收发器、文件和共享状态，对端 I/O 用合成帧模拟。验证候选失败回退、交接清理旧代次、旧路径已提交时提前晋升、文件批准前游戏先迁移、屏幕原令牌恢复、旧回调隔离和正确确认或 2500ms 超时释放。初版夹具缺媒体收发器，3 项未进入断言，且 send 签名过窄。补足收发器与帧类型检查后通过，未更改产品时限。
