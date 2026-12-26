@@ -11,10 +11,10 @@
 - C [会话生命周期](evidence/C.md) · C1–C4 通过
 - D [消息与业务](evidence/D.md) · D0–D3d 通过
 - E [跨端与边界](evidence/E.md) · E1–E6 通过
-- F [总体验收](evidence/F.md) · F4 已归因并保留 1 个失败，F5 验证通过，F6 待运行
+- F [总体验收](evidence/F.md) · F4 基线失败已记录，F5–F6 通过，F7 待复验
 
-## F6 · 长会话与完整传输
+## F7 · 最终候选独立验证
 
-主执行者仅更新本进度和 F，独立审查复核 0610ce4 至 F5。先查差异，浏览器独占回环顺序运行 WEAVORA_TEST_SESSION_MINUTES=15 的 club-soak、WEAVORA_CHAT_LIMIT=1 的 5 MiB hall file，随后用 test-large-transfer.mjs 检查 8 MiB 和 128 MiB 两档有无游戏回送，以及大于 4 GiB 带游戏回送。验证原始会话和语音未换、租约续期、双向收发、暂停和恢复、逐帧偏移、落盘摘要与临时文件清理。使用临时目录和合成数据，原时限及断言不变。不修改产品或原场景。独立记录结果后再做最终完整套件与报告。F4 首轮 561/562，两版均复现隐藏 IPv6 额外轮次。
+主执行者只改 F 和进度。398fef0 是最终测试候选，产品最后提交 e15ee55。先看总差异并核对原分支，用 npm ls、Prettier、gofmt、node --test、Rust fmt/test/Clippy/build 和独立 git archive 的语言、类型、构建、Go test/vet/race、Windows x64 交叉编译重新验证。随后独占浏览器，以同版服务和 coturn、1 worker、--forbid-only 全量覆盖 F5 新断言，WEAVORA_TEST_SESSION_MINUTES=32 额外覆盖活跃临时登录跨过初始 30 分钟空闲期限。保持原测试及原有计时策略，全量记录每次结果。复核报告、风险、现场清单和回退步骤后结束。
 
-基线风险与未验范围见 [A](evidence/A.md)。所有测试限本机，Windows 与跨网未验。
+首轮 2ea3193 完整套件 561/562，移动主持隐藏 IPv6 的额外尝试在基线也复现。已做独立计时对照，保留失败。F6 15 分钟、5 MiB 大厅、五组文件专项（含完整跨 4 GiB）均通过。见 [F](evidence/F.md)。6 项脚本选配环境、Linux 386 执行、Windows 真机和真实跨网尚缺。

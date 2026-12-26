@@ -93,3 +93,49 @@ UDP 32/32，324.0 秒。名单脚本确认 32 项唯一、无失败、跳过、�
 
 - `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier、差异及暂存检查通过。`npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/network/probe-ice.spec.ts tests/files/file-transfers.spec.ts --workers=1 --forbid-only` 32/32，18.5 秒。
 - 另用临时归档单独模拟两种错误。一是 fileTransfers.ts 的 onclose 无条件 detach，二是 Room.game 在新直连成为主连接后从第 3 次发送开始丢包。两次均先运行以上双类型检查，再以 `npm test -- tests/rtc/path-ownership.spec.ts -g 'game commits before' --workers=1 --forbid-only --reporter=json` 核对。每次 3 项均因对应新断言失败，无运行器异常。与 F4 原断言的结果对照，6 个故障组合全部检出。仓库没有注入故障。
+
+## F6 · 最终测试候选 398fef0
+
+完整提交 `398fef0550f2b2cda4777f76cf2ed123335e72bb`。2ea3193 之后仅 F5 的测试增加及文档。只读审查者再查从基线到此版的 68 文件总差异及新增部分，再看 F4/F5，确认原断言、时限均保留，未发现新增阻断项。其复核仅静态，未复跑实验。检查点用例验证恢复握手和暂停，完整文件另验。
+
+### 边界复算
+
+用同一脚本、相同 Git 历史，按 [A0](A.md) 和 [E6](E.md) 的范围测量。执行 `node --test scripts/architecture-report.test.mjs` 2/2，再分别执行 `node scripts/architecture-report.mjs <rev> 0610ce4`，rev 为 0610ce4、398fef0 和 worktree。基线与 A/E 原始数据一致，候选与 F3、当前工作树除 revision 外逐项相等。
+
+| 项目 | 0610ce4 | 398fef0 |
+| --- | ---: | ---: |
+| 运行时环 / 含类型的环 | 0 / 1（14 文件） | 0 / 0 |
+| 指定契约和适配器至 UI 或具体实现的最短路径，运行时 / 含类型 | 0 / 6 | 0 / 0 |
+| RTC 当前表直接登记 / 删除点 | 3 / 2 | 1 / 1 |
+| TS 与 TSX 文件 / 行 / 分支 | 104 / 29887 / 7974 | 113 / 30395 / 8019 |
+| Go 文件 / 行 / 词法分支 | 28 / 4278 / 839 | 29 / 4294 / 839 |
+| Rust 文件 / 行 / 词法分支 | 15 / 6960 / 920 | 15 / 7024 / 923 |
+| rtc.ts 行 / 分支 / 最大函数分支 | 4210 / 1861 / receive 103 | 4119 / 1831 / signalReply 69 |
+| main.tsx 行 / 分支 / begin 分支 | 1593 / 444 / 44 | 1493 / 384 / 23 |
+| fileTransfers.ts 行 / 分支 / 最大函数分支 | 1055 / 402 / 回调 114 | 1023 / 389 / transferCommand 39 |
+| accountResponse.ts 的 validResponse 分支 | 89 | 81 |
+| bridge.go 分支 / 锁获取线索 | 27 / 2 | 27 / 2 |
+| rooms_session.rs 行 / 词法分支 / SQL 写入线索 | 642 / 65 / 26 | 706 / 68 / 26 |
+
+本轮把连接和会话的写入收回到明确的所有者，解开类型引用，关键分派函数更小。总代码量和分支数有增加，Rust 口径含内联测试。App 仍有 206 个分支，signalReply 和 refreshOnce 各 69、38，仍需谨慎维护。静态计数覆盖范围有限，不能证明没有运行时竞态或授权问题。
+
+### 真实计时与大厅附件
+
+398fef0，保持 WEAVORA_SIGNAL_BIN 指向同版 Rust 服务。以下两条为仓库按环境变量额外启用的用例，未计入首轮默认 562 项。均为单 worker，使用独立输出目录和 list,json 报告。
+
+- `WEAVORA_TEST_SESSION_MINUTES=15 npm test -- tests/rooms/club-soak.spec.ts --workers=1 --forbid-only` 1/1。实测 900 秒、61 次双端采样，原连接对象、租约 epoch 与游戏地址保持。每次要求双向模拟游戏包和文字、媒体增长且无重新入场，结束时各收到 44936 和 44933 个音频包，两账号均可查询在线房间。此时长尚未跨过初始 30 分钟的临时登录空闲截止时间。
+- `WEAVORA_CHAT_LIMIT=1 npm test -- tests/rooms/squads.spec.ts --grep '5 MiB hall file' --workers=1 --forbid-only` 1/1。5242880 字节逐字节比对一致，上传 23927 ms、下载 23343 ms，各 233 块，无 429，主动点击前无下载。传输中双向文字到达。
+
+### WebRTC 直连文件与并行游戏包
+
+398fef0，两个独立持久浏览器配置，全部请求本地拦截。按 [本机完整大文件传输](../../features/native-sharing.md#本机完整大文件传输) 运行 `node scripts/test-large-transfer.mjs <参数>`。源文件含跨界标记，每字节走真实数据通道。验证同意前零帧、暂停 3 秒不增长、恢复、帧偏移连续、总帧数、两端字节数、OPFS 长度、实际下载与源的 SHA-256 相同、移除缓存及进程退出清理。时间取脚本传输耗时，含暂停。游戏列为回送数 / 发送数（含暂停时段）及只在传输中采集的往返 P95，非原生游戏。脚本对游戏只要求存在回包，下表按日志另核对丢失数。
+
+| 参数 | 字节 / 帧 | 用时秒 | 游戏回送 / 发送 | 传输中 P95 毫秒 | 文件结论 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| --smoke | 8388745 / 513 | 7.032 | 无 | 无 | 通过 |
+| --smoke --game | 8388745 / 513 | 12.578 | 633 / 633 | 4.8 | 通过 |
+| --sample | 134217865 / 8208 | 18.078 | 无 | 无 | 通过 |
+| --sample --game | 134217865 / 8208 | 37.642 | 1883 / 1883 | 5.4 | 通过 |
+| --game | 4296016009 / 262690 | 750.554 | 37443 / 37443 | 5.3 | 通过 |
+
+5 组都以同一份 RTC 模块代码运行，进程正常退出，检查临时目录没有遗留测试配置。完整文件为 4 GiB 加 1 MiB 和 137 字节，在 2 GiB、4 GiB 处跨界，实际下载与源的 SHA-256 均为 `9563a3627bfa9a4ccb49656849c44bab91c478d1a073e4887889d0255ccbd40d`。平均 5.459 MiB/s。游戏并发时 37414 个回包在 100 ms 以内，29 个超过 100 ms，最长 280 ms。全程合成载荷，无真实网卡、运营商网络或系统保存窗口结论。
