@@ -2,7 +2,7 @@
 
 ## 本地架构治理 · 2026-12-26
 
-[当前批次、实际验证与下一步](architecture/REFACTOR_PROGRESS.md) · [固定范围与恢复](architecture/REFACTOR_SCOPE.md)。独立本地分支，产品版本和发布状态不变。
+[进度与恢复](architecture/REFACTOR_PROGRESS.md) · [验收报告、现场清单与回退方案](architecture/evidence/F.md)。独立本地分支从 `0610ce4` 开始，最后产品改动 `e15ee55`，测试候选 `398fef0`。本地 A–F 完成，最终归档 563/563。首轮隐藏 IPv6 额外轮次在原始基线也复现。Windows 真机与真实跨网待验收。产品版本和发布状态不变。
 
 ## Alpha6 第一阶段 · 2026-12-22
 
