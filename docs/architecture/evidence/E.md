@@ -39,3 +39,9 @@ session::LEASE 给 open、普通领取、续租和接任同一 60 秒来源，RE
 ## E5a · 主站与客户端对照 900ae3d
 
 `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier 和 `npm test -- tests/account/room-response.spec.ts --workers=1 --forbid-only` 通过，2/2。原校验器上验证 open 只接主持、claim 两种角色、follow 附加公钥和授权名单，覆盖越界数、缺身份、凭证方向错误与畸形成员。两个浏览器上下文通过现成回环夹具注册合成账号，对接 E4b 的真实 Rust 服务，经 AccountClient 发送 open、claim、proof、verify、renew、release 和两次 follow。第一次得到独享租约，第二次只见空入口。未传输真实信令或邮件。
+
+## E5b · 客户端租约校验 e15ee55
+
+RoomClaim 和守卫同处 accountResponse.ts，RoomLease 使用类型导入。open 仍要求主持，follow 仍检查主机公钥和绑定。类型、Prettier、差异、`node scripts/architecture-report.mjs worktree 0610ce4` 通过，157 文件，运行时与含类型环均 0。`npm test -- tests/account/room-response.spec.ts tests/rooms/room-publication.spec.ts tests/rooms/seat-recovery.spec.ts --workers=1 --forbid-only` 10/10，含真实本机主站及原登录恢复。
+
+附加差分用 Node 载入 900ae3d 与本批的 accountResponse.ts，唯一导入 fileName 指向同一 .ts 绝对路径。取 hosting 为布尔、null、缺省、1 或字符串 false，epoch、expiresAt 各取缺省、null、字符串 1、−1、0、1、超安全整数，hostId、lease、invite 各取一个有效值、缺省、null、空串、1。逐个比 open、claim、follow（空名单和格式正确的公钥、不合法成员、无额外字段）共 183750 个结果一致，均接受 140 组。单独核实基线允许正确角色凭证以外的多余字段，publish、proof、verify、release 的空对象通过默认守卫。account.ts 仍先检查 JSON 对象和 HTTP 错误，这里没有证明非法授权。若要收紧接受范围需另行评估，未混入本次。
