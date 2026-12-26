@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +134,72 @@ func TestBridgeCancelledDuringAuthorization(t *testing.T) {
 		adapterLease.Unlock()
 	case <-time.After(3 * time.Second):
 		t.Fatal("authorization lease leaked")
+	}
+}
+
+func TestBridgeLateStartupAfterCancellation(t *testing.T) {
+	local, adapter := net.Pipe()
+	defer local.Close()
+	defer adapter.Close()
+	var starts, stops atomic.Int32
+	finished := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { finished <- struct{}{} }()
+		bridge(w, r, func(ctx context.Context, _ string, progress startupProgress) (*Tunnel, error) {
+			if starts.Add(1) != 1 {
+				return nil, errors.New("second lease")
+			}
+			if err := progress("authorizing"); err != nil {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				return nil, context.DeadlineExceeded
+			}
+			if err := progress("connecting"); !errors.Is(err, context.Canceled) {
+				t.Errorf("late progress was accepted: %v", err)
+			}
+			// The helper completed despite cancellation. Only the bridge can
+			// close this pipe because it has no context-driven shutdown.
+			return &Tunnel{ip: me, pipe: local, shutdown: func() error {
+				stops.Add(1)
+				return local.Close()
+			}}, nil
+		}, func() activity {
+			t.Error("late success started activity detection")
+			return nil
+		})
+	}))
+	defer server.Close()
+
+	ws := dial(t, server)
+	if _, message, err := ws.ReadMessage(); err != nil || string(message) != "authorizing" {
+		t.Fatalf("expected startup progress, got %q (%v)", message, err)
+	}
+	// A non-binary message stops the reader but leaves the client able to
+	// observe any erroneous ready or progress frame from the late result.
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("stop")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("late tunnel kept the bridge alive")
+	}
+	if _, message, err := ws.ReadMessage(); err == nil {
+		t.Fatalf("frame delivered after cancellation: %q", message)
+	}
+	adapter.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := adapter.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("adapter still open: n=%d err=%v", n, err)
+	}
+	if starts.Load() != 1 || stops.Load() != 1 {
+		t.Fatalf("started %d times and closed %d times", starts.Load(), stops.Load())
+	}
+	next := dial(t, server)
+	if _, message, err := next.ReadMessage(); err != nil || string(message) != "second lease" || starts.Load() != 2 {
+		t.Fatalf("explicit next request did not acquire the lease: %q (%v)", message, err)
 	}
 }
 

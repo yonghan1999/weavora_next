@@ -60,21 +60,7 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 	ws.SetPongHandler(refresh)
 	go func() {
 		defer cancel()
-		for {
-			kind, msg, err := ws.ReadMessage()
-			if err != nil || kind != websocket.BinaryMessage || len(msg) < 4 {
-				return
-			}
-			t := active.Load()
-			if t == nil {
-				return
-			}
-			// The first four bytes come from the authenticated roster. The
-			// raw source address at IPv4 offset 12 must independently match.
-			if err = t.writeFrom(address(msg[:4]), msg[4:]); err != nil && !errors.Is(err, ErrPacket) {
-				return
-			}
-		}
+		readClientFrames(ws, &active)
 	}()
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
@@ -123,6 +109,28 @@ func bridge(w http.ResponseWriter, r *http.Request, open func(context.Context, s
 		cancel()
 		watcher.Wait()
 	}()
+	forwardAdapterFrames(ctx, t, write)
+}
+
+func readClientFrames(ws *websocket.Conn, active *atomic.Pointer[Tunnel]) {
+	for {
+		kind, msg, err := ws.ReadMessage()
+		if err != nil || kind != websocket.BinaryMessage || len(msg) < 4 {
+			return
+		}
+		t := active.Load()
+		if t == nil {
+			return
+		}
+		// The first four bytes come from the authenticated roster. The
+		// raw source address at IPv4 offset 12 must independently match.
+		if err = t.writeFrom(address(msg[:4]), msg[4:]); err != nil && !errors.Is(err, ErrPacket) {
+			return
+		}
+	}
+}
+
+func forwardAdapterFrames(ctx context.Context, t *Tunnel, write func(int, []byte) error) {
 	for {
 		packet, err := t.readBridge()
 		if err != nil {
