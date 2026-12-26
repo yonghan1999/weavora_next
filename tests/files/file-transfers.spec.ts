@@ -711,3 +711,58 @@ test('game traffic can shrink and restore file frames mid-block without shifting
   }
   expect(observed).toEqual({ sizes, offsets, total: 300005, identical: true })
 })
+
+test('only the last authenticated channel can checkpoint a delayed disk write and finish it', async ({
+  page,
+}) => {
+  const p = await fixture(page)
+  const result = await p.evaluate(async ({ owner, files, attach, offer }) => {
+    const key = 'k'.repeat(87)
+    const original = attach('B', key)
+    original.packet(offer)
+    const id = files[0].id
+    await owner.accept(id)
+    const job = owner['jobs'].get(id)!
+    const destination = job.destination!
+    const write = destination.write
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    destination.write = async (bytes) => {
+      await gate
+      return write(bytes)
+    }
+    original.chunk(offer.id, 0, offer.size)
+    const middle = attach('B', key)
+    middle.packet({ type: 'resync', id: offer.id })
+    const current = attach('B', key)
+    current.packet({ type: 'ready', id: offer.id }) // wrong direction
+    current.packet({ type: 'resync', id: offer.id })
+    original.packet({ type: 'cancel', id: offer.id })
+    middle.chunk(offer.id, 0, offer.size)
+    const types = (channel: typeof current) => channel.messages.map((m) => JSON.parse(m).type)
+    const before = [job.cursor, job.info.bytes, job.info.status, types(current)]
+    release()
+    await job.writes
+    const expected = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(32 + offer.size)))
+    const sum = btoa(String.fromCharCode(...expected))
+    const checkpoint = JSON.parse(current.messages.at(-1)!)
+    const verified = checkpoint.id === offer.id && checkpoint.sum === sum
+    const resume = { type: 'resume', id: offer.id, bytes: offer.size, sum, paused: false }
+    middle.packet(resume)
+    const stale = job.info.status
+    current.packet(resume)
+    current.packet({ type: 'end', id: offer.id, sum })
+    await job.writes
+    const after = [job.info.status, job.info.bytes, job.info.blob?.size, types(middle), types(current)]
+    owner.close()
+    return { before, stale, verified, offset: checkpoint.bytes, after }
+  })
+  expect(result).toEqual({
+    before: [8, 0, 'reconnecting', ['ready']],
+    stale: 'reconnecting',
+    verified: true,
+    offset: 8,
+    after: ['complete', 8, 8, ['ready'], ['ready', 'checkpoint', 'ack']],
+  })
+  await expect.poll(() => cachedFiles(page)).toEqual([])
+})
