@@ -11,10 +11,10 @@
 - C [会话生命周期](evidence/C.md) · C1–C4 通过
 - D [消息与业务](evidence/D.md) · D0–D3d 通过
 - E [跨端与边界](evidence/E.md) · E1–E6 通过
-- F [总体验收](evidence/F.md) · F4 基线失败已记录，F5–F6 通过，F7 待复验
+- F [总体验收](evidence/F.md) · F7 归档 563/563，首次 IPv6 失败另记，待最终交接
 
-## F7 · 最终候选独立验证
+## F8 · 本地报告和恢复核验
 
-主执行者只改 F 和进度。398fef0 是最终测试候选，产品最后提交 e15ee55。先看总差异并核对原分支，用 npm ls、Prettier、gofmt、node --test、Rust fmt/test/Clippy/build 和独立 git archive 的语言、类型、构建、Go test/vet/race、Windows x64 交叉编译重新验证。随后独占浏览器，以同版服务和 coturn、1 worker、--forbid-only 全量覆盖 F5 新断言，WEAVORA_TEST_SESSION_MINUTES=32 额外覆盖活跃临时登录跨过初始 30 分钟空闲期限。保持原测试及原有计时策略，全量记录每次结果。复核报告、风险、现场清单和回退步骤后结束。
+仅由主执行者维护 docs/STATUS.md 交接段、本进度与 evidence/F.md。汇总固定基线、最终实现和测试版本、指标、原有风险、人工验收与按提交回退清单，复核 Git 历史、引用和暂存内容。确认最终交接只有文档，原分支不动，再于仓库外生成包含两个本地分支的 Git bundle，在临时空目录检查恢复。禁止实际回退、合并、推送或部署。
 
-首轮 2ea3193 完整套件 561/562，移动主持隐藏 IPv6 的额外尝试在基线也复现。已做独立计时对照，保留失败。F6 15 分钟、5 MiB 大厅、五组文件专项（含完整跨 4 GiB）均通过。见 [F](evidence/F.md)。6 项脚本选配环境、Linux 386 执行、Windows 真机和真实跨网尚缺。
+F4 首轮 561/562，隐藏 IPv6 额外轮次在原始基线和候选均复现。F5–F7 通过。仍缺真实 Windows、跨网、Linux 386 运行和 6 个选配脚本检查。详见 [F](evidence/F.md)。

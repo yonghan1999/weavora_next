@@ -139,3 +139,35 @@ UDP 32/32，324.0 秒。名单脚本确认 32 项唯一、无失败、跳过、�
 | --game | 4296016009 / 262690 | 750.554 | 37443 / 37443 | 5.3 | 通过 |
 
 5 组都以同一份 RTC 模块代码运行，进程正常退出，检查临时目录没有遗留测试配置。完整文件为 4 GiB 加 1 MiB 和 137 字节，在 2 GiB、4 GiB 处跨界，实际下载与源的 SHA-256 均为 `9563a3627bfa9a4ccb49656849c44bab91c478d1a073e4887889d0255ccbd40d`。平均 5.459 MiB/s。游戏并发时 37414 个回包在 100 ms 以内，29 个超过 100 ms，最长 280 ms。全程合成载荷，无真实网卡、运营商网络或系统保存窗口结论。
+
+## F7 · 独立归档复验 398fef0
+
+从 0610ce4 到最终测试候选，共 68 文件。逐一检查 29 个代码、测试、工具提交，后继交接均含对应 SHA。候选之后仅更新本轮记录。版本、依赖、锁文件、AGENTS.md、CI、安装和发布配置均未修改。所有命令在本地完成，使用 [范围](../REFACTOR_SCOPE.md) 的既有工具与锁定依赖。Cargo 离线，Go 使用 GOPROXY=off。
+
+| 范围和命令 | 最终复验结果 |
+| --- | --- |
+| 工作树 `git diff --check 0610ce4..HEAD`、`npm ls --depth=0`、`node --check scripts/architecture-report.mjs`、`node --test scripts/architecture-report.test.mjs` | 均通过，工具 2/2 |
+| 对本轮更改的 50 个 TS/TSX/MJS 文件用 `node_modules/.bin/prettier --check`，6 个 Go 文件用 `gofmt -l` | 均通过，gofmt 无输出 |
+| `cargo fmt --manifest-path server/Cargo.toml --check`、`cargo clippy --locked --manifest-path server/Cargo.toml --all-targets -- -D warnings`、`cargo test --locked --manifest-path server/Cargo.toml`、`cargo build --locked --manifest-path server/Cargo.toml` | 全过，Rust 81/81，0 忽略 |
+| 下列检查用 `git archive 398fef0` 新归档，链接既有 node_modules，`npm run check:languages`、`npm run check:tests`、`npm run build` | 通过。1396 / 1457，含 tsc --noEmit。Vite 仍有大块警告，入口从 935.78 到 940.00 kB，gzip 从 309.30 到 311.56 kB，分别增加 4.22、2.26 kB |
+| `go test -count=1 ./...`、`go vet ./...`、`go -C server/bench test ./...`、`WEAVORA_BROWSER_TEST=1 go test -race -count=1 -json ./...` | 全过，竞态模式 7 个有测试的包，49 个顶层项，0 个测试跳过或失败。cmd/signald、internal/game/driver、bench 无单测 |
+| 指定 GOOS=windows、GOARCH=amd64、CGO_ENABLED=0 运行 `go test -c -o "$CHECK_DIR/f7-win/" ./...` 及 `go vet ./...` | 通过，7 个测试程序。仅交叉编译与静态检查，未执行 |
+
+### 最终浏览器套件
+
+归档内 461 个跟踪文件的内容逐个对照 Git 对象，全部相符。继续使用 F4 同一工具链，WEAVORA_SIGNAL_BIN 指向刚刚构建的主站。本次不并行运行其他套件或构建。目标是让 F5 新断言经过完整测试顺序，并检查临时登录跨过初始空闲期限后的活跃状态。
+
+```sh
+export WEAVORA_TEST_PORT=5273 WEAVORA_TEST_SESSION_MINUTES=32
+npm test -- --list --forbid-only
+PLAYWRIGHT_JSON_OUTPUT_FILE="$CHECK_DIR/f7-all.json" node tests/with-coturn.mjs \
+  --workers=1 --forbid-only --output="$CHECK_DIR/f7-all-out" --reporter=list,json
+```
+
+额外启用的是原有 club-soak。测试夹具调用 login 时沿用 `remember=false`，主站 account.rs 的 IDLE 为 30 分钟，由客户端正常轮询维持活跃。本项 1/1，实测 1920 秒、128 次采样，双方原连接、游戏地址、租约代次和音频接收均正常，模拟游戏与聊天双向到达，末次收到 95851 与 95859 个音频包。最后双方均能从主站查询在线房间。只验证活跃期间的续期。
+
+2026-12-26 04:34 UTC 启动，3642.1 秒，退出码 0。**79 文件 563/563 通过**。解析 list 与 JSON，以文件、分组和测试标题组成多重集合，核对每个 spec 只有一项、预期为 passed、只有一次结果、retry=0 且实际 passed，运行器错误、失败、跳过、重试、缺项均为 0。测试后归档 461 个跟踪文件仍与 Git 完全一致。
+
+- 包含原始 529 项、新增 33 项常规测试、原有可选长会话 1 项。F4 与本次的默认部分清单一致，均无原始用例消失。F5 只加强现有断言。独立 TURN 名单的 32 个标题在本轮也各有 1 项。
+- 按目录计 account 37、chat 7、files 46、game 25、invites 41、media 49、network 159、relay 40、rooms 54、rtc 64、ui 41。单独启用的跨 4 GiB 文件及大厅 5 MiB 测试不重复计入。
+- 家庭与移动主持隐藏 IPv6 在本轮分别 4.5、3.7 秒通过。F4 首轮及两版原样复现的失败仍需保留，未修复或放宽这个时序约束。
