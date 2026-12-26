@@ -45,3 +45,20 @@ export function transferAction(direction: Direction, status: TransferStatus, typ
   if (moving && type === 'progress') return type
   if (status === 'pending' && (type === 'accept' || type === 'reject' || type === 'busy')) return type
 }
+
+// Only the envelope is trusted here. A grant can carry a signed manifest.
+// All payload fields remain unknown until the command's own checks run.
+export type FileCommand = Readonly<{ id: string } & Record<string, unknown>>
+
+export function readFileCommand(data: unknown): FileCommand | undefined {
+  if (typeof data !== 'string' || data.length > 4096) return
+  let packet
+  try {
+    packet = JSON.parse(data)
+  } catch {
+    return
+  }
+  if (typeof packet?.id !== 'string' || !/^[\w-]{22}$/.test(packet.id)) return
+  if (data.length > 1024 && packet.type !== 'assistGrant') return
+  return packet
+}

@@ -38,9 +38,13 @@ interface Grant {
   hashes: string[]
   sum: string
 }
-export function offerFor(value: Partial<AssistOffer> | null | undefined, size: number) {
+export function offerFor(value: unknown, size: number) {
   if (
     value &&
+    typeof value === 'object' &&
+    'group' in value &&
+    'other' in value &&
+    'seed' in value &&
     eligibleSize(size) &&
     token(value.group) &&
     token(value.other) &&
@@ -153,8 +157,8 @@ export class AssistedCopy {
     wire: string,
     name: string,
     size: number,
-    body: string,
-    signature: string,
+    body: unknown,
+    signature: unknown,
   ) {
     if (
       !this.live() ||
@@ -208,10 +212,10 @@ export class AssistedCopy {
     })
   }
   private acknowledged = -1
-  stored(index: number) {
+  stored(index: unknown) {
     if (index === this.acknowledged + 1 && this.sent.has(index)) this.acknowledged = index
   }
-  async supply(index: number) {
+  async supply(index: unknown) {
     const g = this.manifest,
       file = this.seedFile
     if (
@@ -291,8 +295,8 @@ export class AssistedCopy {
     }
   }
   private available = 0
-  have(mask: number) {
-    if (Number.isInteger(mask) && mask > 0 && mask <= 65535) this.available = mask
+  have(mask: unknown) {
+    if (typeof mask === 'number' && Number.isInteger(mask) && mask > 0 && mask <= 65535) this.available = mask
   }
   async collect(
     accepted: () => boolean,

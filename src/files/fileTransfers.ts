@@ -1,8 +1,10 @@
 import {
   activeStatus,
+  readFileCommand,
   recoveryReply,
   transferAction,
   type Direction,
+  type FileCommand,
   type TransferStatus,
 } from './fileControl'
 import { validFile as valid } from './fileName'
@@ -182,7 +184,7 @@ export class FileTransfers {
     if (!this.control(job, 'assistPlain')) return this.fail(job, t(disconnected))
     this.begin(job)
   }
-  private grant(job: Job, body: string, signature: string) {
+  private grant(job: Job, body: unknown, signature: unknown) {
     const { info, copy } = job,
       offer = info.assist
     if (
@@ -303,153 +305,175 @@ export class FileTransfers {
         }
         return this.chunk(peer, data)
       }
-      if (typeof data !== 'string' || data.length > 4096) return
-      let packet
-      try {
-        packet = JSON.parse(data)
-      } catch {
-        return
-      }
-      if (typeof packet?.id !== 'string' || !/^[\w-]{22}$/.test(packet.id)) return
-      const { id, type, name, size, sum, bytes } = packet
-      if (data.length > 1024 && type !== 'assistGrant') return
-      if (type === 'assistRevoke') {
-        const target = this.assistant(peer, id)
-        if (target?.info.assist?.seed) this.revoke(target.info.id)
-        return
-      }
-      if (type === 'assistPull' || type === 'assistHave' || type === 'assistStored') {
-        const target = this.assistant(peer, id)
-        if (!target || !commands.take(1, 10)) return
-        if (
-          type === 'assistPull' &&
-          target.info.assist?.seed &&
-          target.copy &&
-          !this.serving &&
-          !this.busy('send')
-        ) {
-          this.serving = true
-          void target.copy
-            .supply(packet.index)
-            .catch(() => this.revoke(target.info.id))
-            .finally(() => {
-              this.serving = false
-            })
-        }
-        if (type === 'assistHave' && !target.info.assist?.seed) target.copy?.have(packet.mask)
-        if (type === 'assistStored' && target.info.assist?.seed) target.copy?.stored(packet.index)
-        return
-      }
+      const packet = readFileCommand(data)
+      if (!packet) return
+      const { id, type } = packet
+      // Assist groups have their own IDs. They are bound to a consenting
+      // recipient on this channel, independently of normal file wire IDs.
+      if (
+        type === 'assistRevoke' ||
+        type === 'assistPull' ||
+        type === 'assistHave' ||
+        type === 'assistStored'
+      )
+        return this.groupCommand(peer, packet, commands)
       const job = this.lookup(peer, id)
       if (type === 'offer') {
-        if (job || !valid(name, size) || !offers.take(1, 2)) return
-        if (this.busy('receive', peer) || !this.space()) {
-          this.post(peer, { type: 'busy', id })
-          return
-        }
-        const offer = offerFor(packet.assist, size)
-        const eligible =
-          offer &&
-          offer.other !== peer &&
-          this.route(peer) &&
-          this.route(offer.other) &&
-          !this.assistant(offer.other, offer.group)
-        this.add(peer, id, name, size, undefined, eligible ? offer : undefined)
+        if (!job) this.receiveOffer(peer, packet, offers)
         return
       }
       if (!job) return
-      const { direction, status } = job.info
-      if (type === 'assistGrant') return this.grant(job, packet.body, packet.signature)
-      if (type === 'assistStop' && job.info.assist && commands.take(1, 5)) {
-        if (job.info.assist.seed) this.releaseAssist(job)
-        else if (job.seed?.consent) {
-          this.control(job.seed, 'assistStop')
-          this.releaseAssist(job.seed)
-        }
-        this.emit()
-        return
+      if (typeof type === 'string' && type.startsWith('assist'))
+        return this.assistCommand(job, packet, commands)
+      this.transferCommand(job, packet, channel, commands)
+    }
+  }
+
+  private groupCommand(peer: string, packet: FileCommand, commands: Budget) {
+    const { type, id } = packet
+    const target = this.assistant(peer, id)
+    if (type === 'assistRevoke') {
+      if (target?.info.assist?.seed) this.revoke(target.info.id)
+      return
+    }
+    if (!target || !commands.take(1, 10)) return
+    if (
+      type === 'assistPull' &&
+      target.info.assist?.seed &&
+      target.copy &&
+      !this.serving &&
+      !this.busy('send')
+    ) {
+      this.serving = true
+      void target.copy
+        .supply(packet.index)
+        .catch(() => this.revoke(target.info.id))
+        .finally(() => {
+          this.serving = false
+        })
+    }
+    if (type === 'assistHave' && !target.info.assist?.seed) target.copy?.have(packet.mask)
+    if (type === 'assistStored' && target.info.assist?.seed) target.copy?.stored(packet.index)
+  }
+
+  private receiveOffer(peer: string, packet: FileCommand, offers: Budget) {
+    const { id, name, size } = packet
+    if (typeof name !== 'string' || typeof size !== 'number' || !valid(name, size) || !offers.take(1, 2))
+      return
+    if (this.busy('receive', peer) || !this.space()) {
+      this.post(peer, { type: 'busy', id })
+      return
+    }
+    const offer = offerFor(packet.assist, size)
+    const eligible =
+      offer &&
+      offer.other !== peer &&
+      this.route(peer) &&
+      this.route(offer.other) &&
+      !this.assistant(offer.other, offer.group)
+    this.add(peer, id, name, size, undefined, eligible ? offer : undefined)
+  }
+
+  private assistCommand(job: Job, packet: FileCommand, commands: Budget) {
+    const { type, bytes, sum } = packet
+    const { direction } = job.info
+    if (type === 'assistGrant') return this.grant(job, packet.body, packet.signature)
+    if (type === 'assistStop' && job.info.assist && commands.take(1, 5)) {
+      if (job.info.assist.seed) this.releaseAssist(job)
+      else if (job.seed?.consent) {
+        this.control(job.seed, 'assistStop')
+        this.releaseAssist(job.seed)
       }
-      if (type === 'assistPlain' && direction === 'receive' && job.consent && !job.granting) {
-        this.releaseAssist(job)
-        this.emit()
-        return
+      this.emit()
+      return
+    }
+    if (type === 'assistPlain' && direction === 'receive' && job.consent && !job.granting) {
+      this.releaseAssist(job)
+      this.emit()
+      return
+    }
+    if (
+      type === 'assistSaved' &&
+      direction === 'send' &&
+      job.info.assisting &&
+      packet.index === (job.storedBlocks ?? 0) &&
+      packet.index < 16
+    ) {
+      job.storedBlocks = packet.index + 1
+      this.progress(job)
+      return
+    }
+    if (type === 'assistPrefix' && job.info.assisting && direction === 'send' && active(job)) {
+      if (typeof bytes !== 'number') return this.fail(job, t(invalid))
+      const hash = job.checkpoints.get(bytes)
+      if (!hash || checksum(hash) !== sum) return this.fail(job, t(invalid))
+      job.assistLimit = undefined
+      job.cursor = job.info.bytes = job.info.assistedBytes = bytes
+      job.hash = hash
+      job.checkpoints.clear()
+      job.checkpoints.set(bytes, hash)
+      this.releaseAssist(job)
+      return this.begin(job)
+    }
+  }
+
+  private transferCommand(job: Job, packet: FileCommand, channel: RTCDataChannel, commands: Budget) {
+    const { type, bytes, sum } = packet
+    const { direction, status } = job.info
+    // ICE can briefly disconnect on just one end. A receiver announces
+    // readiness, then waits for the sender's ordered barrier before
+    // reporting its checkpoint. This also handles an early, lost resync.
+    if (type === 'resync' || type === 'ready') {
+      if (!job.key || job.key !== this.devices.get(job.info.peer) || !commands.take(1, 5)) return
+      const reply = recoveryReply(direction, status, type)
+      if (!reply) return
+      if (reply === 'ack' || reply === 'cancel') this.control(job, reply)
+      else {
+        this.suspend(job)
+        if (reply === 'resync') this.control(job, reply)
+        else this.checkpoint(job, channel)
       }
+      return
+    }
+    const action = transferAction(direction, status, type)
+    if (action === 'checkpoint' || action === 'resume')
+      return this.recover(job, action, bytes, sum, packet.paused)
+    if (action === 'pause' || action === 'continue') {
+      if (!job.finishing && job.remotePaused !== (action === 'pause')) {
+        if (!commands.take(1, 5)) return this.fail(job, t(invalid))
+        job.remotePaused = action === 'pause'
+        this.pauseChanged(job)
+      }
+      return
+    }
+    if (action === 'cancel') this.finish(job, 'cancelled')
+    else if (action === 'fail') this.finish(job, 'failed', t('对方未能完成传输'))
+    else if (action === 'ack' && job.finishing) this.finish(job, 'complete')
+    else if (action === 'progress') {
       if (
-        type === 'assistSaved' &&
-        direction === 'send' &&
-        job.info.assisting &&
-        packet.index === (job.storedBlocks ?? 0) &&
-        packet.index < 16
+        typeof bytes === 'number' &&
+        Number.isSafeInteger(bytes) &&
+        bytes > job.cursor &&
+        bytes <= job.info.bytes &&
+        job.checkpoints.has(bytes)
       ) {
-        job.storedBlocks = packet.index + 1
-        this.progress(job)
-        return
+        job.cursor = bytes
+        job.pacer?.acknowledged(performance.now(), bytes)
+        for (const n of job.checkpoints.keys()) if (n < bytes) job.checkpoints.delete(n)
       }
-      if (type === 'assistPrefix' && job.info.assisting && direction === 'send' && active(job)) {
-        const hash = job.checkpoints.get(bytes)
-        if (!hash || checksum(hash) !== sum) return this.fail(job, t(invalid))
-        job.assistLimit = undefined
-        job.cursor = job.info.bytes = job.info.assistedBytes = bytes
-        job.hash = hash
-        job.checkpoints.clear()
-        job.checkpoints.set(bytes, hash)
-        this.releaseAssist(job)
-        return this.begin(job)
-      }
-      // ICE can briefly disconnect on just one end. A receiver announces
-      // readiness, then waits for the sender's ordered barrier before
-      // reporting its checkpoint. This also handles an early, lost resync.
-      if (type === 'resync' || type === 'ready') {
-        if (!job.key || job.key !== this.devices.get(peer) || !commands.take(1, 5)) return
-        const reply = recoveryReply(direction, status, type)
-        if (!reply) return
-        if (reply === 'ack' || reply === 'cancel') this.control(job, reply)
-        else {
-          this.suspend(job)
-          if (reply === 'resync') this.control(job, reply)
-          else this.checkpoint(job, channel)
-        }
-        return
-      }
-      const action = transferAction(direction, status, type)
-      if (action === 'checkpoint' || action === 'resume')
-        return this.recover(job, action, bytes, sum, packet.paused)
-      if (action === 'pause' || action === 'continue') {
-        if (!job.finishing && job.remotePaused !== (action === 'pause')) {
-          if (!commands.take(1, 5)) return this.fail(job, t(invalid))
-          job.remotePaused = action === 'pause'
-          this.pauseChanged(job)
-        }
-        return
-      }
-      if (action === 'cancel') this.finish(job, 'cancelled')
-      else if (action === 'fail') this.finish(job, 'failed', t('对方未能完成传输'))
-      else if (action === 'ack' && job.finishing) this.finish(job, 'complete')
-      else if (action === 'progress') {
-        if (
-          Number.isSafeInteger(bytes) &&
-          bytes > job.cursor &&
-          bytes <= job.info.bytes &&
-          job.checkpoints.has(bytes)
-        ) {
-          job.cursor = bytes
-          job.pacer?.acknowledged(performance.now(), bytes)
-          for (const n of job.checkpoints.keys()) if (n < bytes) job.checkpoints.delete(n)
-        }
-      } else if (action === 'reject') this.finish(job, 'rejected')
-      else if (action === 'busy') this.finish(job, 'failed', t('对方正在传输其他文件，请稍后重试'))
-      else if (action === 'accept') {
-        job.checkpoints.set(job.info.bytes, job.hash)
-        job.consent = !!job.info.assist && packet.assist === true
-        if (job.seed && job.consent) void this.startAssisted(job).catch(() => this.fail(job, t(invalid)))
-        else this.begin(job)
-      } else if (action === 'invalid') this.fail(job, t(invalid))
-      else if (action === 'end') {
-        if (job.finishing || job.cursor !== job.info.size || typeof sum !== 'string')
-          return this.fail(job, t(invalid))
-        job.finishing = true
-        job.writes = job.writes.then(() => this.verify(job, sum)).catch(() => this.fail(job, t(storageError)))
-      }
+    } else if (action === 'reject') this.finish(job, 'rejected')
+    else if (action === 'busy') this.finish(job, 'failed', t('对方正在传输其他文件，请稍后重试'))
+    else if (action === 'accept') {
+      job.checkpoints.set(job.info.bytes, job.hash)
+      job.consent = !!job.info.assist && packet.assist === true
+      if (job.seed && job.consent) void this.startAssisted(job).catch(() => this.fail(job, t(invalid)))
+      else this.begin(job)
+    } else if (action === 'invalid') this.fail(job, t(invalid))
+    else if (action === 'end') {
+      if (job.finishing || job.cursor !== job.info.size || typeof sum !== 'string')
+        return this.fail(job, t(invalid))
+      job.finishing = true
+      job.writes = job.writes.then(() => this.verify(job, sum)).catch(() => this.fail(job, t(storageError)))
     }
   }
 
@@ -512,12 +536,13 @@ export class FileTransfers {
     })
   }
 
-  private recover(job: Job, type: 'checkpoint' | 'resume', bytes: number, sum: string, paused: boolean) {
+  private recover(job: Job, type: 'checkpoint' | 'resume', bytes: unknown, sum: unknown, paused: unknown) {
     const { info } = job
     if (
       !job.key ||
       job.key !== this.devices.get(info.peer) ||
       typeof paused !== 'boolean' ||
+      typeof bytes !== 'number' ||
       !Number.isSafeInteger(bytes)
     )
       return this.fail(job, t(invalid))

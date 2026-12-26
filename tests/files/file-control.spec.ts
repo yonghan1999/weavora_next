@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { activeStatus, recoveryReply, transferAction, type TransferStatus } from '../../src/files/fileControl'
+import {
+  activeStatus,
+  readFileCommand,
+  recoveryReply,
+  transferAction,
+  type TransferStatus,
+} from '../../src/files/fileControl'
 
 const active = ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'] as const
 const final = ['complete', 'rejected', 'cancelled', 'failed'] as const
@@ -63,4 +69,25 @@ test('a recovery barrier cannot bypass direction, consent or a terminal decision
   }
   expect(recoveryReply('receive', 'complete', 'resync')).toBe('ack')
   expect(recoveryReply('send', 'complete', 'ready')).toBeUndefined()
+})
+
+test('only a signed-grant envelope has the larger size limit and payloads are left for the owner', () => {
+  const id = 'x'.repeat(22)
+  const command = (type: string, length: number) => JSON.stringify({ id, type }).padEnd(length)
+  expect(readFileCommand(command('offer', 1024))).toEqual({ id, type: 'offer' })
+  expect(readFileCommand(command('assistGrant', 4096))).toEqual({ id, type: 'assistGrant' })
+  for (const bad of [
+    command('offer', 1025),
+    command('assistHave', 1025),
+    command('assistGrant', 4097),
+    null,
+    new ArrayBuffer(64),
+    'null',
+    '{',
+    '{}',
+    ...[id + 'x', id.slice(1), id.slice(1) + '/', 1].map((id) => JSON.stringify({ id })),
+  ])
+    expect(readFileCommand(bad)).toBeUndefined()
+  const malformed = { id, type: 'resume', bytes: '0', paused: 0, sum: [] }
+  expect(readFileCommand(JSON.stringify(malformed))).toEqual(malformed)
 })
