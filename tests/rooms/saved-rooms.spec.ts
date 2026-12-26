@@ -287,3 +287,86 @@ test('only the owner can edit the announcement and locked themes never override 
   await enter(page, '云上小队', false)
   await expect(page.locator('.party-announcement')).toContainText('周六晚八点集合')
 })
+
+async function callProbe(page: Page) {
+  return page.evaluateHandle(async () => {
+    const leasePath = '/src/rooms/roomLease.ts'
+    const voicePath = '/src/media/audio.ts'
+    const { RoomLease }: typeof import('../../src/rooms/roomLease') = await import(leasePath)
+    const { Voice }: typeof import('../../src/media/audio') = await import(voicePath)
+    const handlers: Parameters<typeof RoomLease.prototype.attach>[1][] = []
+    const attach = RoomLease.prototype.attach
+    RoomLease.prototype.attach = function (room, events) {
+      handlers.push(events)
+      attach.call(this, room, events)
+    }
+    let stopped = 0
+    const close = Voice.prototype.close
+    Voice.prototype.close = function () {
+      stopped++
+      close.call(this)
+    }
+    return {
+      handlers,
+      counts: () => [handlers.length, stopped],
+    }
+  })
+}
+
+test('removal stops the current call while an old membership event cannot stop or reopen its replacement', async ({
+  page,
+  club,
+}) => {
+  await club.register(page, 'session-events@example.test', '新叶')
+  const probe = await callProbe(page)
+  await create(page, '小径')
+  await leave(page)
+  await enter(page, '小径', false)
+  expect(await probe.evaluate((p) => p.counts())).toEqual([2, 1])
+  await probe.evaluate(({ handlers }) => {
+    handlers[0].updated()
+    handlers[0].reconnect()
+    handlers[0].removed('旧房间已移除')
+  })
+  await expect(page.locator('.roomname h2')).toHaveText('小径')
+  expect(await page.locator('.toast').count()).toBe(0)
+  expect(await probe.evaluate((p) => p.counts())).toEqual([2, 1])
+  await probe.evaluate(({ handlers }) => handlers[1].removed('当前房间已移除'))
+  await expect(page.locator('.toast')).toContainText('当前房间已移除')
+  await expect(page.locator('.roomname, .sqDock')).toHaveCount(0)
+  await probe.evaluate(({ handlers }) => handlers[1].removed('重复移除'))
+  expect(await probe.evaluate((p) => p.counts())).toEqual([2, 2])
+  await expect(page.locator('.toast')).toContainText('当前房间已移除')
+})
+
+test('failed startup closes the microphone, releases the host lease and allows an explicit new call', async ({
+  page,
+  club,
+}) => {
+  await club.register(page, 'session-rollback@example.test', '竹林')
+  const probe = await callProbe(page)
+  await page.evaluate(async () => {
+    const path = '/src/rtc/rtc.ts'
+    const { Room }: typeof import('../../src/rtc/rtc') = await import(path)
+    const create = Room.prototype.create
+    Room.prototype.create = function () {
+      Room.prototype.create = create
+      throw Error('模拟建房中断')
+    }
+  })
+  await button(page, '创建小队').click()
+  await page.getByLabel('小队名称').fill('星光')
+  await button(page, '创建并进入').click()
+  await page.getByTitle('创建房间', { exact: true }).click()
+  await page.getByLabel('房间名称').fill('一号')
+  const released = page.waitForResponse('**/v1/rooms/release')
+  await button(page, '创建并进入').click()
+  await expect(page.locator('.toast')).toContainText('模拟建房中断')
+  expect((await released).ok()).toBe(true)
+  expect(await probe.evaluate((p) => p.counts())).toEqual([1, 1])
+  await expect(page.locator('.roomname, .sqDock')).toHaveCount(0)
+  await connectVoice(page, '二号')
+  await expect(page.locator('.roomname h2')).toHaveText('二号')
+  await expect(page.getByTitle('打开麦克风')).toBeVisible()
+  expect(await probe.evaluate((p) => p.counts())).toEqual([2, 1])
+})

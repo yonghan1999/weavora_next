@@ -28,13 +28,12 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react'
-import { Voice } from './media/audio'
 import { PlayerGuide } from './ui/PlayerGuide'
 import type { GameState } from './game/linkStatus'
 import { GameHelp } from './game/GameHelp'
 import { GameAddresses } from './invites/RoomLink'
 import { cleanFileCache } from './files/fileStorage'
-import { Room, deviceId } from './rtc/rtc'
+import { deviceId } from './rtc/rtc'
 import { Preferences } from './ui/Preferences'
 import { parseSignalInvite } from './invites/inviteLink'
 import { isPartyInvite, playerInvite } from './invites/playerInvite'
@@ -45,7 +44,7 @@ import type { ConnectionIssue } from './contract'
 import { ConnectionProblem, Invite, Scan, Waiting, AddressHint } from './invites/invitations'
 import { readConnectionReport } from './network/ConnectionReport'
 import { RoomView } from './rooms/RoomView'
-import { emptyLAN, GameLink, type LAN, localIPv6, native, post } from './platform'
+import { emptyLAN, GameLink, type LAN, native, post } from './platform'
 import { Avatar, err, Modal, readSettings, type Settings, Title, Toggle } from './shared'
 import {
   type AccountClient,
@@ -63,6 +62,7 @@ import { JoinClub, NewRoom, RoomManager } from './rooms/ClubRooms'
 import { FriendsPanel, useFriends } from './account/Friends'
 import { clearAccountHistory } from './chat/chatHistory'
 import { RoomLease } from './rooms/roomLease'
+import { startCall, type Session } from './session/startCall'
 import { CallLifecycle } from './session/callLifecycle'
 import { useSoundThemes } from './media/soundThemes'
 import { languageSnapshot, locale, onLanguageChange, t } from './i18n'
@@ -95,7 +95,6 @@ type Panel =
   | 'leave'
   | 'game'
   | ''
-type Session = { room: Room; voice: Voice; broadcast: boolean; lease?: RoomLease }
 function App() {
   const language = useSyncExternalStore(onLanguageChange, languageSnapshot)
   const [local, save] = useState(readSettings)
@@ -448,87 +447,42 @@ function App() {
       if (!invalidInvite) open('number')
       return
     }
-    let voice: Voice | undefined
-    try {
-      // Cross-network automatic invitations never inherit an open microphone.
-      if (!lease && !host && invalidInvite) return
-      if (approved && p.lanMode) return
-      const mute = !!lease || (!host && muteOnJoin)
-      voice = new Voice(mute ? { ...p, muted: true } : p, notice, (muted) => {
-        const active = calls.current
-        if (active?.voice === voice) active?.room.flags({ muted })
-      })
-      setFailedReport('')
-      const room: Room = new Room(
-        p,
-        {
-          stun: p.lanMode
-            ? lease
-              ? servers(client.profile.network?.stun ?? defaultStun)
-              : []
-            : servers(p.stun),
-          localIPv6: native && p.discoverIPv6 && (lease || !p.lanMode) ? localIPv6 : undefined,
-          server: lease || !p.lanMode ? client.center : '',
-          center: client.center,
-          signalTicket: lease || !p.lanMode ? (url) => signalTicket(client, url) : undefined,
-          lan: !lease && discovery ? lan.local : '',
-          allowLocal: !lease && p.lanMode,
-          ...lease?.network(),
-          track: voice.track,
-          voiceQuality: p.voiceQuality,
-        },
-        () => {
-          if (calls.current?.room === room) {
-            lease?.changed()
-            redraw((v) => v + 1)
-          }
-        },
-        (id, track) => voice?.remote(id, track),
-        (id, bytes) => {
-          if (calls.current?.room === room) game.current?.receive(id, bytes)
-        },
-      )
-      calls.attach({ room, voice, broadcast: !lease && host && broadcast, lease })
-      lease?.attach(room, {
-        updated: () => {
-          if (calls.current?.room === room) redraw((n) => n + 1)
-        },
-        reconnect: () => {
-          if (calls.current?.room !== room) return
+    if (!lease && !host && invalidInvite) return
+    if (approved && p.lanMode) return
+    startCall(
+      calls,
+      { client, prefs: p, lan: discovery ? lan.local : '' },
+      lease
+        ? { lease, host, fallbackInvite: approved || joinText }
+        : host
+          ? { host, name, max, password, broadcast }
+          : {
+              host,
+              invite: approved || joinText,
+              password,
+              guestFirst: guestFirst && manualWAN,
+              mute: muteOnJoin,
+            },
+      {
+        notice,
+        failed: (error) => notice(err(error)),
+        clearFailure: () => setFailedReport(''),
+        updated: () => redraw((n) => n + 1),
+        game: (id, bytes) => game.current?.receive(id, bytes),
+        reconnect: (source) => {
           void leave()
           notice(t('队友的连接发生变化，正在重新进入房间。'))
-          void enter(lease.details.room, { ...lease.details.room, kind: 'voice' }, lease.roomId)
+          void enter(source.details.room, { ...source.details.room, kind: 'voice' }, source.roomId)
         },
         removed: (message) => {
-          if (calls.current?.room !== room) return
           void leave()
           notice(message)
         },
-      })
-      setJoinMuted(mute)
-      room.flags({ muted: true, deaf: p.deaf })
-      if (host) {
-        if (lease) room.create(lease.details.room.name, lease.details.room.max)
-        else room.create(name, max, password)
-      } else
-        void room
-          .join(
-            lease?.invite || approved || joinText,
-            lease ? '' : password,
-            !lease && guestFirst && manualWAN,
-          )
-          .catch((e) => {
-            if (calls.current?.room === room) notice(err(e))
-          })
-      setJoin('')
-      close()
-    } catch (e) {
-      void lease?.close()
-      close()
-      voice?.close()
-      calls.abortStart(voice)
-      notice(err(e))
-    }
+        joinMuted: setJoinMuted,
+        started: () => setJoin(''),
+        close,
+      },
+    )
   }
   useEffect(() => {
     if (!native) return
