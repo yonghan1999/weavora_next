@@ -61,3 +61,7 @@ Rust 80 通过，Go 7 个有测试的包通过，bench 与另 2 个包无测试�
 ## A2 · 授权迟到保护 e5aa6d3
 
 `npm run check:tests`、`npm test -- tests/ui/link-status.spec.ts tests/game/game-probe.spec.ts tests/ui/desktop-locale.spec.ts --workers=2 --forbid-only` 通过 13/13，含新增 1 项。用虚拟时钟和 WebSocket 代理保存已派发的回调。手动取消、超时和退出后回放连接中、成功与关闭，新授权和重进状态不受影响。只计本人点击产生的 3 个请求，模拟桌面桥，未触发 UAC。
+
+## A3 · 写盘与续传保护 f54371c
+
+`npm run check:tests`、`npm test -- tests/files/file-transfers.spec.ts --workers=1 --forbid-only` 通过 19/19，新增 1 项。暂停时钟，阻塞 Chromium OPFS 写入，同时两次换通道。仅最终通道在写入完成后收到 8 字节和独立复算的前缀摘要。过期取消、错误方向与旧通道续传均无效，最终只确认一次，文件清理通过。A 共新增 7 项，均先在原始产品实现上通过。
