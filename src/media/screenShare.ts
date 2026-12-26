@@ -1,16 +1,14 @@
 import { t } from '../i18n'
 import { nonce } from '../rtc/rtcIdentity'
 import { Budget } from '../relay/relaySwitch'
-
-// Video bitrate limits in bits/s, per recipient and across all invited peers.
-export const screenQualities = {
-  '480p15': { width: 854, height: 480, fps: 15, bitrate: 800_000, total: 2_000_000 },
-  '720p15': { width: 1280, height: 720, fps: 15, bitrate: 1_500_000, total: 4_000_000 },
-  '720p30': { width: 1280, height: 720, fps: 30, bitrate: 3_000_000, total: 8_000_000 },
-  '1080p30': { width: 1920, height: 1080, fps: 30, bitrate: 6_000_000, total: 12_000_000 },
-} as const
-export type ScreenQuality = keyof typeof screenQualities
-export const defaultScreenQuality: ScreenQuality = '720p15'
+import {
+  defaultScreenQuality,
+  screenQualities,
+  type ScreenActions,
+  type ScreenQuality,
+  type ScreenState,
+} from './screenContract'
+export { defaultScreenQuality, screenQualities, type ScreenQuality, type ScreenState } from './screenContract'
 
 function constraints(quality: ScreenQuality) {
   const { width, height, fps } = screenQualities[quality]
@@ -21,19 +19,6 @@ function captureScale(track: MediaStreamTrack, quality: ScreenQuality) {
   const { width, height } = screenQualities[quality]
   const source = track.getSettings()
   return Math.max(1, (source.width ?? 0) / width, (source.height ?? 0) / height)
-}
-
-export interface ScreenState {
-  picking: boolean
-  quality: ScreenQuality
-  adjusting: boolean
-  local?: MediaStreamTrack
-  localAudio: boolean
-  audience: string[]
-  viewers: string[]
-  available: string[]
-  watching?: { peer: string; track: MediaStreamTrack; audio: boolean; muted: boolean }
-  error?: string
 }
 
 type Peer = {
@@ -70,7 +55,7 @@ function signal(
 // Each share is bound both to a fresh nonce and to the exact set of
 // authenticated devices chosen before opening the OS picker. Only a live,
 // signed change of path can keep the same share on a different transport.
-export class ScreenShare {
+export class ScreenShare implements ScreenActions {
   private peers = new Map<string, Peer>()
   private audience = new Set<Peer>()
   private session?: string

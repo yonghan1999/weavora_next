@@ -1,15 +1,12 @@
 import { deviceKey, nonce, signFileManifest, verifyFileManifest } from '../rtc/rtcIdentity'
 import { openBlockCache } from './fileStorage'
 import type { FilePressure } from './filePressure'
+import { blockSize, eligibleSize, type AssistOffer } from './fileContract'
+export { blockSize, eligibleSize, type AssistOffer } from './fileContract'
 
-// Deliberately bounded experiment: one complete seed and one other recipient.
-// The original sender retains the normal, ordered checkpoint/resume protocol.
-export const blockSize = 256 * 1024
 const header = 28
 const ttl = 120_000
 const token = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{22}$/.test(id)
-export const eligibleSize = (n: number) => Number.isSafeInteger(n) && n >= blockSize && n <= 16 * blockSize
-export type AssistOffer = { group: string; other: string; seed: boolean }
 export type AssistContext = {
   room: string
   me: string

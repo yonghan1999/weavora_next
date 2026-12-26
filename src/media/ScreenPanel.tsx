@@ -15,14 +15,14 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import type { Member, RoomEngine } from '../contract'
+import type { Member, ScreenRoom } from '../contract'
 import { callNames } from '../playerNames'
-import { defaultScreenQuality, screenQualities, type ScreenQuality } from './screenShare'
+import { defaultScreenQuality, screenQualities, type ScreenQuality } from './screenContract'
 import { Avatar, err, Modal, type Notice } from '../shared'
 import { t } from '../i18n'
 import './screenPanel.css'
 
-type Props = { room: RoomEngine; notice: Notice }
+type Props = { room: ScreenRoom; notice: Notice }
 
 function Quality({
   value,

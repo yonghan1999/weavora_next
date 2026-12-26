@@ -1,22 +1,7 @@
-import {
-  activeStatus,
-  readFileCommand,
-  recoveryReply,
-  transferAction,
-  type Direction,
-  type FileCommand,
-  type TransferStatus,
-} from './fileControl'
+import { activeStatus, readFileCommand, recoveryReply, transferAction, type FileCommand } from './fileControl'
+import { eligibleSize, type AssistOffer, type FileActions, type FileTransfer } from './fileContract'
 import { validFile as valid } from './fileName'
-import {
-  AssistedCopy,
-  eligibleSize,
-  offerFor,
-  prefixHash,
-  type AssistOffer,
-  type AssistContext,
-  type Route,
-} from './fileAssist'
+import { AssistedCopy, offerFor, prefixHash, type AssistContext, type Route } from './fileAssist'
 import type { FilePressure } from './filePressure'
 import { FilePacer, header, chunkSize, ackSize } from './filePacer'
 import { t } from '../i18n'
@@ -24,27 +9,7 @@ import { openDestination, type Destination } from './fileStorage'
 import { nonce } from '../rtc/rtcIdentity'
 import { Budget } from '../relay/relaySwitch'
 
-export interface FileTransfer {
-  id: string
-  peer: string
-  // Local display data captured from the admitted roster, never from an offer.
-  participant?: { accountId: string; name: string; playerId?: string }
-  direction: Direction
-  name: string
-  size: number
-  bytes: number
-  status: TransferStatus
-  pausedHere?: boolean
-  rate?: number
-  error?: string
-  blob?: Blob
-  finishedAt?: number
-  downloadRequestedAt?: number
-  assist?: AssistOffer
-  assisting?: boolean
-  assistedBytes?: number
-  budgetPaused?: boolean
-}
+export type { FileTransfer } from './fileContract'
 
 const maxCards = 16
 const receiveWindow = 64 * chunkSize
@@ -101,7 +66,7 @@ function pause(ms: number) {
   return new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 }
 
-export class FileTransfers {
+export class FileTransfers implements FileActions {
   private metered = new Set<string>()
   private devices = new Map<string, string>()
   private channels = new Map<string, RTCDataChannel>()

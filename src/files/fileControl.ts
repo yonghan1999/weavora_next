@@ -1,15 +1,5 @@
-export type Direction = 'send' | 'receive'
-export type TransferStatus =
-  | 'queued'
-  | 'pending'
-  | 'choosing'
-  | 'transferring'
-  | 'paused'
-  | 'reconnecting'
-  | 'complete'
-  | 'rejected'
-  | 'cancelled'
-  | 'failed'
+import type { Direction, TransferStatus } from './fileContract'
+export type { Direction, TransferStatus } from './fileContract'
 
 export function activeStatus(status: TransferStatus) {
   return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(status)

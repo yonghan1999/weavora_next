@@ -1,5 +1,5 @@
-import type { FileTransfer, FileTransfers } from './files/fileTransfers'
-import type { ScreenShare, ScreenState } from './media/screenShare'
+import type { FileTransfer, FileActions } from './files/fileContract'
+import type { ScreenActions, ScreenState } from './media/screenContract'
 import type { VoiceQuality } from './media/voiceQuality'
 
 export interface Profile {
@@ -116,8 +116,8 @@ export interface RoomEngine {
     event: 'bridgeSent' | 'bridgeRejected' | 'bridgeRead' | 'injectOK' | 'injectRejected',
     count?: number,
   ): void
-  readonly files: FileTransfers
-  readonly screens: ScreenShare
+  readonly files: FileActions
+  readonly screens: ScreenActions
   create(name: string, max: number, password?: string): void
   setRoom(name: string, max: number): void
   canShare(id: string): boolean
@@ -138,4 +138,11 @@ export interface RoomEngine {
   profile(profile: Profile): void
   game(id: string, packet: Uint8Array): void // target member ID
   leave(immediate?: boolean): Promise<void>
+}
+
+export type FileRoom = Pick<RoomEngine, 'files' | 'canShare' | 'ensureSharing'> & {
+  readonly state: Readonly<Pick<RoomState, 'phase' | 'name' | 'me' | 'members' | 'transfers'>>
+}
+export type ScreenRoom = Pick<RoomEngine, 'screens' | 'canShare' | 'ensureSharing'> & {
+  readonly state: Readonly<Pick<RoomState, 'me' | 'members' | 'transfers' | 'screen'>>
 }

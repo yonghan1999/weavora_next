@@ -11,17 +11,16 @@ import {
   Send,
   X,
 } from 'lucide-react'
-import type { RoomEngine } from '../contract'
+import type { FileRoom } from '../contract'
 import { callNames } from '../playerNames'
-import { eligibleSize } from './fileAssist'
+import { eligibleSize, type FileTransfer } from './fileContract'
 import { canChooseFile } from './fileStorage'
 import { chatFileLimit } from './fileName'
-import type { FileTransfer } from './fileTransfers'
 import { err, Modal, type Notice } from '../shared'
 import { locale, t } from '../i18n'
 import './filePanel.css'
 
-type Props = { room: RoomEngine; notice: Notice }
+type Props = { room: FileRoom; notice: Notice }
 
 const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
 function size(bytes: number) {
@@ -48,7 +47,7 @@ function active(f: FileTransfer) {
   return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(f.status)
 }
 
-export function fileRisk(room?: RoomEngine) {
+export function fileRisk(room?: FileRoom) {
   const files = room?.state.transfers ?? []
   const unsaved = files.filter((f) => f.blob && f.downloadRequestedAt === undefined)
   const ongoing = files.filter(active)
@@ -487,7 +486,7 @@ function Transfers({ room, notice, first }: Props & { first?: string }) {
 
 // The account binding is verified by the room. Never match a nickname or
 // silently switch to another device while a direct offer is being confirmed.
-export function callRecipient(room: RoomEngine, account: string) {
+export function callRecipient(room: FileRoom, account: string) {
   const state = room.state
   if (state.phase !== 'connected') return
   const peers = state.members.filter(
@@ -504,7 +503,7 @@ export function CallFileConfirmation({
   close,
   sent,
 }: {
-  room: RoomEngine
+  room: FileRoom
   peerId: string
   recipient: { id: string; playerId: string; name: string }
   file: File
