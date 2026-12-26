@@ -22,6 +22,7 @@ import { CandidateUpdates, receiveIce } from './rtcCandidates'
 import { parseSignalInvite } from '../invites/inviteLink'
 import { Link } from './rtcLink'
 import { PeerLinks } from './peerLinks'
+import { DirectUpgrades } from './directUpgrades'
 import { voiceLimit, type VoiceQuality } from '../media/voiceQuality'
 import { PeerRelay } from '../relay/peerRelay'
 import { FileTransfers } from '../files/fileTransfers'
@@ -267,27 +268,15 @@ export class Room implements RoomEngine {
   private settled = new WeakSet<Set<Link>>()
   private authenticating = new WeakSet<Link>()
   private tracks = new Map<string, MediaStreamTrack>()
-  private upgrades = new Map<string, Link>()
+  private readonly upgrades = new DirectUpgrades((link) => this.discard(link))
+  private readonly switches = this.upgrades.switches
   private emptyProbeOffers = new WeakSet<Link>()
-  private retiring = new WeakMap<Link, Link>()
   private probes = new ProbeBudget()
   private meshBackoff = new ProbeBudget()
   private offline = false
   private helperUpgrades = new Map<
     string,
     { link: Link; transaction: PathSwitch; epoch: number; timer: number }
-  >()
-  private switches = new Map<
-    string,
-    {
-      prior: Link
-      next: Link
-      transaction: PathSwitch
-      timer: number
-      epoch: number
-      draining: boolean
-      gameReady?: boolean
-    }
   >()
   private nextUpgrade = new Map<string, number>()
   private nextTurn = new Map<string, number>()
@@ -1696,18 +1685,7 @@ export class Room implements RoomEngine {
       return
     }
     if (type === 'pathMoved') {
-      const prior = this.retiring.get(link)
-      if (
-        prior &&
-        this.links.get(from) === link &&
-        this.keys.get(from) === link.key &&
-        packet.call === link.call &&
-        packet.prior === prior.call
-      ) {
-        // The first notice may arrive before our peer binds the new link.
-        if (!packet.ack) link.send({ type, call: link.call, prior: prior.call, ack: true })
-        this.releaseRetired(link)
-      }
+      if (this.links.get(from) === link && this.keys.get(from) === link.key) this.upgrades.moved(link, packet)
       return
     }
     if (type === 'meshChallenge') return this.approveMeshTurn(link, id, text)
@@ -2593,11 +2571,8 @@ export class Room implements RoomEngine {
     const id = prior.peer
     const epoch = this.meshEpoch
     const link = this.link(id)
-    this.upgrades.set(id, link)
+    if (!this.upgrades.propose(prior, link, epoch)) return this.discard(link)
     this.trace.record('path.probe', link)
-    link.mesh = true
-    link.key = prior.key
-    link.probeFor = prior.call
     // Always receive signed supplements, even when only the other peer
     // uses STUN. A local opt-out must not initiate discovery on this PC.
     link.fastMesh = !this.options.allowLocal && !!this.options.stun.length
@@ -2714,75 +2689,19 @@ export class Room implements RoomEngine {
   private beginSwitch(link: Link) {
     const id = link.peer
     const prior = this.links.get(id)
-    if (
-      !prior?.active ||
-      !prior.turn ||
-      prior.closed ||
-      this.switches.has(id) ||
-      prior.key !== link.key ||
-      !link.key ||
-      link.key !== this.keys.get(id)
-    )
-      return this.discard(link)
-    link.clearTimeout()
+    if (!prior || !this.liveCarrier(prior) || prior.key !== link.key) return this.discard(link)
     const epoch = this.meshEpoch
-    const transaction = new PathSwitch({
-      call: link.call,
-      prior: prior.call,
-      coordinator: this.state.me < id,
-      nonce,
-      send: (packet, both) => {
-        if (this.upgrades.get(id) !== link) return
-        link.send(packet)
-        if (both) prior.send(packet)
+    this.upgrades.begin(prior, link, epoch, this.state.me < id, {
+      live: () => epoch === this.meshEpoch && this.liveCarrier(prior) && prior.key === link.key,
+      blocked: () => this.upgradeBlocked(id),
+      sample: () => {
+        const peer = this.member(id)
+        const game = this.me.game && !!peer?.game
+        return { game, ready: game && this.validateGame(link), ping: peer?.ping }
       },
-      activate: () => this.trace.record('path.commit', link),
-      stop: (reason) => {
-        const active = this.switches.get(id)
-        if (active?.next !== link) return
-        this.trace.record(
-          reason === 'drain' ? 'path.drain' : reason === 'abort' ? 'path.abort' : 'path.rollback',
-          link,
-        )
-        if (reason === 'drain') active.draining = true
-        else this.discard(link)
-      },
+      record: (event) => this.trace.record(event, link),
+      move: () => this.useDirect(link),
     })
-    const check = () => {
-      const active = this.switches.get(id)
-      if (active?.next !== link) return
-      if (
-        this.done ||
-        this.transfer ||
-        epoch !== this.meshEpoch ||
-        this.links.get(id) !== prior ||
-        !this.member(id) ||
-        this.keys.get(id) !== link.key ||
-        link.closed ||
-        link.control.readyState !== 'open'
-      )
-        return this.discard(link)
-      // An unanswered file offer still owns its original channel, not the
-      // game route. Keep that reference until the user decides or leaves.
-      if (active.draining) {
-        if (!this.upgradeBlocked(id)) this.useDirect(link)
-        return
-      }
-      const game = this.me.game && !!this.member(id)?.game
-      const ready = game && this.validateGame(link)
-      if (ready && !active.gameReady) this.trace.record('game.ready', link)
-      active.gameReady = ready
-      transaction.tick(game, !game || ready, this.member(id)?.ping)
-    }
-    this.switches.set(id, {
-      prior,
-      next: link,
-      transaction,
-      epoch,
-      timer: window.setInterval(check, 120),
-      draining: false,
-    })
-    check()
   }
   private validateGame(link: Link) {
     return (
@@ -2790,50 +2709,31 @@ export class Room implements RoomEngine {
       this.gameDelivery.validate(link.peer, link, (bytes) => this.writeGame(link, bytes))
     )
   }
-  private clearSwitch(id: string) {
-    clearInterval(this.switches.get(id)?.timer)
-    this.switches.delete(id)
-  }
   private useDirect(link: Link) {
     const id = link.peer
     const prior = this.links.get(id)
-    // Only a confirmed transaction may retire the original transport.
+    if (this.upgrades.get(id) !== link) return
     if (
-      !prior?.turn ||
-      this.upgrades.get(id) !== link ||
-      this.switches.get(id)?.epoch !== this.meshEpoch ||
-      !prior.active ||
-      prior.closed ||
-      this.transfer ||
-      !this.member(id) ||
-      !link.key ||
+      !prior ||
+      !this.liveCarrier(prior) ||
       prior.key !== link.key ||
-      this.keys.get(id) !== link.key
+      !this.upgrades.commit(prior, link, this.meshEpoch)
     )
       return this.discard(link)
-    this.clearSwitch(id)
-    this.upgrades.delete(id)
     const source = this.source.get(prior)
     if (source) this.source.set(link, source)
     // Games already use the new channel; migrate the remaining references.
     const previous = this.sharingLinks.delete(prior) ? prior.screen : undefined
     this.files.detach(id)
-    this.connections.release(prior)
+    if (!this.connections.release(prior)) return this.discard(link)
     // Draining game traffic does not mean the peer has moved its screen
     // and files yet. Stop sending here, but keep the old channels open
     // until the peer confirms the move on this exact direct connection.
-    this.retiring.set(link, prior)
-    prior.retire(() => this.releaseRetired(link))
+    this.upgrades.retire(prior, link)
     this.enable(link, previous)
     link.send({ type: 'pathMoved', call: link.call, prior: prior.call })
     if (id === this.state.host) this.syncWithHost(link)
     else if (this.hosting) this.syncRoster()
-  }
-  private releaseRetired(link: Link) {
-    const prior = this.retiring.get(link)
-    if (!prior) return
-    this.retiring.delete(link)
-    this.discard(prior)
   }
   private meshProgress(link?: Link) {
     // iceConnected is historical and also records the independent IPv6
@@ -3832,7 +3732,7 @@ export class Room implements RoomEngine {
   private discard(link: Link) {
     if (link.closed) return
     this.pooled.delete(link)
-    this.releaseRetired(link)
+    this.upgrades.release(link)
     this.clearHelperUpgrade(link)
     this.trace.record('path.release', link)
     if (link.turn) this.trace.record('turn.release', link)
@@ -3843,9 +3743,7 @@ export class Room implements RoomEngine {
     this.races.get(link)?.delete(link)
     this.races.delete(link)
     this.detachSharing(link)
-    if (this.upgrades.get(link.peer) === link) {
-      this.clearSwitch(link.peer)
-      this.upgrades.delete(link.peer)
+    if (this.upgrades.cancel(link)) {
       this.probes.failed(link.peer)
       this.nextUpgrade.set(link.peer, Date.now() + this.probes.delay(link.peer))
     }
@@ -4181,8 +4079,8 @@ export class Room implements RoomEngine {
     this.tracks.clear()
     this.nextTurn.clear()
     this.directMisses.clear()
+    for (const upgrade of this.upgrades.values()) this.discard(upgrade)
     this.nextUpgrade.clear()
-    this.upgrades.clear()
     this.lost.clear()
     this.banned.clear()
     this.departed.clear()

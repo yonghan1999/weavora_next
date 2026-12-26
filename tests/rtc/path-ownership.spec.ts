@@ -106,7 +106,7 @@ async function switching(page: Page) {
     room.files.send(id, new File(['sample'], 'sample.txt'))
     const staleFileClose = prior.file.onclose!
     const staleScreenClose = prior.screen.onclose!
-    room['upgrades'].set(id, next)
+    if (!room['upgrades'].propose(prior, next, room['meshEpoch'])) throw Error('candidate rejected')
     room['beginSwitch'](next)
     const moved = { type: 'pathMoved', call: next.call, prior: prior.call }
     return {
@@ -126,6 +126,22 @@ async function switching(page: Page) {
           switching: room['switches'].has(id),
           events: [...events],
         }
+      },
+      invalidCommit() {
+        const upgrades = room['upgrades']
+        const epoch = room['meshEpoch']
+        const impostor = room['link'](id)
+        impostor.call = prior.call
+        impostor.key = key
+        const result = [
+          upgrades.commit(prior, next, epoch + 1),
+          upgrades.commit(impostor, next, epoch),
+          upgrades.commit(prior, impostor, epoch),
+          upgrades.cancel(impostor),
+          upgrades.get(id) === next,
+        ]
+        room['discard'](impostor)
+        return result
       },
       handoff() {
         const previousEpoch = room['meshEpoch']
@@ -220,6 +236,7 @@ for (const finish of ['acknowledgement', 'timeout']) {
       const app = await switching(page)
       await page.clock.runFor(4600)
       expect(await app.evaluate((s) => s.inspect())).toMatchObject({ ...retained, game: 'new.game' })
+      expect(await app.evaluate((s) => s.invalidCommit())).toEqual([false, false, false, false, true])
       await app.evaluate((s) => s.accept())
       await page.clock.runFor(120)
       const moved = {
