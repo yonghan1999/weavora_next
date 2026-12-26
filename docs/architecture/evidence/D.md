@@ -61,3 +61,9 @@ FileCommand 只声明已检查的 ID，其余字段用 unknown 保留到原有�
 公共契约仅依赖 fileContract、screenContract、voiceQuality。FileRoom / ScreenRoom 分别只暴露对应操作、按需建链和所需状态字段。资源绑定、释放和通道能力保留在实现。原模块继续导出公开的类型和常量。核对迁移的常量和字段，contract.ts 与 fileControl.ts 经 Vite transformWithOxc 转出的 JS 分别与本批前逐字相同。
 
 `npm test -- tests/files/file-control.spec.ts tests/files/sharing.spec.ts tests/media/screen-share.spec.ts tests/files/file-assist.spec.ts --workers=1 --forbid-only` 23/23，另过 `npm run check:languages`、`npm run build -- --outDir "$CHECK_DIR/d3a-dist"`。静态报告 `node scripts/architecture-report.mjs worktree 0610ce4` 在 156 个文件上运行时环为 0，含类型的一个强连通分量由 14 降至 5 个文件，剩余三个方向回引 Link。
+
+## D3b · Link 类型 2342a4e
+
+候选只需会话标识、PC、存活状态和三个可更新属性。时钟和诊断只读观察路径或发时钟消息，中继仅发帧。去除这些消费者对具体 Link 的类型回引，对象身份不变。
+
+`npm test -- tests/network/connection-trace.spec.ts tests/network/probe-ice.spec.ts tests/rtc/rtc-candidates.spec.ts tests/relay/relay-switch.spec.ts tests/rtc/mesh-ice.spec.ts --workers=2 --forbid-only` 41/41。逐个文件用 Vite `transformWithOxc(source, file, {sourcemap:false})` 比较本批前后 .code，三个输出完全相同。`node scripts/architecture-report.mjs worktree 0610ce4` 检查 156 个文件，运行时及含类型的环均为零。
