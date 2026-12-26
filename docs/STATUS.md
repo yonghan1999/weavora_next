@@ -1,5 +1,9 @@
 # 织界 Lite 当前进度
 
+## 本地架构治理 · 2026-12-26
+
+[当前批次、实际验证与下一步](architecture/REFACTOR_PROGRESS.md) · [固定范围与恢复](architecture/REFACTOR_SCOPE.md)。独立本地分支，产品版本和发布状态不变。
+
 ## Alpha6 第一阶段 · 2026-12-22
 
 - 已制定[版本号规则](VERSIONING.md)。交付前各阶段共用 0.6.0 Alpha6。交付后的首个修复版为 0.6.1 Alpha6，下一轮 Alpha 为 0.7.0 Alpha7。
