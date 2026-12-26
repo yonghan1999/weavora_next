@@ -11,10 +11,10 @@
 - C [会话生命周期](evidence/C.md) · C1–C4 通过
 - D [消息与业务](evidence/D.md) · D0–D3d 通过
 - E [跨端与边界](evidence/E.md) · E1–E6 通过
-- F [总体验收](evidence/F.md) · F1–F3 通过，F4 全量回归待运行
+- F [总体验收](evidence/F.md) · F1–F3 通过，F4 已定位基线失败，F5 待验证
 
-## F4 · 全量回归和本地 TURN
+## F5 · 游戏逐次发送和文件重绑定
 
-主执行者核对候选与 F1 仅测试、工具和交接差异。使用同版 Rust 主站和独立回环 coturn，以 1 worker、--forbid-only、list,json 全量运行 node tests/with-coturn.mjs，另按仓库校验 TURN 名单及 TCP/TLS；复核代码差异和只读结论，记录首次失败与定位。只改本轮进度、验收记录。保持默认超时、断言和命令覆盖。补验额外长会话与文件前先记录计划。
+只处理 tests/rtc/path-ownership.spec.ts 的迁移观测盲点。Room.game 的每次调用必须新增且只新增一条正确的游戏发送，保留最后事件和完整顺序断言。旧文件关闭晚到后新通道须接受有效零偏移检查点并回送 resume，保留用户暂停。主执行者只改测试与本次记录，不碰产品、时限和网络策略。先看差异，再跑 npm run check:tests、tsc --noEmit、Prettier、path-ownership、path-switch、probe-ice、file-transfers 及 git diff --check，临时变异应被三种释放方式分别检出。独立通过后提交，随后验证长会话与完整大文件。
 
-基线风险与未验范围见 [A](evidence/A.md)。所有测试限本机，Windows 与跨网未验。
+2ea3193 首轮 561/562，隐藏 IPv6 单例原样在两版均失败。TURN 32/32，TCP、TLS 各 1/1。六个选配脚本跳过，Windows、跨网未验。见 [F](evidence/F.md)。

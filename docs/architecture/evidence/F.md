@@ -18,3 +18,71 @@
 ## F3 · 报告路径和历史 2ea3193
 
 审查指出报告可能漏掉 Git 转义过的文件名，未暂存的删除仍在索引清单。新测试在独立临时仓库先复现原工具两个失败（漏掉中文路径，打开已删除文件报 ENOENT）。文件名和历史改用 NUL 分隔，工作树核对现存文件。复跑 `node --test scripts/architecture-report.test.mjs` 2/2，覆盖中文改名、类型回边、同改记录、有空格的未跟踪替代文件、未暂存删除。node --check、Prettier 及 git diff --check 通过。固定第二参数 0610ce4，第一参数分别为 0610ce4、ce8d874 和 worktree，修正前后三份完整报告对应 cmp 均一致。
+
+## F4 · 全量与只读复核 2ea3193
+
+- 用 `git diff --stat ce8d874..2ea3193` 与针对 src、server、internal、构建清单的 `git diff --exit-code` 核实两次提交后只有测试、工具和交接差异。无版本、CI、依赖、数据库结构或部署调整。全量运行时不编辑被测源码及测试。
+- 三个隔离只读会话先核对从 0610ce4 到 ce8d874 的差异，分别审查连接与分派、会话与文件、跨端及报告。另一独立会话核对到 2ea3193 的 68 个变更文件。均先看实现和测试后核对 A–F，未运行测试。未发现阻断产品行为的新增问题。审查促成 F2 的断言、D0 的协助撤销说明、F3 的扫描修正及下列迁移断言补强。主执行者另核对原测试，5 个移除行均为直接设置 links 的夹具语句，已换成按实例登记，原断言未删。
+- 额外隔离检验。在候选归档暂时取消 fileTransfers.ts 的通道关闭身份判断，三项迁移用例仍绿。另在 rtc.ts 模拟迁移后第 3 次起丢游戏包，原用例只有通知路径报错，因为最近事件为 ack，另两项仍读出上次的 new.game。两处同时注入时也只有通知项报错。故障未写回仓库，需验证逐次送达和新通道确认断点。
+
+### 原有风险的独立复现
+
+在 0610ce4 和 2ea3193 两份独立归档使用同一临时 Chromium 探针，按 tests/rtc/rtc.spec.ts 的匿名席位场景，以真实的本机 WebRTC、签名手动邀请和合成音轨建房。保持原 Link 活跃且有文件通道。用原设备创建第二个来宾实例，分别在 join 前令其复用原成员 ID，或只释放原席位锁保留 previousMember。各做正常和仅在新 Link 发送 welcome 时将控制通道 bufferedAmount 模拟为 600000 两组。下一微任务比较成员、当前实例、设备绑定和文件通道。
+
+| 成员 ID | 正常发送 | 发送返回 false |
+| --- | --- | --- |
+| 同一 ID | 保留席位，换用新连接、文件通道 | 失去旧席位、设备绑定、连接及文件通道 |
+| 新 ID 恢复 | 移除旧 ID，使用新连接、文件通道 | 旧席位、设备绑定、连接和文件通道保留 |
+
+初始条件和四组布尔结果在两版逐项一致。基线 rtc.ts 1873–1892 与候选 1867–1882 中同 ID 时调用 remove。预期应明确发送失败时能否保留仍合格的旧席位，同时考虑重复登录和授权撤销。未改变重准入策略。此探针注入了重用 ID 和背压，不能据此估算真实故障率。另复跑 [E4a](E.md) 客户端探针，活动房仍无主动 follow，普通房能发起，符合基线观察。
+
+### 同版服务回环与脚本检查
+
+候选 2ea3193。所有接口只连本机，临时目录和合成账号。使用 F1 的调试版 Rust 主站。首次在 F1 归档直接 go build 因找不到有效的 Git 仓库而结束（VCS 状态 128），接口未运行。确认与工作树服务代码无差异后，在本分支用 `GOPROXY=off go build -p 1 -o "$CHECK_DIR/go-signald" ./cmd/signald` 成功，保留正常 VCS 检查。以下命令退出码均为 0。
+
+- `node server/check/check.mjs <binary>` 分别以 Go、Rust 运行，各 5 组通过，覆盖房间建立、身份隔离、离开和接任、畸形消息、容量和限流。
+- `node server/check/registry.mjs "$WEAVORA_SIGNAL_BIN"` 和 `node server/check/numbers.mjs "$WEAVORA_SIGNAL_BIN"` 各 3 组通过，覆盖目录、审核、撤销与容量。对 accounts、guest_turn、rooms_recovery 逐一运行 `python3 -B server/check/<名称>.py "$WEAVORA_SIGNAL_BIN"`，分别 16、12、5 项通过。
+- `bash -n server/install.sh` 通过。指定 TURN_SERVER 及其 LD_LIBRARY_PATH 后，`python3 -B -m unittest discover -s server/check -p 'test_*.py' -v` 共 65，59 通过，0 失败，6 跳过。包含真实本机 coturn 鉴权及授权策略。缺 Nginx 4、Caddy 1、Certbot 5.4 虚拟环境 1。只运行测试和语法检查，未执行系统安装。
+
+### 审查补充与范围限制
+
+- **已复现的类型边界**。src/contract.ts 143–156 为浅层只读。在临时目录继承项目 tsconfig，以同版 contract 声明 `report: DiagnosticRoom` 与 `game: GameRoom`，用 `node_modules/.bin/tsc -p <临时目录> --pretty false` 检查。故意写入 report.state.phase、调用 report.leave、game.state.members.pop、读取 game.state.messages 或调用 game.kick，恰好 5 项编译报错。单独保留 report.diagnosticReport、game.game 和两种嵌套写入后编译通过，说明 report.state.members.pop() 和 game.state.members[0].ip 赋值仍可编译，未执行这些动作。未发现本轮消费者实施此类写入。未引入深冻结或复制。
+- **静态风险**。src/session/gameSession.ts 48–64 中 ready / progress 若在 open 返回前同步触发，会提前引用局部 link。原 main.tsx 的 toggleGame 也依赖异步，现有 platform.ts 的 WebSocket 和定时器回调满足。本轮测试同步关闭回调、打开抛错和迟到结果，未引入同步打开实现。
+- **原生现场待验**。internal/game/bridge.go 95–98 与原 109–112 顺序一致，启动已取消但打开迟返时，有可能在最后一次取消检查前短暂绑定诊断套接字。Go 竞态及取消测试验证退出与关闭，未测真实网卡短时可见性。未移动锁或调整并发策略。
+
+### 首轮完整浏览器回归
+
+2026-12-26 03:21 UTC，2ea3193，Linux x86_64、Chromium 158.0.8127.0、Playwright 1.66、同版 Rust 调试服务、coturn 4.6.1 回环 UDP。`WEAVORA_TEST_PORT=5273 PLAYWRIGHT_JSON_OUTPUT_FILE="$CHECK_DIR/f-full.json" node tests/with-coturn.mjs --workers=1 --forbid-only --output="$CHECK_DIR/f-full-out" --reporter=list,json`，78 文件 562 项，561 通过、1 失败、0 跳过，报告中每项仅 1 次结果，无运行器错误。耗时 1697.1 秒，退出码 1。执行期间未编辑被测文件。同机 4 核，有隔离审查探针，后段还有低优先级服务检查，未采集逐事件 CPU 负载。
+
+第 243 项 `hotspot, mobile hosts, hidden IPv6`（tests/network/hotspot.spec.ts:179、297）运行 1617 ms。已检查成员连通，要求连接轮次 [1]，实际 [1,2]。失败发生在选择的路径与双向媒体完整检查前，未把此项计为通过。家庭端主持的对应场景通过。未更改测试、超时、候选策略或重试次数。
+
+### 单例复现、诊断与归因
+
+- 把 2ea3193 与 0610ce4 分别用 `git archive <rev>` 解包，逐个对照 `git ls-tree -rz <rev>` 列出的 461、433 个文件内容，均相符。共用同一套锁文件依赖和 Chromium，分别用本版服务（基线另用 `cargo build -j 1 --locked --manifest-path <基线归档>/server/Cargo.toml`）。首轮结束后串行运行 `node tests/with-coturn.mjs tests/network/hotspot.spec.ts --grep 'hotspot, mobile hosts, hidden IPv6$' --workers=1 --forbid-only --reporter=list,json`。候选 2100 ms、基线 1642 ms，均原样在 297 行因 [1,2] 失败。**基线可复现，仍属未通过项**。
+- 改换方法，仅在额外归档测试侧包裹 guest 的 Link.timeout。在 280/500 ms 的第一轮回调前记录时长、触发及 directHandshake 布尔值，不改判定。未注入延迟。移动端主持时两版均触发 280 ms 且该连接尚无可见握手进展，主持端均收到两轮，断言失败。把主持对调为 home，两版也出现过此计时状态，但实际都只收到一轮且测试通过。已有自然失败，未再注入计划中的 350 ms 阻塞。
+- 再换两份原始归档，只在 `tests/network/hotspot.spec.ts` 的 guest.joinLink 前给 guest 的 trace.record、sendDescription 加同栈时间戳，只记相对毫秒、事件名和轮次，运行 `--grep 'hosts, hidden IPv6$'`。额外对照在原断言失败时执行原有路径断言与双向 play，再抛出原错误。基线移动主持时，第 1 轮调用发送在 204 ms，484 ms 进入 failed，488 ms 准备第 2 轮，497 ms 首轮 ICE 连通，504 ms 调用第 2 轮发送，534 ms 首轮获选。主持收到 [1,2]，该项失败，另核对 IPv6、双向聊天、Opus 和游戏包均成功。基线家庭主持通过。候选移动主持时 217 ms 发送，448 ms ICE 连通，488 ms 首轮获选，未进入第 2 轮。候选家庭主持时虽启动第 2 轮准备但先选定第 1 轮，未调用第 2 轮发送。此组候选两项通过。探针改变了观测开销，不能抵消原样失败。
+- `src/network/joinRace.ts:43–51` 单方显露 IPv6 且共用 IPv4 时 280 ms。rtc.ts:3339、3359–3460、3491–3510 的逻辑会保留原路径并行竞争，有已验证握手进展才给宽限。两版 connect、signalReply、reply、acceptFor、settle、takeReverse、warmLink、checkReply 方法逐字相同，JoinRace、Link、identity、transport 和两份原夹具也没有变更。证据支持额外尝试与首轮成功的时序竞争，不能据此推算发生率。后续若考虑调整发起时间或对外可见的尝试次数，需单独权衡慢路径与失败恢复。此次保留原行为。
+
+### 本机中转清单与附加传输
+
+2ea3193，与首轮同环境。按 .github/workflows/windows.yml 选择，`WEAVORA_SIGNAL_BIN` 指向同版 Rust，指定 B1 的 coturn 可执行文件与库目录。每场用新的本机服务配置，临时输出在 CHECK_DIR。
+
+```sh
+cases=$(node scripts/check-turn-cases.mjs --grep)
+PLAYWRIGHT_JSON_OUTPUT_FILE="$CHECK_DIR/f-turn.json" node tests/with-coturn.mjs \
+  tests/rtc/rtc-turn.spec.ts tests/rtc/rtc-club.spec.ts tests/rtc/mesh-turn.spec.ts \
+  tests/network/hotspot.spec.ts tests/network/join-speed.spec.ts \
+  --grep "$cases" --workers=1 --forbid-only --output="$CHECK_DIR/f-turn-out" --reporter=list,json
+node scripts/check-turn-cases.mjs "$CHECK_DIR/f-turn.json"
+for protocol in tcp tls; do
+  WEAVORA_TEST_TURN_TRANSPORT="$protocol" node tests/with-coturn.mjs \
+    tests/rtc/rtc-club.spec.ts -g center-issued --workers=1 --forbid-only \
+    --output="$CHECK_DIR/f-turn-$protocol-out" --reporter=list
+done
+```
+
+UDP 32/32，324.0 秒。名单脚本确认 32 项唯一、无失败、跳过、重跑和额外用例。此名单不包含前述隐藏 IPv6 单例。TCP、TLS 各 1/1（11.7、11.5 秒），覆盖主站凭证、双向合成音频、消息、游戏包、视频和反向文件，并读取双方实际选中的中转协议。TLS 使用临时浏览器信任库。
+
+同版服务再运行 `node server/check/landing.mjs "$WEAVORA_SIGNAL_BIN"`、`node server/check/client.mjs "$WEAVORA_SIGNAL_BIN"`。入口文档由本机服务提供，模拟域名请求由路由拦截。双语、邀请片段隐私、三客户端、凭证轮换后沿用游戏地址和服务退出后聊天通过。另跑 `GOPROXY=off go -C server/bench run . -rounds 1 -settle 100ms "$CHECK_DIR/go-signald" "$WEAVORA_SIGNAL_BIN" > "$CHECK_DIR/f4-bench.csv"` 及 `python3 -B server/bench/summary.py "$CHECK_DIR/f4-bench.csv"`，两版各 128 房间、384 来宾、512 回环连接、384 次往返，最后均为 0 连接。单轮调试构建不作性能承诺。
+
+首轮全量有上述基线失败，未签为全绿。F5 仅增强已独立通过的换线测试，不依赖隐藏 IPv6 的连接时限或具体握手轮数。
