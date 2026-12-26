@@ -1,3 +1,10 @@
+import {
+  activeStatus,
+  recoveryReply,
+  transferAction,
+  type Direction,
+  type TransferStatus,
+} from './fileControl'
 import { validFile as valid } from './fileName'
 import {
   AssistedCopy,
@@ -20,21 +27,11 @@ export interface FileTransfer {
   peer: string
   // Local display data captured from the admitted roster, never from an offer.
   participant?: { accountId: string; name: string; playerId?: string }
-  direction: 'send' | 'receive'
+  direction: Direction
   name: string
   size: number
   bytes: number
-  status:
-    | 'queued'
-    | 'pending'
-    | 'choosing'
-    | 'transferring'
-    | 'paused'
-    | 'reconnecting'
-    | 'complete'
-    | 'rejected'
-    | 'cancelled'
-    | 'failed'
+  status: TransferStatus
   pausedHere?: boolean
   rate?: number
   error?: string
@@ -85,7 +82,7 @@ type Job = {
 }
 
 function active(job: Job) {
-  return ['queued', 'pending', 'choosing', 'transferring', 'paused', 'reconnecting'].includes(job.info.status)
+  return activeStatus(job.info.status)
 }
 
 // A rolling checksum over the ordered wire frames. Both ends keep
@@ -403,46 +400,33 @@ export class FileTransfers {
       // readiness, then waits for the sender's ordered barrier before
       // reporting its checkpoint. This also handles an early, lost resync.
       if (type === 'resync' || type === 'ready') {
-        if (
-          !job.key ||
-          job.key !== this.devices.get(peer) ||
-          !commands.take(1, 5) ||
-          (type === 'ready') !== (direction === 'send')
-        )
-          return
-        if (status === 'complete' && direction === 'receive') this.control(job, 'ack')
-        else if (status === 'cancelled' || status === 'failed') this.control(job, 'cancel')
-        else if (status === 'transferring' || status === 'paused' || status === 'reconnecting') {
+        if (!job.key || job.key !== this.devices.get(peer) || !commands.take(1, 5)) return
+        const reply = recoveryReply(direction, status, type)
+        if (!reply) return
+        if (reply === 'ack' || reply === 'cancel') this.control(job, reply)
+        else {
           this.suspend(job)
-          if (direction === 'send') this.control(job, 'resync')
+          if (reply === 'resync') this.control(job, reply)
           else this.checkpoint(job, channel)
         }
         return
       }
-      if (!active(job)) return
-      if (type === 'checkpoint' || type === 'resume') {
-        if (status === 'reconnecting') this.recover(job, type, bytes, sum, packet.paused)
-        return
-      }
-      if (type === 'pause' || type === 'continue') {
-        if (
-          (status === 'transferring' || status === 'paused') &&
-          !job.finishing &&
-          job.remotePaused !== (type === 'pause')
-        ) {
+      const action = transferAction(direction, status, type)
+      if (action === 'checkpoint' || action === 'resume')
+        return this.recover(job, action, bytes, sum, packet.paused)
+      if (action === 'pause' || action === 'continue') {
+        if (!job.finishing && job.remotePaused !== (action === 'pause')) {
           if (!commands.take(1, 5)) return this.fail(job, t(invalid))
-          job.remotePaused = type === 'pause'
+          job.remotePaused = action === 'pause'
           this.pauseChanged(job)
         }
         return
       }
-      if (type === 'cancel') this.finish(job, 'cancelled')
-      else if (type === 'fail') this.finish(job, 'failed', t('对方未能完成传输'))
-      else if (direction === 'send') {
-        if (type === 'ack' && job.finishing) this.finish(job, 'complete')
-        else if (
-          type === 'progress' &&
-          (status === 'transferring' || status === 'paused') &&
+      if (action === 'cancel') this.finish(job, 'cancelled')
+      else if (action === 'fail') this.finish(job, 'failed', t('对方未能完成传输'))
+      else if (action === 'ack' && job.finishing) this.finish(job, 'complete')
+      else if (action === 'progress') {
+        if (
           Number.isSafeInteger(bytes) &&
           bytes > job.cursor &&
           bytes <= job.info.bytes &&
@@ -451,23 +435,17 @@ export class FileTransfers {
           job.cursor = bytes
           job.pacer?.acknowledged(performance.now(), bytes)
           for (const n of job.checkpoints.keys()) if (n < bytes) job.checkpoints.delete(n)
-        } else if (status === 'pending') {
-          if (type === 'reject') this.finish(job, 'rejected')
-          if (type === 'busy') this.finish(job, 'failed', t('对方正在传输其他文件，请稍后重试'))
-          if (type === 'accept') {
-            job.checkpoints.set(job.info.bytes, job.hash)
-            job.consent = !!job.info.assist && packet.assist === true
-            if (job.seed && job.consent) void this.startAssisted(job).catch(() => this.fail(job, t(invalid)))
-            else this.begin(job)
-          }
         }
-      } else if (type === 'end' && status !== 'reconnecting') {
-        if (
-          (status !== 'transferring' && status !== 'paused') ||
-          job.finishing ||
-          job.cursor !== job.info.size ||
-          typeof sum !== 'string'
-        )
+      } else if (action === 'reject') this.finish(job, 'rejected')
+      else if (action === 'busy') this.finish(job, 'failed', t('对方正在传输其他文件，请稍后重试'))
+      else if (action === 'accept') {
+        job.checkpoints.set(job.info.bytes, job.hash)
+        job.consent = !!job.info.assist && packet.assist === true
+        if (job.seed && job.consent) void this.startAssisted(job).catch(() => this.fail(job, t(invalid)))
+        else this.begin(job)
+      } else if (action === 'invalid') this.fail(job, t(invalid))
+      else if (action === 'end') {
+        if (job.finishing || job.cursor !== job.info.size || typeof sum !== 'string')
           return this.fail(job, t(invalid))
         job.finishing = true
         job.writes = job.writes.then(() => this.verify(job, sum)).catch(() => this.fail(job, t(storageError)))

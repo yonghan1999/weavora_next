@@ -766,3 +766,30 @@ test('only the last authenticated channel can checkpoint a delayed disk write an
   })
   await expect.poll(() => cachedFiles(page)).toEqual([])
 })
+
+test('wrong-direction requests consume the command budget but cannot suppress cancellation or revive it', async ({
+  page,
+}) => {
+  const app = await fixture(page)
+  const result = await app.evaluate(async ({ owner, files, attach, offer }) => {
+    const key = 'd'.repeat(87)
+    const source = attach('B', key)
+    source.packet(offer)
+    await owner.accept(files[0].id)
+    const { id } = offer
+    for (let n = 0; n < 24; n++) source.packet({ type: 'ready', id })
+    source.packet({ type: 'resync', id })
+    const before = files[0].status
+    source.packet({ type: 'cancel', id })
+    const next = attach('B', key)
+    next.packet({ type: 'ready', id })
+    next.packet({ type: 'resync', id })
+    next.packet({ type: 'resume', id, bytes: 0, paused: false })
+    next.packet({ type: 'end', id, sum: '' })
+    const after = files[0].status
+    owner.close()
+    return { before, after, responses: next.messages.map((m) => JSON.parse(m).type) }
+  })
+  expect(result).toEqual({ before: 'transferring', after: 'cancelled', responses: ['cancel'] })
+  await expect.poll(() => cachedFiles(page)).toEqual([])
+})
