@@ -783,6 +783,75 @@ fn authenticated(db: &mut Connection, room: &Value, host: &str, guest: &str, n: 
 }
 
 #[test]
+fn ordinary_and_activity_rooms_issue_the_same_exclusive_lease_and_follow_shapes() {
+    for kind in [None, Some("voice"), Some("game")] {
+        let mut db = database();
+        let parent = room(&mut db, &[B, C]);
+        let (room, claim) = if let Some(kind) = kind {
+            let open = ok(
+                &mut db,
+                A,
+                "open",
+                json!({"roomId":parent,"kind":kind,"name":"练习","max":4}),
+            );
+            assert_eq!(open, json!({"id":open["id"],"claim":open["claim"]}));
+            (open["id"].clone(), open["claim"].clone())
+        } else {
+            let claim = ok(&mut db, A, "claim", json!({"roomId":parent}));
+            (parent, claim)
+        };
+        let lease = identifier(&claim, "lease").unwrap();
+        assert_eq!(
+            claim,
+            json!({"hosting":true,"epoch":1,"hostId":A,"lease":lease,"expiresAt":TIME+60_000})
+        );
+        let publish = json!({"roomId":room,"lease":lease,"invite":URL});
+        assert_eq!(
+            ok(&mut db, A, "publish", publish.clone()),
+            json!({"epoch":1,"expiresAt":TIME+60_000})
+        );
+        for viewer in [A, B] {
+            assert_eq!(
+                ok(&mut db, viewer, "claim", json!({"roomId":room,"epoch":1})),
+                json!({"hosting":false,"epoch":1,"hostId":A,"invite":URL,"expiresAt":TIME+60_000})
+            );
+        }
+        let b = authenticated(&mut db, &room, A, B, 5);
+        let c = authenticated(&mut db, &room, A, C, 6);
+        let release =
+            json!({"roomId":room,"lease":lease,"successorId":B,"deviceKey":b["deviceKey"]});
+        assert_eq!(
+            call(&mut db, A, "release", release, 100).unwrap(),
+            json!({"ok":true,"epoch":2,"expiresAt":TIME+15_100})
+        );
+        assert_eq!(
+            call(&mut db, A, "publish", publish, 101),
+            Err("lease_expired")
+        );
+        assert_eq!(call(&mut db, B, "follow", c.clone(), 102), Err("forbidden"));
+        let next = call(&mut db, B, "follow", b.clone(), 103).unwrap();
+        let replacement = identifier(&next, "lease").unwrap();
+        assert_ne!(lease, replacement);
+        let peers = json!([
+            {"userId":B,"deviceKey":b["deviceKey"],"muted":false},
+            {"userId":C,"deviceKey":c["deviceKey"],"muted":false}
+        ]);
+        assert_eq!(
+            next,
+            json!({"hosting":true,"epoch":2,"hostId":B,"lease":replacement,
+                   "expiresAt":TIME+60_103,"hostKey":b["deviceKey"],"members":peers})
+        );
+        for (viewer, body) in [(B, b.clone()), (C, c)] {
+            assert_eq!(
+                call(&mut db, viewer, "follow", body, 104).unwrap(),
+                json!({"hosting":false,"epoch":2,"hostId":B,"invite":"",
+                       "expiresAt":TIME+60_103,"hostKey":b["deviceKey"],"members":peers})
+            );
+        }
+    }
+}
+
+#[test]
 fn handoff_binds_account_login_and_device_without_elevating_members() {
     let mut db = database();
     let room = room(&mut db, &[B, C, D]);
