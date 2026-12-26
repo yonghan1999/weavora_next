@@ -14,3 +14,7 @@
 只读审查发现 A1 的 priorClosed 断言放在手动 lateClose 之后，而退休回调本身会触发释放。已修订 A1 证据并前移断言，拆分通知、带 ack 的确认、2499/2500 毫秒边界，同时保留迟到回调后的检查。`npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier 和 `npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/network/probe-ice.spec.ts --workers=1 --forbid-only` 12/12 通过。另据基线和本版代码修订 D0 中协助撤销不扣命令额度的表述。
 
 在独立归档用同版 path-ownership.spec.ts 和 `--grep 'game commits before'`。只移除 DirectUpgrades.moved 最后的 release，两条报文用例失败，定时用例通过。只移除 Link.retire 安排的定时器，前两条通过，定时用例失败。两者都移除时三条都在手动回调前因 priorClosed 仍为 false 失败。均为刻意的反例，主工作树实现无变化。
+
+## F3 · 报告路径和历史 2ea3193
+
+审查指出报告可能漏掉 Git 转义过的文件名，未暂存的删除仍在索引清单。新测试在独立临时仓库先复现原工具两个失败（漏掉中文路径，打开已删除文件报 ENOENT）。文件名和历史改用 NUL 分隔，工作树核对现存文件。复跑 `node --test scripts/architecture-report.test.mjs` 2/2，覆盖中文改名、类型回边、同改记录、有空格的未跟踪替代文件、未暂存删除。node --check、Prettier 及 git diff --check 通过。固定第二参数 0610ce4，第一参数分别为 0610ce4、ce8d874 和 worktree，修正前后三份完整报告对应 cmp 均一致。
