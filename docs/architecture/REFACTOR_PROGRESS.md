@@ -9,12 +9,12 @@
 - A [基线与测试保护](evidence/A.md) · A0–A3 通过
 - B [连接所有权](evidence/B.md) · B1、B2 通过
 - C [会话生命周期](evidence/C.md) · C1–C4 通过
-- D 消息与业务 · 进行中
+- D [消息与业务](evidence/D.md) · D0 已核对，D1a 进行中
 - E 跨端与边界 · 待开始
 - F 总体验收 · 待开始
 
-## D0 · 核对入站矩阵
+## D1a · RTC 读取与预算
 
-只读核对 src/rtc/rtc.ts、rtcLink.ts、relay/peerRelay.ts、files/fileTransfers.ts、media/screenShare.ts 的收包、拒绝和权限所有者，写入 evidence/D.md。逐项对照分支和 git diff --check，不先改实现。完成后先分离 RTC 控制包读取与限流。
+src/rtc/rtc.ts 保留身份判定和异常处置，独立控制包读取器按 Link 管理长度、解析与欠额。保持保留通道清单与每包动态身份，暂不动分派、协议和中继。用 tests/rtc 的虚拟时钟预算、边界、准入及真实聊天突发专项，双类型和差异检查通过后交接。
 
 基线风险与未验范围见 [A](evidence/A.md)。所有测试限本机，Windows 与跨网未验。

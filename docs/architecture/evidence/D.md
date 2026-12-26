@@ -1,0 +1,33 @@
+# D · 消息与业务边界
+
+## D0 · 改动前的来源与权限矩阵
+
+对照 `03588ca` 的 `src/rtc/rtcLink.ts:180–204`、`rtc.ts:442–476,1418–1476,1597–1840`、`relay/peerRelay.ts:488–580`、`files/fileTransfers.ts:188–241,299–476,523–577,1004–1056`、`media/screenShare.ts:168–216`。下表描述现有门槛，行序对应入口优先级。涉及限流、错误分类和旧回调时也保持处理顺序。
+
+| 来源和阶段 | 角色与允许动作 | 拒绝或忽略路径 |
+| --- | --- | --- |
+| Link 的 control 流 | 选路回答方只认选定标记。进入 Room 须是存活的已选主路径，控制流已打开，Link 未关闭 | 非字符串、长度超过 64000、JSON 或同步处理异常按来源处理。房主来源关房，本机主持且来源活跃则移除，其他交 failed |
+| 每条 Link 独立预算 | 所有来源 bye、房主来源 welcome、roster、refresh、denied、handoff、survey、hostBans、byeAck 保留通道 | 普通包上限 60，每 50 ms 恢复 1，扣后为负即丢弃，透支也计。免扣不授予动作权限。房主身份每包按 peer 和 owner 判断 |
+| tracePing、tracePong、switch | 时钟限活跃且当前实例。切换先于准入分支，允许在候选上交换，限匹配密钥、meshEpoch、辅助或旧新实例 | 不匹配即止，不转成员消息 |
+| 未活跃的 hello | 本机主持、非 mesh、非直接升级候选。主站房先凭链路设备和 proof 验成员并核对验证尝试，再与普通房共用准入检查 | 交接中、密钥、容量、密码、有效期、账号、封禁与旧席位不符，发送 denied 并丢弃。证明失败标 membership |
+| 未活跃的 welcome 与 denied | 限房主来源，排除直接升级候选。名单成功才激活、停入房计时和启动 mesh。主站房离线主持返回成员拒绝时交由中心恢复 | 其他房主拒绝按满员、成员、密码或撤销关闭。其他消息不进入活跃阶段 |
+| 活跃 pathMoved、meshChallenge、directProbe、retryDirect | 换线限当前链路及密钥。挑战需主持、信令能力、非交接、已连双方及按方向 10 秒间隔。直连探测限 TURN 且文本 ≤60000，重试限较小 ID 发起 | 失败短路或无匹配动作。探测异步异常不扩大到房间 |
+| 活跃 directPeers、acceptedHost | 先由主站接任调查消费 directPeers，临时房交接对象处理 directPeers 与 acceptedHost | 按各自调查令牌及队友检查。主站租约 epoch、RTC meshEpoch 和游戏代次独立 |
+| 当前活跃房主 survey、hostBans、handoff | 字符串令牌调查有效 2 秒。封禁最多 256 个 87 字符键。仅无主站准入的临时房接收 handoff | 键列表不合法抛错，过期链路不能触发这三类动作 |
+| 活跃 byeAck、bye、routes | 房主确认离开，房主踢人或掉线分开处理。其他来源需当前链路，本机主持可确认。routes 交中继报告校验 | 离开确认再核实例，其他来源不取得踢人权 |
+| 活跃 refresh、sync、warmMesh、roster、mesh | 房主刷新限已有路由和 22 字符代码，变更先撤销授权。仅本机主持响应 sync。预热线路需房主在线且有空位。房主 roster 需 PC connected，主站与临时房名单分支不同。mesh 文本 <60000，主持转发时重写来源，成员只收房主对已知目标的消息 | 不为未声明分支补充新的权限或限制。非法名单沿用异常出口。未匹配控制包落入成员分派 |
+| 直连成员或中继解封后的 peerMessage | 仅已知成员。peerLeft 限非主持。peerMesh 按中继使用、ID 顺序、共享请求和离线条件处理。chat 非空 ≤2000，image 需合法图和 ID，recall 绑定真实来源，user/flags 经筛选 | 忽略未知成员或未知动作。不信任包内来源，不把中继成员包送入房主分派 |
+| 中继普通与快速流 | 当前直连、成员与密钥，字节与包预算先于解析。按路径、实例和存活检查，按序解封。准备阶段只收对应 switch 或 ready 和资料，活跃阶段处理 nativeVoice、ping/pong、成员消息 | 不匹配路径、代次、角色或预算不进入业务。游戏和语音另按会话及在途数检查 |
+| 游戏二进制与共享控制 | 游戏要求 ArrayBuffer、当前路径或有密钥的换线候选、gameAllowed，GameDelivery 再核挑战、去重和接收阶段。共享限当前 peer、预算、32 字符和 22 字符令牌，watch 要本地会话和观众授权，恢复需同一 offer | 候选未批准不得投递游戏数据。共享超预算断开该共享，旧监看和停播不跨令牌 |
+
+### 文件流
+
+| 方向与阶段 | 允许动作 | 拒绝或忽略路径 |
+| --- | --- | --- |
+| 当前 peer 的 channel | 二进制分普通与协助。文本 ≤4096、22 字符 ID，除 assistGrant 外 ≤1024 | 旧通道、坏 JSON、坏 ID 与未知任务忽略。每通道命令和 offer 两个预算，取消和确认不被 offer 耗尽 |
+| 接收 offer、协助路由 | 名称、大小、重复和频率先于占用检查，忙回 busy。协助双方须不同、路由和组可用。撤销、拉取、掩码、存储分别核协助方、角色与预算 | 供块需种子、空闲和单任务。grant 需同意、方向、签名、阶段、写队列及 epoch。stop、plain、saved、prefix 保留各自授权、计数与前缀校验 |
+| ready / resync 及恢复 | 先核设备、命令预算，再核方向。接收完成再回 ack，已取消或失败回 cancel，传输或暂停先 suspend。接收端等待写队列后仅当前通道可报 checkpoint | 仅重连中收 checkpoint / resume。发送端核可用摘要和窗口，接收端核目标、位置和摘要，错向或校验失败终止 |
+| 活跃任务 | pause / continue 需传输或暂停、未结束、状态变化且有预算。cancel / fail 可终止。发送端 pending 才收 accept / reject / busy，progress 单调且有检查点，finishing 才认 ack | 重复暂停不扣额，超额失败。无效进度和反向消息不推动状态 |
+| 接收数据、end | 核方向、目标、协助许可、偏移、片长、暂停及在途窗口。序列化写盘和摘要，end 需完整位置且未结束。写完核大小摘要、commit 后 ack | 重连时丢旧数据，错误或写盘异常失败。退出后不以旧结果完成 |
+
+D 后续各批均执行 `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、改动 TS 的 Prettier、工作树与暂存差异检查。浏览器命令沿用 A 的本机参数。
