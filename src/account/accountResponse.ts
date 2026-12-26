@@ -35,6 +35,19 @@ const member = (value: Row) => user(value) && role(value.role) && typeof value.m
 const deviceKey = (key: unknown) => text(key) && /^B[\w-]{86}$/.test(key)
 const binding = (value: Row) =>
   id(value.userId) && deviceKey(value.deviceKey) && typeof value.muted === 'boolean'
+
+export type RoomClaim = { epoch: number; hostId: string; expiresAt: number } & (
+  { hosting: true; lease: string } | { hosting: false; invite: string }
+)
+function roomClaim(data: Row): data is RoomClaim {
+  return (
+    count(data.epoch) &&
+    count(data.expiresAt) &&
+    id(data.hostId) &&
+    (data.hosting === true ? id(data.lease) : data.hosting === false && typeof data.invite === 'string')
+  )
+}
+
 const badge = (v: unknown) =>
   v === undefined ||
   (text(v) &&
@@ -148,15 +161,7 @@ export function validResponse(path: string, data: Row) {
         )
       )
     case 'rooms/open':
-      return (
-        id(data.id) &&
-        row(data.claim) &&
-        data.claim.hosting === true &&
-        id(data.claim.lease) &&
-        id(data.claim.hostId) &&
-        count(data.claim.epoch) &&
-        count(data.claim.expiresAt)
-      )
+      return id(data.id) && row(data.claim) && data.claim.hosting === true && roomClaim(data.claim)
     case 'rooms/list':
       return (
         list(data.rooms, (r) => room(r.badge === null ? { ...r, badge: undefined } : r)) &&
@@ -190,10 +195,7 @@ export function validResponse(path: string, data: Row) {
     case 'rooms/claim':
       return (
         (path !== 'rooms/follow' || (deviceKey(data.hostKey) && list(data.members, binding))) &&
-        count(data.epoch) &&
-        count(data.expiresAt) &&
-        id(data.hostId) &&
-        (data.hosting === true ? id(data.lease) : data.hosting === false && typeof data.invite === 'string')
+        roomClaim(data)
       )
     case 'rooms/renew':
       return (

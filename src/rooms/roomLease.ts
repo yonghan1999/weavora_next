@@ -7,6 +7,7 @@ import {
   type RoomDetails,
   ServiceError,
 } from '../account/account'
+import type { RoomClaim as Claim } from '../account/accountResponse'
 import type { Network, RoomEngine, RoomState } from '../contract'
 import type { Assignment, BoundDevice } from '../rtc/rtcCoordinator'
 import { permittedRoomNode } from '../network/directory'
@@ -27,9 +28,6 @@ type LeaseRoom = Pick<RoomEngine, 'setRoom' | 'refreshEntry' | 'revoke'> & {
   follow(assignment: Assignment): boolean
 }
 
-type Claim = { epoch: number; hostId: string; expiresAt: number } & (
-  { hosting: true; lease: string } | { hosting: false; invite: string }
-)
 type Follow = Claim & { hostKey: string; members: BoundDevice[] }
 type CurrentRoom = RoomDetails & { devices?: BoundDevice[] }
 type Renewal = {
