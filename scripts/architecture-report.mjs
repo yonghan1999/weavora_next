@@ -172,6 +172,50 @@ function cycles(key) {
   }
   return groups
 }
+
+// Observe the shortest path per source and destination. These are review
+// prompts, not failures. Type imports matter for the public contracts too.
+const implementations = new Set([
+  'src/rtc/rtc.ts',
+  'src/rtc/rtcLink.ts',
+  'src/files/fileTransfers.ts',
+  'src/media/screenShare.ts',
+])
+function boundaryPaths(key) {
+  const paths = []
+  for (const start of Object.keys(report)) {
+    if (
+      !start.startsWith('src/game/adapters/') &&
+      !/\/(contract|fileContract|screenContract)\.ts$/.test(start)
+    )
+      continue
+    const seen = new Set([start])
+    const queue = [[start]]
+    for (const chain of queue) {
+      for (const next of report[chain.at(-1)][key]) {
+        if (seen.has(next)) continue
+        seen.add(next)
+        const route = [...chain, next]
+        if (implementations.has(next) || next.endsWith('.tsx') || next.startsWith('src/ui/'))
+          paths.push(route)
+        queue.push(route)
+      }
+    }
+  }
+  return paths
+}
+
+// Field names are scoped to the owners. Room.selected is a different map.
+// Direct calls only, so changes to these owners need a fresh source audit.
+const peerTableWrites = [
+  ['src/rtc/rtc.ts', 'links'],
+  ['src/rtc/peerLinks.ts', 'selected'],
+].flatMap(([file, field]) =>
+  (report[file]?.writes ?? [])
+    .filter(([, name]) => name === field)
+    .map(([line, , operation]) => ({ file, line, field, operation })),
+)
+
 console.log(
   JSON.stringify(
     {
@@ -179,6 +223,11 @@ console.log(
       history: base,
       runtimeCycles: cycles('runtime'),
       allCycles: cycles('imports'),
+      boundaries: {
+        runtimePaths: boundaryPaths('runtime'),
+        pathsIncludingTypes: boundaryPaths('imports'),
+        peerTableWrites,
+      },
       files: report,
     },
     null,
