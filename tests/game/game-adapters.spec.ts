@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Member, RoomState } from '../../src/contract'
 import type { GameAdapter } from '../../src/game/adapters/adapter'
+import { gameAdapters } from '../../src/game/adapters/registry'
 import { GameCoordinator } from '../../src/game/adapters/coordinator'
 import { war3 } from '../../src/game/adapters/war3'
 import { war3Query } from '../../src/game/adapters/war3/protocol'
@@ -427,5 +428,65 @@ test('eight-player discovery stays fair within the shared budget over 30 simulat
     } finally {
       link.close()
     }
+  }
+})
+
+test('an additional active game rule uses the existing registry, peer consent and route generation', () => {
+  const events: string[] = []
+  const demo: GameAdapter = {
+    id: 'demo',
+    identifyLocal: (packet) => (packet[0] === 7 ? 'active' : undefined),
+    connect(_, { id }) {
+      events.push('open ' + id)
+      let found = false
+      return {
+        poll: () => (found ? undefined : Uint8Array.of(8)),
+        received(packet) {
+          if (packet[0] === 9) found = true
+        },
+        discovery: () => (found ? 'announcement' : 'searching'),
+        routeChanged() {
+          found = false
+          events.push('reset ' + id)
+        },
+        close: () => events.push('close ' + id),
+      }
+    },
+  }
+  const {
+    link,
+    members: [, peer, other],
+    sent,
+    elapse,
+  } = setup(3, [...gameAdapters, demo])
+  try {
+    other.game = false
+    link.received(peer, Uint8Array.of(9))
+    link.outgoing(Uint8Array.of(0))
+    expect(events).toEqual([])
+    link.outgoing(Uint8Array.of(7))
+    expect(sent).toEqual([peer.id])
+    expect(events).toEqual(['open p2'])
+    expect(link.discovery(other.id, 'demo')).toBe('idle')
+    link.received(peer, Uint8Array.of(9))
+    expect(link.discovery(peer.id, 'demo')).toBe('announcement')
+    expect(link.discovery(peer.id, 'war3')).toBe('idle')
+    peer.gameGeneration = (peer.gameGeneration ?? 0) + 1
+    expect(link.discovery(peer.id, 'demo')).toBe('idle')
+    elapse(250)
+    link.outgoing(Uint8Array.of(7))
+    expect(link.discovery(peer.id, 'demo')).toBe('searching')
+    expect(sent).toEqual([peer.id, peer.id])
+    other.game = true
+    peer.game = false
+    elapse(250)
+    link.outgoing(Uint8Array.of(7))
+    expect(sent).toEqual([peer.id, peer.id, other.id])
+    link.activity('demo', false)
+    expect(events).toEqual(['open p2', 'reset p2', 'close p2', 'open p3', 'close p3'])
+    expect(link.discovery(other.id, 'demo')).toBe('idle')
+    expect(gameAdapters.map((adapter) => adapter.id)).not.toContain('demo')
+  } finally {
+    link.close()
   }
 })
