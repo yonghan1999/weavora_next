@@ -73,7 +73,7 @@ test('signed TURN purposes are limited to mesh offers and cannot displace recove
     room.state.members = [from, other].map((id) => ({ ...room['me'], id, ip: '', status: 'connected' }))
     const prior = room['link'](from)
     prior.mesh = true
-    room['links'].set(from, prior)
+    if (!room['connections'].register(prior)) throw Error('duplicate fixture link')
 
     // A signed sharing request alone is insufficient without an active route.
     await room['mesh'](from, await sign(sharing))
@@ -105,7 +105,7 @@ test('signed TURN purposes are limited to mesh offers and cannot displace recove
     const outgoing = room['link'](other)
     outgoing.mesh = true
     room['keys'].set(other, room['keys'].get(from)!)
-    room['links'].set(other, outgoing)
+    if (!room['connections'].register(outgoing)) throw Error('duplicate fixture link')
     room['shareRequests'].set(other, Promise.resolve())
     const pending = room['mesh'](from, text)
     await requested

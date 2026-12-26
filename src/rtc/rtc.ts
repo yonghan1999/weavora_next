@@ -21,6 +21,7 @@ import {
 import { CandidateUpdates, receiveIce } from './rtcCandidates'
 import { parseSignalInvite } from '../invites/inviteLink'
 import { Link } from './rtcLink'
+import { PeerLinks } from './peerLinks'
 import { voiceLimit, type VoiceQuality } from '../media/voiceQuality'
 import { PeerRelay } from '../relay/peerRelay'
 import { FileTransfers } from '../files/fileTransfers'
@@ -254,7 +255,9 @@ export class Room implements RoomEngine {
   private returning = new WeakMap<Link, string>()
   private manual?: Link // host's outstanding invitation or confirmation
   private request?: Link // guest's outstanding offer
-  private pending = new Set<Link>()
+  private readonly connections = new PeerLinks()
+  private readonly pending = this.connections.pending
+  private readonly links = this.connections.current
   // Anonymous STUN pools never carry user data or receive remote SDP.
   private readonly pooled = new Map<Link, string | undefined>()
   private discovery = new AbortController()
@@ -294,7 +297,6 @@ export class Room implements RoomEngine {
   private selected = new WeakMap<Link, string>()
   private traffic = new WeakSet<Link>()
   private readonly network = (navigator as Navigator & { connection?: EventTarget }).connection
-  private links = new Map<string, Link>()
   private keys = new Map<string, string>()
   private admissions = new Map<string, string>()
   private verifying = new Map<string, symbol>()
@@ -1385,7 +1387,7 @@ export class Room implements RoomEngine {
     this.trace.record(prewarm ? 'path.warm' : 'path.created', link)
     this.trace.observe(link, publicIP)
     this.relay.bind(link)
-    this.pending.add(link)
+    this.connections.track(link)
     link.onOpen = () => {
       if (link.closed) return
       this.trace.record('channel.control', link)
@@ -1549,9 +1551,9 @@ export class Room implements RoomEngine {
     const id = link.peer
     const prior = this.links.get(id)
     if (prior && prior !== link) this.discard(prior)
-    this.pending.delete(link)
+    this.connections.finishNegotiation(link)
     if (link === this.manual) this.clearManual()
-    this.links.set(id, link)
+    if (!this.connections.register(link)) return this.discard(link)
     this.trace.record('member.active', link)
     this.directMisses.delete(id)
     this.meshBackoff.reset(id)
@@ -2816,7 +2818,7 @@ export class Room implements RoomEngine {
     // Games already use the new channel; migrate the remaining references.
     const previous = this.sharingLinks.delete(prior) ? prior.screen : undefined
     this.files.detach(id)
-    this.links.delete(id)
+    this.connections.release(prior)
     // Draining game traffic does not mean the peer has moved its screen
     // and files yet. Stop sending here, but keep the old channels open
     // until the peer confirms the move on this exact direct connection.
@@ -2943,7 +2945,7 @@ export class Room implements RoomEngine {
     const link = this.meshLink(id, servers)
     if (link.turn && (sharing || this.relay.needsFallback(id)))
       this.turnPurpose.set(link, sharing ? 'sharing' : 'degraded')
-    this.links.set(id, link)
+    if (!this.connections.register(link)) return this.discard(link)
     if (!link.turn && this.meshTurnEnabled && !this.nextTurn.has(id))
       this.nextTurn.set(id, Date.now() + 12_000)
     link.timeout(25_000, () => this.failed(link))
@@ -3013,7 +3015,7 @@ export class Room implements RoomEngine {
     }
     if (prior) this.discard(prior)
     const link = this.meshLink(id, servers)
-    this.links.set(id, link)
+    if (!this.connections.register(link)) return this.discard(link)
     link.call = sdp.call
     link.key = sdp.key
     link.expires = sdp.expires
@@ -3841,14 +3843,13 @@ export class Room implements RoomEngine {
     this.races.get(link)?.delete(link)
     this.races.delete(link)
     this.detachSharing(link)
-    this.pending.delete(link)
     if (this.upgrades.get(link.peer) === link) {
       this.clearSwitch(link.peer)
       this.upgrades.delete(link.peer)
       this.probes.failed(link.peer)
       this.nextUpgrade.set(link.peer, Date.now() + this.probes.delay(link.peer))
     }
-    if (this.links.get(link.peer) === link) this.links.delete(link.peer)
+    this.connections.release(link)
     if (link.active) {
       if (this.options.voiceQuality === 'auto') this.updateVoiceLimits()
       if (!link.turn) this.relay.drop(link.peer)

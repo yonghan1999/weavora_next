@@ -270,3 +270,48 @@ for (const finish of ['acknowledgement', 'timeout']) {
     },
   )
 }
+
+test('negotiations overlap, but neither a second registration nor stale release takes the current slot', async ({
+  page,
+}) => {
+  const results = await page.evaluate(async () => {
+    const { PeerLinks } = await import('/src/rtc/peerLinks.ts')
+    const { Link } = await import('/src/rtc/rtcLink.ts')
+    const links = new PeerLinks()
+    const old = new Link([])
+    const next = new Link([])
+    old.peer = next.peer = 'same'
+    links.track(old)
+    links.track(next)
+    const claimed = links.register(old)
+    const blocked = !links.register(next) && links.current.get('same') === old
+    links.finishNegotiation(old)
+    const pending = links.pending.size === 1 && links.pending.has(next)
+    const moved = links.release(old) && links.register(next)
+    const stale = links.release(old)
+    const preserved = links.current.get('same') === next && links.pending.has(next)
+    links.release(next)
+    old.close()
+    next.close()
+    return {
+      claimed,
+      blocked,
+      pending,
+      moved,
+      stale,
+      preserved,
+      dead: links.register(old),
+      size: links.current.size + links.pending.size,
+    }
+  })
+  expect(results).toEqual({
+    claimed: true,
+    blocked: true,
+    pending: true,
+    moved: true,
+    stale: false,
+    preserved: true,
+    dead: false,
+    size: 0,
+  })
+})

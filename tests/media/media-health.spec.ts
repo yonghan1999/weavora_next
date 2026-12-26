@@ -127,7 +127,7 @@ test('a burst of voice polls rotates across peers and shares in-flight reports w
         calls.push(id)
         return { ping: 24, loss: 0, path: 'direct' as const, family: undefined, jitter: 0 }
       }
-      room['links'].set(id, link)
+      if (!room['connections'].register(link)) throw Error('duplicate fixture link')
       room['tracks'].set(id, link.remoteTrack)
       room['voiceWarm'].set(link, 3500)
       room.state.members.push({ ...room['me'], name: id, id, ip: '', status: 'connected', muted: false })

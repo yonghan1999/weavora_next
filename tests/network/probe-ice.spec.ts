@@ -86,7 +86,7 @@ test('a peer with STUN disabled accepts late addresses only for its own active r
     const prior = room['link'](from, [{ urls: 'turn:127.0.0.1', username: 'test', credential: 'test' }])
     prior.active = true
     prior.key = key
-    room['links'].set(from, prior)
+    if (!room['connections'].register(prior)) throw Error('duplicate fixture link')
     const sent: string[] = []
     prior.send = (message) => {
       sent.push((message as { text: string }).text)
@@ -180,7 +180,7 @@ test('a delayed TURN offer cannot make a peer request its own rate-limited retry
     const carrier = room['link'](from, [{ urls: 'turn:127.0.0.1', username: 'test', credential: 'test' }])
     carrier.active = true
     carrier.key = key
-    room['links'].set(from, carrier)
+    if (!room['connections'].register(carrier)) throw Error('duplicate fixture link')
     const start = Date.now()
     // The original offer took 1050 ms to arrive. At the usual network
     // refresh (600 ms later), the sender can probe but we cannot answer yet.
