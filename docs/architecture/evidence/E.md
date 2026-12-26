@@ -35,3 +35,7 @@ Windows 仍独占表读取及同会话进程校验。纯匹配只接收表、规
 session::LEASE 给 open、普通领取、续租和接任同一 60 秒来源，RESERVATION 和 RECOVERY 独立。Claim 的 Access 枚举隔开租约和邀请。follow 在账户、设备、登录、旧代次、接任名单和条件更新之后才构造最终响应，重复调用仍看到来宾入口。复核 hall.rs 与 rooms_session.rs 以 SELECT、INSERT、UPDATE、DELETE、CREATE 或 WITH 开头的 23 和 38 段 SQL 字符串，内容和次序不变。保留原作用域、锁和事务。
 
 同 E4a 的 fmt、cargo test（81/81）、Clippy、差异检查通过。另跑 `cargo build --locked --manifest-path server/Cargo.toml` 和 `python3 -B server/check/rooms_recovery.py "$WEAVORA_SIGNAL_BIN"`，五项通过，含并发接任、登录隔离与合成备份恢复。回环 12 客户端 216 次混合请求，本次 p95 17.54 ms。仅为本次本机观察，不代表生产承载量。
+
+## E5a · 主站与客户端对照 900ae3d
+
+`npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier 和 `npm test -- tests/account/room-response.spec.ts --workers=1 --forbid-only` 通过，2/2。原校验器上验证 open 只接主持、claim 两种角色、follow 附加公钥和授权名单，覆盖越界数、缺身份、凭证方向错误与畸形成员。两个浏览器上下文通过现成回环夹具注册合成账号，对接 E4b 的真实 Rust 服务，经 AccountClient 发送 open、claim、proof、verify、renew、release 和两次 follow。第一次得到独享租约，第二次只见空入口。未传输真实信令或邮件。
