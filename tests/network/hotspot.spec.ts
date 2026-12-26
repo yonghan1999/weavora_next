@@ -210,7 +210,7 @@ for (const homeHosts of [true, false]) {
         }
         try {
           const other = await second.newPage({ baseURL })
-          if (blocked) await other.clock.install()
+          if (blocked || hidden) await other.clock.install()
           const homeClient = await peer(
             homeHosts ? page : other,
             homeHosts ? 'Host' : 'Guest',
@@ -235,7 +235,26 @@ for (const homeHosts of [true, false]) {
           await host.evaluate(({ room }) => room.create('test', 2, 'room'))
           await expect.poll(() => host.evaluate(({ room }) => !!room.state.code)).toBe(true)
           const code = await host.evaluate(({ room }) => room.state.code)
+          if (hidden && home6 && mobile6) {
+            // Keep native ICE running, but hold DTLS so the first check sees
+            // a verified pair before the control channel can win the race.
+            home6.holdHandshake = mobile6.holdHandshake = true
+            await other.clock.pauseAt(Date.now() + 2000)
+          }
           await guest.evaluate((p, code) => p.joinLink(code, 'room'), code)
+          if (hidden && home6 && mobile6) {
+            // The guest arms its check before sending the signed answer.
+            // Run the 180 ms family fallback, then cross the check with ICE live.
+            await expect.poll(() => host.evaluate((p) => p.rounds.length)).toBe(1)
+            const firstCheckMs = 280
+            await other.clock.runFor(firstCheckMs - 1)
+            await expect.poll(() => home6.handshakes + mobile6.handshakes).toBeGreaterThan(0)
+            await expect.poll(() => guest.evaluate((p) => p.directHandshake())).toBe(true)
+            await other.clock.runFor(1)
+            expect(await guest.evaluate((p) => p.openTransports())).toBe(1)
+            home6.holdHandshake = mobile6.holdHandshake = false
+            await other.clock.resume()
+          }
           if (blocked) {
             for (let i = 1; i <= 3; i++) {
               await expect.poll(() => guest.evaluate((p) => p.rounds.length)).toBe(i)
