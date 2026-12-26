@@ -1,5 +1,9 @@
 # 织界 Lite 当前进度
 
+## 隐藏 IPv6 测试时序 · 2026-12-26
+
+独立分支 `refactor/local-architecture-0610ce4` 的 `ff05b44` 修复了隐藏 IPv6 的测试时序，保留两端单轮断言。产品、版本和 CI 门槛不变。[本地验证及其他用例的偶发失败](architecture/REFACTOR_PROGRESS.md) · [按独立分支查看测试与打包结果](https://github.com/yonghan1999/weavora_next/actions/workflows/windows.yml?query=branch%3Arefactor%2Flocal-architecture-0610ce4)。
+
 ## 本地架构治理 · 2026-12-26
 
 [进度与恢复](architecture/REFACTOR_PROGRESS.md) · [验收报告、现场清单与回退方案](architecture/evidence/F.md)。独立本地分支从 `0610ce4` 开始，最后产品改动 `e15ee55`，测试候选 `398fef0`。本地 A–F 完成，最终归档 563/563。首轮隐藏 IPv6 额外轮次在原始基线也复现。Windows 真机与真实跨网待验收。产品版本和发布状态不变。
