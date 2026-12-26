@@ -29,3 +29,9 @@ Windows 仍独占表读取及同会话进程校验。纯匹配只接收表、规
 在 `git archive 0610ce4` 隔离副本中使用临时测试（不把缺陷固定为通过条件）。复跑时在 rooms_test.rs 的 database、room、authenticated 辅助函数下，像上面三种房型用例一样让 A 在偏移 0 创建并发布，取 B 的验证请求 b。分别在偏移 60_001 ms 用相同 b 对 B 先 `call(...,"get",b.clone(),60_001)` 再 `call(...,"follow",b,60_001)`，用 cargo test 运行此用例。普通房离线、无原主持和代次、无 devices。两种活动离线、仍有原主持和代次及 devices。三者直接 follow 均领取第 2 代。
 
 基线 Chromium 探针另以 rooms/room-publication.spec.ts 的方式注入这两类 get 响应。令 RoomLease 处于已连接来宾、原主持脱离、第一代已到期，调用 refresh 并统计客户端请求。普通房有 1 次 follow，活动 0 次，均无 warning。服务端 hall.rs 139–148 与普通房 rooms.rs 查询条件不同，客户端 roomLease.ts 的 refreshOnce 只在主持或代次变化时进入 follow。按 server/ROOMS.md 的 20 秒恢复窗口预期，合格设备应有机会申请，当前可能错过。以上为分层复现，未做真机断网。后续可单独评估统一到期读语义与隐藏入口但仍在续租的区别。此次未改查询、触发、授权或协议。
+
+## E4b · 统一租期与领取响应 20fcf67
+
+session::LEASE 给 open、普通领取、续租和接任同一 60 秒来源，RESERVATION 和 RECOVERY 独立。Claim 的 Access 枚举隔开租约和邀请。follow 在账户、设备、登录、旧代次、接任名单和条件更新之后才构造最终响应，重复调用仍看到来宾入口。复核 hall.rs 与 rooms_session.rs 以 SELECT、INSERT、UPDATE、DELETE、CREATE 或 WITH 开头的 23 和 38 段 SQL 字符串，内容和次序不变。保留原作用域、锁和事务。
+
+同 E4a 的 fmt、cargo test（81/81）、Clippy、差异检查通过。另跑 `cargo build --locked --manifest-path server/Cargo.toml` 和 `python3 -B server/check/rooms_recovery.py "$WEAVORA_SIGNAL_BIN"`，五项通过，含并发接任、登录隔离与合成备份恢复。回环 12 客户端 216 次混合请求，本次 p95 17.54 ms。仅为本次本机观察，不代表生产承载量。
