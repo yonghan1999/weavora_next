@@ -86,3 +86,10 @@ UDP 32/32，324.0 秒。名单脚本确认 32 项唯一、无失败、跳过、�
 同版服务再运行 `node server/check/landing.mjs "$WEAVORA_SIGNAL_BIN"`、`node server/check/client.mjs "$WEAVORA_SIGNAL_BIN"`。入口文档由本机服务提供，模拟域名请求由路由拦截。双语、邀请片段隐私、三客户端、凭证轮换后沿用游戏地址和服务退出后聊天通过。另跑 `GOPROXY=off go -C server/bench run . -rounds 1 -settle 100ms "$CHECK_DIR/go-signald" "$WEAVORA_SIGNAL_BIN" > "$CHECK_DIR/f4-bench.csv"` 及 `python3 -B server/bench/summary.py "$CHECK_DIR/f4-bench.csv"`，两版各 128 房间、384 来宾、512 回环连接、384 次往返，最后均为 0 连接。单轮调试构建不作性能承诺。
 
 首轮全量有上述基线失败，未签为全绿。F5 仅增强已独立通过的换线测试，不依赖隐藏 IPv6 的连接时限或具体握手轮数。
+
+## F5 · 迁移可观测性 398fef0
+
+应独立审查意见，仅给 `tests/rtc/path-ownership.spec.ts` 增加 17 行。每次调用 game 都单独检查新发一帧，原有最后事件和完整次序断言保留。重放旧 file 关闭并等旧实例释放后，发送匹配任务的零偏移、32 字节初始摘要和远端未暂停的 checkpoint，要求仅新通道回送 resume 且本端仍暂停。
+
+- `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、Prettier、差异及暂存检查通过。`npm test -- tests/rtc/path-ownership.spec.ts tests/network/path-switch.spec.ts tests/network/probe-ice.spec.ts tests/files/file-transfers.spec.ts --workers=1 --forbid-only` 32/32，18.5 秒。
+- 另用临时归档单独模拟两种错误。一是 fileTransfers.ts 的 onclose 无条件 detach，二是 Room.game 在新直连成为主连接后从第 3 次发送开始丢包。两次均先运行以上双类型检查，再以 `npm test -- tests/rtc/path-ownership.spec.ts -g 'game commits before' --workers=1 --forbid-only --reporter=json` 核对。每次 3 项均因对应新断言失败，无运行器异常。与 F4 原断言的结果对照，6 个故障组合全部检出。仓库没有注入故障。
