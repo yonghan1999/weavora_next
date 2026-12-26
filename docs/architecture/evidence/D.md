@@ -73,3 +73,9 @@ FileCommand 只声明已检查的 ID，其余字段用 unknown 保留到原有�
 租约仅使用入口、容量和成员 ID 等状态及发布、成员快照、主持交接方法。游戏桥只读玩家和阶段，收发及计数分开，适配器协调器没有桥计数或租约能力。四文件 Oxc JS 逐字一致，静态扫描两种环均 0。
 
 `node tests/with-coturn.mjs tests/rooms/room-publication.spec.ts tests/rooms/saved-rooms.spec.ts tests/rtc/rtc-club.spec.ts tests/game/game-session.spec.ts tests/game/game-adapters.spec.ts tests/game/game-delivery.spec.ts tests/game/game-probe.spec.ts --grep 'room-publication|promotion and host handoff|after handoff a returning owner|game-session|game-adapters|game-delivery|game-probe' --workers=1 --forbid-only` 29/29，包括主持变更、原所有者返回后在新主持无法访问主站期间执行管理、授权迟到和八人适配器模拟。
+
+## D3d · 页面调用面 03ad8fb
+
+好友只使用文件能力，聊天、房间和邀请按实际动作组合，报告导出只读 diagnosticReport，游戏状态只读成员、本人、主持和阶段。所有类型边界均为静态约束，无运行时隔离或认证规则变化。
+
+首次类型检查发现邀请确认流程还读取 answerDeadline 和 progress。核对使用点并将两个无关字段替换为实际字段，复跑两套类型、语言和格式通过。Vite `transformWithOxc` 比较 11 个文件，JS 全部逐字相同。两类环均为 0。`npm test -- tests/ui/client.spec.ts tests/ui/link-status.spec.ts tests/ui/player-review.spec.ts tests/rooms/room-channels.spec.ts tests/invites/guest-first.spec.ts tests/files/sharing.spec.ts --grep 'diagnostic exports|link-status|profiles use eight-digit IDs|switching room views|manual internet invitation|chat, accept|screen controls' --workers=2 --forbid-only` 9/9。
