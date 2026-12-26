@@ -1606,105 +1606,130 @@ export class Room implements RoomEngine {
   }
 
   private receive(link: Link, packet: Record<string, unknown>) {
+    const { type } = packet
+    if (type === 'tracePing' || type === 'tracePong') {
+      if (link.active && this.links.get(link.peer) === link) this.trace.clock(link, packet)
+      return
+    }
+    // Candidates must be able to negotiate a switch before becoming active.
+    if (type === 'switch') return this.switchMessage(link, packet)
+    if (!link.active) return this.admissionMessage(link, packet)
+    if (this.pathMessage(link, packet)) return
+    if (this.coordinatorMessage(link, packet)) return
+    this.roomMessage(link, packet)
+  }
+
+  private switchMessage(link: Link, packet: Record<string, unknown>) {
+    const from = link.peer
+    const helper = this.helperUpgrades.get(from)
+    if (helper?.link === link && helper.epoch === this.meshEpoch && this.keys.get(from) === link.key)
+      helper.transaction.receive(packet, true)
+    const s = this.switches.get(from)
+    if (
+      s &&
+      s.epoch === this.meshEpoch &&
+      (s.prior === link || s.next === link) &&
+      this.keys.get(from) === link.key
+    )
+      s.transaction.receive(packet, s.next === link)
+  }
+
+  private admissionMessage(link: Link, packet: Record<string, unknown>) {
     const from = link.peer
     const host = from === this.owner
-    const { type, text, id } = packet
-    if (type === 'tracePing' || type === 'tracePong') {
-      if (link.active && this.links.get(from) === link) this.trace.clock(link, packet)
-      return
-    }
-    if (type === 'switch') {
-      const helper = this.helperUpgrades.get(from)
-      if (helper?.link === link && helper.epoch === this.meshEpoch && this.keys.get(from) === link.key)
-        helper.transaction.receive(packet, true)
-      const s = this.switches.get(from)
-      if (
-        s &&
-        s.epoch === this.meshEpoch &&
-        (s.prior === link || s.next === link) &&
-        this.keys.get(from) === link.key
+    const { type } = packet
+    if (this.upgrades.get(from) === link) return
+    if (type === 'denied' && host) this.trace.record('admission.denied', link)
+    if (this.hosting && type === 'hello' && !link.mesh) {
+      this.trace.record('admission.hello', link)
+      this.settle(link)
+      if (this.options.admission) void this.authenticate(link, packet)
+      else this.admit(link, packet)
+    } else if (host && type === 'welcome') {
+      this.roster(packet.list, packet.name, packet.max, packet.locked)
+      this.seat?.admitted(this.state.me)
+      this.trace.record('admission.welcome', link)
+      this.guest?.stop()
+      this.guest = undefined
+      this.enable(link)
+      clearTimeout(this.joinTimer)
+      // Start every verified peer in this turn before notifying the UI.
+      // A slow peer must not hold the welcome or other pairs hostage.
+      this.state = { ...this.state, phase: 'connected', answer: '', expires: 0, progress: '', error: '' }
+      this.resumeMesh()
+      this.changed()
+    } else if (host && type === 'denied' && packet.membership && this.offlineHost && this.options.admission) {
+      // A host whose lease just ended can no longer validate an otherwise
+      // legitimate rejoin. Let the center decide membership and succession.
+      this.connectionFailed(t('暂时无法加入房间，请检查连接后从房间列表重试。'))
+    } else if (host && type === 'denied')
+      this.close(
+        packet.full
+          ? t('房间人数已满')
+          : packet.membership
+            ? t('无法验证房间成员身份，请从房间列表重新加入')
+            : t('房间密码错误或邀请已撤销'),
       )
-        s.transaction.receive(packet, s.next === link)
-      return
-    }
-    if (!link.active) {
-      if (this.upgrades.get(from) === link) return
-      if (type === 'denied' && host) this.trace.record('admission.denied', link)
-      if (this.hosting && type === 'hello' && !link.mesh) {
-        this.trace.record('admission.hello', link)
-        this.settle(link)
-        if (this.options.admission) void this.authenticate(link, packet)
-        else this.admit(link, packet)
-      } else if (host && type === 'welcome') {
-        this.roster(packet.list, packet.name, packet.max, packet.locked)
-        this.seat?.admitted(this.state.me)
-        this.trace.record('admission.welcome', link)
-        this.guest?.stop()
-        this.guest = undefined
-        this.enable(link)
-        clearTimeout(this.joinTimer)
-        // Start every verified peer in this turn before notifying the UI.
-        // A slow peer must not hold the welcome or other pairs hostage.
-        this.state = { ...this.state, phase: 'connected', answer: '', expires: 0, progress: '', error: '' }
-        this.resumeMesh()
-        this.changed()
-      } else if (
-        host &&
-        type === 'denied' &&
-        packet.membership &&
-        this.offlineHost &&
-        this.options.admission
-      ) {
-        // A host whose lease just ended can no longer validate an otherwise
-        // legitimate rejoin. Let the center decide membership and succession.
-        this.connectionFailed(t('暂时无法加入房间，请检查连接后从房间列表重试。'))
-      } else if (host && type === 'denied')
-        this.close(
-          packet.full
-            ? t('房间人数已满')
-            : packet.membership
-              ? t('无法验证房间成员身份，请从房间列表重新加入')
-              : t('房间密码错误或邀请已撤销'),
-        )
-      return
-    }
+  }
+
+  private pathMessage(link: Link, packet: Record<string, unknown>) {
+    const from = link.peer
+    const { type, id, text } = packet
     if (type === 'pathMoved') {
       if (this.links.get(from) === link && this.keys.get(from) === link.key) this.upgrades.moved(link, packet)
-      return
+      return true
     }
-    if (type === 'meshChallenge') return this.approveMeshTurn(link, id, text)
+    if (type === 'meshChallenge') {
+      this.approveMeshTurn(link, id, text)
+      return true
+    }
     if (link.turn && type === 'directProbe' && typeof text === 'string' && text.length <= 60000) {
       void this.receiveProbe(link, text).catch(() => {})
-      return
+      return true
     }
     if (link.turn && type === 'retryDirect' && this.state.me < from) {
       this.tryDirect(link, true)
-      return
+      return true
     }
+    return false
+  }
+
+  private coordinatorMessage(link: Link, packet: Record<string, unknown>) {
+    const from = link.peer
+    const { type } = packet
     if (this.succession && type === 'directPeers') {
       this.succession.receive(from, packet)
-      return
+      return true
     }
     if (this.transfer && (type === 'directPeers' || type === 'acceptedHost')) {
       this.transfer.receive(from, packet)
-      return
+      return true
     }
-    if (host && this.links.get(from) === link) {
-      if (type === 'survey' && typeof packet.token === 'string') {
-        this.survey = { token: packet.token, until: Date.now() + 2000 }
-        this.sendPaths()
-        return
-      }
-      if (type === 'hostBans') {
-        if (!Array.isArray(packet.keys) || packet.keys.length > 256) throw Error()
-        for (const key of packet.keys) {
-          if (typeof key !== 'string' || !/^[\w-]{87}$/.test(key)) throw Error()
-          this.banned.add(key)
-        }
-        return
-      }
-      if (type === 'handoff' && !this.options.admission) return this.handoff(link, packet)
+    if (from !== this.owner || this.links.get(from) !== link) return false
+    if (type === 'survey' && typeof packet.token === 'string') {
+      this.survey = { token: packet.token, until: Date.now() + 2000 }
+      this.sendPaths()
+      return true
     }
+    if (type === 'hostBans') {
+      if (!Array.isArray(packet.keys) || packet.keys.length > 256) throw Error()
+      for (const key of packet.keys) {
+        if (typeof key !== 'string' || !/^[\w-]{87}$/.test(key)) throw Error()
+        this.banned.add(key)
+      }
+      return true
+    }
+    if (type === 'handoff' && !this.options.admission) {
+      this.handoff(link, packet)
+      return true
+    }
+    return false
+  }
+
+  private roomMessage(link: Link, packet: Record<string, unknown>) {
+    const from = link.peer
+    const host = from === this.owner
+    const { type, text, id } = packet
     if (type === 'byeAck' && host) {
       this.confirmDeparture?.(link)
     } else if (type === 'bye') {
@@ -1752,6 +1777,7 @@ export class Room implements RoomEngine {
       else if (host && this.keys.has(id) && id !== from) void this.mesh(id, text).catch(() => {})
     } else this.peerMessage(from, packet)
   }
+
   private async authenticate(link: Link, packet: Record<string, unknown>) {
     if (this.authenticating.has(link)) return
     this.authenticating.add(link)
