@@ -55,3 +55,9 @@ Room 在同一同步入口依次处理时钟、换线、未准入、活跃路径
 FileCommand 只声明已检查的 ID，其余字段用 unknown 保留到原有消费点。协助组按组 ID 和同意的接收方匹配，普通传输按 peer 和 wire 匹配。offer、grant、协助进度和普通命令各有独立出口，不共享新状态。保留所有写队列及代次检查。
 
 `npm test -- tests/files --workers=1 --forbid-only` 46/46，含新增 1024 / 4096 字符限制测试、多方协助、拒绝、撤销、OPFS 失败和共享。另过语言检查及 `node scripts/test-large-transfer.mjs --smoke`。本地 Chromium 两端 8,388,745 字节、513 帧，中途暂停 3 秒，下载与源文件 SHA-256 相等。静态复跑仍为 0 运行时环和 1 个含类型的 14 文件环。
+
+## D3a · 业务接口 f19ff13
+
+公共契约仅依赖 fileContract、screenContract、voiceQuality。FileRoom / ScreenRoom 分别只暴露对应操作、按需建链和所需状态字段。资源绑定、释放和通道能力保留在实现。原模块继续导出公开的类型和常量。核对迁移的常量和字段，contract.ts 与 fileControl.ts 经 Vite transformWithOxc 转出的 JS 分别与本批前逐字相同。
+
+`npm test -- tests/files/file-control.spec.ts tests/files/sharing.spec.ts tests/media/screen-share.spec.ts tests/files/file-assist.spec.ts --workers=1 --forbid-only` 23/23，另过 `npm run check:languages`、`npm run build -- --outDir "$CHECK_DIR/d3a-dist"`。静态报告 `node scripts/architecture-report.mjs worktree 0610ce4` 在 156 个文件上运行时环为 0，含类型的一个强连通分量由 14 降至 5 个文件，剩余三个方向回引 Link。
