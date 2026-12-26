@@ -7,13 +7,25 @@ import {
   type RoomDetails,
   ServiceError,
 } from '../account/account'
-import type { Network } from '../contract'
-import type { Room } from '../rtc/rtc'
-import type { BoundDevice } from '../rtc/rtcCoordinator'
+import type { Network, RoomEngine, RoomState } from '../contract'
+import type { Assignment, BoundDevice } from '../rtc/rtcCoordinator'
 import { permittedRoomNode } from '../network/directory'
 import { t } from '../i18n'
 import { deviceKey } from '../rtc/rtcIdentity'
 import { parseSignalInvite } from '../invites/inviteLink'
+
+// Only a center-confirmed assignment can drive follow(). Temporary room
+// handoff, media, message and packet controls are outside this boundary.
+type ApplyMembership = (members: Membership[], devices?: BoundDevice[]) => void
+type LeaseRoom = Pick<RoomEngine, 'setRoom' | 'refreshEntry' | 'revoke'> & {
+  readonly state: Readonly<Pick<RoomState, 'phase' | 'host' | 'code' | 'signalUrl' | 'max'>> & {
+    readonly members: readonly { readonly id: string }[]
+  }
+  membershipSnapshot(): ApplyMembership
+  occupiedDeviceKeys(): string[]
+  chooseSuccessor(): Promise<{ successorId: string; deviceKey: string } | undefined>
+  follow(assignment: Assignment): boolean
+}
 
 type Claim = { epoch: number; hostId: string; expiresAt: number } & (
   { hosting: true; lease: string } | { hosting: false; invite: string }
@@ -83,7 +95,7 @@ export class RoomLease {
   private countTimer?: number
   private countDelayed = false
   private reportedSeats = ''
-  private joined?: Room
+  private joined?: LeaseRoom
   private events?: RoomEvents
   private done = false
   private lastEntry = ''
@@ -279,7 +291,7 @@ export class RoomLease {
     return { admission, turn: () => this.turn(), signalTicket: (url) => signalTicket(this.client, url) }
   }
 
-  attach(room: Room, events: RoomEvents) {
+  attach(room: LeaseRoom, events: RoomEvents) {
     this.events = events
     this.joined = room
     this.timer = window.setInterval(this.backgroundRefresh, 12000)
@@ -383,7 +395,7 @@ export class RoomLease {
         if (s.code !== this.joined?.state.code) this.changed()
       })
   }
-  private sync(details: CurrentRoom, apply: ReturnType<Room['membershipSnapshot']>) {
+  private sync(details: CurrentRoom, apply: ApplyMembership) {
     if (
       this.done ||
       details.room.id !== this.roomId ||
@@ -584,7 +596,7 @@ export class RoomLease {
       )
     }
   }
-  private async release(lease: string, room?: Room) {
+  private async release(lease: string, room?: LeaseRoom) {
     const token = { roomId: this.roomId, lease }
     if (room) {
       const successor = await room.chooseSuccessor().catch(() => undefined)

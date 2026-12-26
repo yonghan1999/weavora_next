@@ -146,3 +146,6 @@ export type FileRoom = Pick<RoomEngine, 'files' | 'canShare' | 'ensureSharing'> 
 export type ScreenRoom = Pick<RoomEngine, 'screens' | 'canShare' | 'ensureSharing'> & {
   readonly state: Readonly<Pick<RoomState, 'me' | 'members' | 'transfers' | 'screen'>>
 }
+export type GameRoom = Pick<RoomEngine, 'game' | 'bridgeCount'> & {
+  readonly state: Readonly<Pick<RoomState, 'phase' | 'me'>> & { readonly members: readonly Member[] }
+}

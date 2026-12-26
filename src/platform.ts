@@ -1,6 +1,6 @@
 import { t } from './i18n'
 import desktop from './locales/desktop'
-import type { RoomEngine } from './contract'
+import type { GameRoom } from './contract'
 import { GameCoordinator, type Discovery as DiscoveryState } from './game/adapters/coordinator'
 export type { DiscoveryState }
 
@@ -64,7 +64,7 @@ export class GameLink {
   private adapters?: GameCoordinator
   private startup: number
   constructor(
-    private room: RoomEngine,
+    private room: GameRoom,
     ip: string,
     ready: (ok: boolean, error?: string, reasonKey?: string) => void,
     progress?: (stage: 'authorizing' | 'connecting') => void,

@@ -1,4 +1,4 @@
-import type { Member, RoomEngine } from '../../contract'
+import type { Member, GameRoom } from '../../contract'
 import { gameRouteKey } from '../gameRoute'
 import type { Discovery, GameAdapter, PeerAdapter } from './adapter'
 import { gameAdapters } from './registry'
@@ -27,7 +27,7 @@ export class GameCoordinator {
   private closed = false
 
   constructor(
-    private room: Pick<RoomEngine, 'state' | 'game'>,
+    private room: Pick<GameRoom, 'state' | 'game'>,
     private ip: string,
     private adapters = gameAdapters,
     private now = () => performance.now(),
