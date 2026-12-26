@@ -173,3 +173,69 @@ test('show who has enabled LAN and suppress stale data on recovery, without clai
   await audit(page, 'link-guide-en-light-compact')
   expect(bridges).toHaveLength(1)
 })
+
+test('queued desktop callbacks cannot reopen a cancelled, expired or previous room game link', async ({
+  page,
+}) => {
+  await page.clock.install()
+  const { bridges } = await room(page, 'iris')
+  const state = page.locator('footer [role=status]')
+  const capture = await page.evaluateHandle(() => {
+    const sockets: WebSocket[] = []
+    window.WebSocket = new Proxy(window.WebSocket, {
+      construct(target, args) {
+        const socket = new target(args[0], args[1])
+        if (String(args[0]).includes('/game?ip=')) sockets.push(socket)
+        return socket
+      },
+    })
+    return () => {
+      const socket = sockets.at(-1)!
+      // Save the already-dispatched work, independent of later listener removal.
+      const message = socket.onmessage!.bind(socket)
+      const closed = socket.onclose!.bind(socket)
+      return {
+        detached: () => !socket.onmessage && !socket.onclose,
+        late: () => {
+          message(new MessageEvent('message', { data: 'connecting' }))
+          message(new MessageEvent('message', { data: 'ready' }))
+          closed(new CloseEvent('close'))
+        },
+      }
+    }
+  })
+  async function start() {
+    await button(page, '开始连接').click()
+    await expect(state).toHaveText('等待系统授权')
+    return capture.evaluateHandle((get) => get())
+  }
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1500))
+  const cancelled = await start()
+  await button(page, '取消连接').click()
+  expect(await cancelled.evaluate((s) => s.detached())).toBe(true)
+  await page.clock.fastForward(100_000)
+  expect(bridges).toHaveLength(1)
+  const expired = await start()
+  await cancelled.evaluate((s) => s.late())
+  await expect(state).toHaveText('等待系统授权')
+  await page.clock.fastForward(90_001)
+  expect(await expired.evaluate((s) => s.detached())).toBe(true)
+  await expect(state).toHaveText('联机异常')
+  await expired.evaluate((s) => s.late())
+  await page.clock.fastForward(100_000)
+  expect(bridges).toHaveLength(2)
+  await expect(state).toHaveText('联机异常')
+  const leaving = await start()
+  await button(page, '离开房间').click()
+  await button(page, '确认离开').click()
+  expect(await leaving.evaluate((s) => s.detached())).toBe(true)
+  await button(page, '创建房间').click()
+  await button(page, '创建并进入').click()
+  await leaving.evaluate((s) => s.late())
+  await page.clock.fastForward(100_000)
+  await expect(page.locator('.person')).toContainText('未开启联机')
+  await expect(state).toHaveCount(0)
+  await expect(page.getByTitle('复制游戏地址')).toHaveCount(0)
+  await expect(button(page, '开始连接')).toBeEnabled()
+  expect(bridges).toHaveLength(3)
+})
