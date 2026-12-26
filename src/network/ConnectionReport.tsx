@@ -4,7 +4,9 @@ import type { RoomEngine } from '../contract'
 import { t } from '../i18n'
 import { CopyButton, type Notice } from '../shared'
 
-export function readConnectionReport(room: RoomEngine) {
+type ReportSource = Pick<RoomEngine, 'diagnosticReport'>
+
+export function readConnectionReport(room: ReportSource) {
   try {
     return room.diagnosticReport()
   } catch {
@@ -29,7 +31,7 @@ function download(json: string, notice: Notice) {
   }
 }
 
-type Props = { source: RoomEngine | string; notice: Notice }
+type Props = { source: ReportSource | string; notice: Notice }
 
 export function ReportPreview({ source, notice }: Props) {
   // Copy and download exactly what the user reviewed, even as live stats change.

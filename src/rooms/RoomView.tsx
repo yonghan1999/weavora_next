@@ -19,7 +19,7 @@ import {
   Users,
   Volume2,
 } from 'lucide-react'
-import { type RoomEngine, type Member } from '../contract'
+import { type ChatRoom, type RoomData, type RoomEngine, type Member } from '../contract'
 import { callNames } from '../playerNames'
 import { type Voice } from '../media/audio'
 import { Chat } from '../chat/Chat'
@@ -35,7 +35,7 @@ import { RoomLink } from '../invites/RoomLink'
 import { Avatar, copy, Modal, type Notice, type Patch, Range, type Settings } from '../shared'
 import './rooms.css'
 
-function useSpeakers(room: RoomEngine, voice: Voice) {
+function useSpeakers(room: RoomData<'members' | 'me'>, voice: Voice) {
   const [speakers, set] = useState(new Set<string>())
   useEffect(() => {
     function update() {
@@ -133,7 +133,7 @@ function Person({
   )
 }
 interface Props {
-  room: RoomEngine
+  room: ChatRoom & Pick<RoomEngine, 'kick'> & RoomData<'error' | 'locked' | 'max' | 'progress'>
   voice: Voice
   p: Settings
   patch: Patch

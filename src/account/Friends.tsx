@@ -2,7 +2,7 @@ import { ChatComposer, ChatMedia } from '../chat/ChatTools'
 import { CallFileConfirmation, callRecipient } from '../files/FilePanel'
 import { namesakeTags } from '../playerNames'
 import { validPlayerId } from './accountResponse'
-import type { RoomEngine } from '../contract'
+import type { FileRoom } from '../contract'
 import type { Uploaded } from '../chat/chatMedia'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
@@ -234,7 +234,7 @@ type Props = {
   close: () => void
   join: (text: string) => void
   initialId?: string
-  call?: { room: RoomEngine; show: () => void }
+  call?: { room: FileRoom; show: () => void }
 }
 type Tab = 'friends' | 'requests' | 'find' | 'blocks'
 
@@ -797,7 +797,7 @@ function Conversation({
   ask: (action: 'remove' | 'block') => void
 }) {
   const [draft, setDraft] = useState(() => social.feed.drafts.get(peer.id) ?? '')
-  const [direct, offer] = useState<{ room: RoomEngine; peerId: string; file: File }>()
+  const [direct, offer] = useState<{ room: FileRoom; peerId: string; file: File }>()
   const peerId = call && callRecipient(call.room, peer.id)
   function edit(value: string) {
     if (value) social.feed.drafts.set(peer.id, value)

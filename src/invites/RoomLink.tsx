@@ -1,5 +1,5 @@
 import { Check, CircleHelp, Copy, Gamepad2, LoaderCircle } from 'lucide-react'
-import type { RoomEngine } from '../contract'
+import type { RoomData } from '../contract'
 import { native, type DiscoveryState } from '../platform'
 import { gameLinkStatus, teammateLink, type GameState } from '../game/linkStatus'
 import { callNames } from '../playerNames'
@@ -8,7 +8,7 @@ import { GameProbe, gameProbeKey } from '../game/GameProbe'
 import { t } from '../i18n'
 
 type Props = {
-  room: RoomEngine
+  room: RoomData<'members' | 'me' | 'host' | 'phase' | 'transfers'>
   loading: boolean
   gameState?: GameState
   toggle: () => void

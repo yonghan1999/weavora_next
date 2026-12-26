@@ -25,7 +25,7 @@ import {
   Undo2,
   UserPlus,
 } from 'lucide-react'
-import type { Member, Message, RoomEngine } from '../contract'
+import type { Member, Message, ChatRoom } from '../contract'
 import type { RoomLease } from '../rooms/roomLease'
 import { roleName } from '../account/account'
 import { ChatHeader } from '../media/ScreenPanel'
@@ -37,7 +37,7 @@ import { locale, t } from '../i18n'
 import './chat.css'
 
 type ChatProps = {
-  room: RoomEngine
+  room: ChatRoom
   notice: Notice
   invite: (mode?: 'number') => void
   lease?: RoomLease
@@ -503,7 +503,7 @@ function Composer({
   mention,
   bottom,
 }: {
-  room: RoomEngine
+  room: ChatRoom
   notice: Notice
   silenced: boolean
   unread: number

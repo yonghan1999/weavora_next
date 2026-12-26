@@ -7,7 +7,7 @@ import { ipTestServer, testHostPreset } from '../account/accountSite'
 import { OFFICIAL, isIpTestCenter, loadNodes, publicNode } from '../network/directory'
 import { GameProbe, gameProbeKey } from '../game/GameProbe'
 import { ConnectionReport } from '../network/ConnectionReport'
-import type { RoomEngine } from '../contract'
+import type { DiagnosticRoom } from '../contract'
 import { t } from '../i18n'
 import { native } from '../platform'
 import { CopyButton, type Notice } from '../shared'
@@ -17,7 +17,7 @@ type Props = {
   center: string
   signedIn: boolean
   notice: Notice
-  diagnostics?: (RoomEngine | string)[]
+  diagnostics?: (DiagnosticRoom | string)[]
   switchSite?: (center: string) => void
 }
 
@@ -158,7 +158,7 @@ function SiteChecks({ center, signedIn, notice }: Props) {
   )
 }
 
-function RoomDetails({ room }: { room: RoomEngine }) {
+function RoomDetails({ room }: { room: DiagnosticRoom }) {
   const { state } = room
   const me = state.members.find((peer) => peer.id === state.me)
   const label = (id?: string) => state.members.find((m) => m.id === id)?.name

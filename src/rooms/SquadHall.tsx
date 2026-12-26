@@ -32,7 +32,7 @@ import type {
 } from '../account/account'
 import { ServiceError } from '../account/account'
 import { locale, t } from '../i18n'
-import type { RoomEngine } from '../contract'
+import type { FileRoom, RoomData } from '../contract'
 import { RoomLease, type Replacement } from './roomLease'
 import { SquadMemberCard, type useFriends } from '../account/Friends'
 import { namesakeTags } from '../playerNames'
@@ -48,7 +48,7 @@ export type SquadProps = {
   voice?: {
     stopShare?: () => void
     room: SavedRoom
-    engine: RoomEngine
+    engine: FileRoom & RoomData<'host'>
     muted: boolean
     silenced: boolean
     toggle: () => void

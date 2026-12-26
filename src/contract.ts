@@ -140,12 +140,17 @@ export interface RoomEngine {
   leave(immediate?: boolean): Promise<void>
 }
 
-export type FileRoom = Pick<RoomEngine, 'files' | 'canShare' | 'ensureSharing'> & {
-  readonly state: Readonly<Pick<RoomState, 'phase' | 'name' | 'me' | 'members' | 'transfers'>>
-}
-export type ScreenRoom = Pick<RoomEngine, 'screens' | 'canShare' | 'ensureSharing'> & {
-  readonly state: Readonly<Pick<RoomState, 'me' | 'members' | 'transfers' | 'screen'>>
-}
+export type RoomData<Fields extends keyof RoomState> = { readonly state: Readonly<Pick<RoomState, Fields>> }
+export type FileRoom = Pick<RoomEngine, 'files' | 'canShare' | 'ensureSharing'> &
+  RoomData<'phase' | 'name' | 'me' | 'members' | 'transfers'>
+export type ScreenRoom = Pick<RoomEngine, 'screens' | 'canShare' | 'ensureSharing'> &
+  RoomData<'me' | 'members' | 'transfers' | 'screen'>
+export type ChatRoom = FileRoom &
+  ScreenRoom &
+  Pick<RoomEngine, 'send' | 'sendImage' | 'recall'> &
+  RoomData<'host' | 'messages' | 'number'>
+export type DiagnosticRoom = Pick<RoomEngine, 'diagnosticReport'> &
+  RoomData<'phase' | 'name' | 'me' | 'members' | 'relayPairs'>
 export type GameRoom = Pick<RoomEngine, 'game' | 'bridgeCount'> & {
   readonly state: Readonly<Pick<RoomState, 'phase' | 'me'>> & { readonly members: readonly Member[] }
 }

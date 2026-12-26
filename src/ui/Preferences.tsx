@@ -1,5 +1,5 @@
 import { VersionTools } from './DeveloperTools'
-import type { RoomEngine } from '../contract'
+import type { DiagnosticRoom } from '../contract'
 import { useEffect, useState } from 'react'
 import {
   AudioLines,
@@ -56,7 +56,7 @@ export function Preferences({
   patch: Patch
   notice: Notice
   close: () => void
-  diagnostics?: (RoomEngine | string)[]
+  diagnostics?: (DiagnosticRoom | string)[]
   switchSite?: (server: string) => void
   voice?: Voice
   initial: number

@@ -11,7 +11,11 @@ export function teammateLink(peer: Member) {
   return peer.game ? { label: t('联机中'), tone: 'green' } : { label: t('未开启联机'), tone: '' }
 }
 
-export function gameLinkStatus(room: RoomState, loading: boolean, gameState?: GameState) {
+export function gameLinkStatus(
+  room: Pick<RoomState, 'members' | 'phase' | 'me' | 'host'>,
+  loading: boolean,
+  gameState?: GameState,
+) {
   const self = room.members.find((m) => m.id === room.me)
   const peers = room.members.filter((m) => m.id !== room.me)
   const ready = peers.filter((m) => m.status === 'connected' && m.game)

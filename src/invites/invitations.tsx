@@ -13,7 +13,7 @@ import {
   ScanLine,
   ShieldCheck,
 } from 'lucide-react'
-import type { ConnectionIssue, InviteStatus, RoomEngine, RoomState } from '../contract'
+import type { ConnectionIssue, InviteStatus, RoomData, RoomEngine, RoomState } from '../contract'
 import { joinLink, signalInvite } from './inviteLink'
 import { NumberCard } from './NumberInvite'
 import { type LAN } from '../platform'
@@ -214,6 +214,23 @@ export function ConnectionProblem({
   )
 }
 
+type ConfirmationRoom = Pick<RoomEngine, 'accept'> & RoomData<'guestRequest' | 'hostResponse' | 'invite'>
+type InvitationRoom = ConfirmationRoom &
+  Pick<RoomEngine, 'offer' | 'revoke'> &
+  RoomData<
+    | 'error'
+    | 'progress'
+    | 'number'
+    | 'numberError'
+    | 'code'
+    | 'lanCode'
+    | 'link'
+    | 'locked'
+    | 'inviteStatus'
+    | 'signalError'
+    | 'answerDeadline'
+  >
+
 function ConfirmConnection({
   room,
   notice,
@@ -221,7 +238,7 @@ function ConfirmConnection({
   setBusy,
   close,
 }: {
-  room: RoomEngine
+  room: ConfirmationRoom
   notice: Notice
   busy: boolean
   setBusy: (value: boolean) => void
@@ -273,7 +290,7 @@ export function Waiting({
   close,
   notice,
 }: {
-  room: RoomEngine
+  room: ConfirmationRoom
   s: RoomState
   allowLocal: boolean
   manual: () => void
@@ -364,7 +381,7 @@ export function Invite({
   close,
   notice,
 }: {
-  room: RoomEngine
+  room: InvitationRoom
   lan: LAN
   server: string
   publicSignals: boolean
