@@ -31,3 +31,9 @@
 | 接收数据、end | 核方向、目标、协助许可、偏移、片长、暂停及在途窗口。序列化写盘和摘要，end 需完整位置且未结束。写完核大小摘要、commit 后 ack | 重连时丢旧数据，错误或写盘异常失败。退出后不以旧结果完成 |
 
 D 后续各批均执行 `npm run check:tests`、`node_modules/.bin/tsc --noEmit`、改动 TS 的 Prettier、工作树与暂存差异检查。浏览器命令沿用 A 的本机参数。
+
+## D1a · 入站预算 9fb7d78
+
+独立 `ControlReader` 每条 Link 创建一次。保留原始长度上限、按包核房主、免扣清单和透支算法，抛错仍进入原角色的失败路径。
+
+`npm test -- tests/rtc/control-reader.spec.ts tests/rtc/rtc-admission.spec.ts tests/rtc/rtc.spec.ts --grep 'control-reader|rtc-admission|authoritative control|manual SDP' --workers=2 --forbid-only` 7/7。新增 3 项固定时钟和封包测试，覆盖满额、透支、独立实例、动态身份、坏包及精确 64000 边界。原始控制洪峰和准入测试通过。
